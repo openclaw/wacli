@@ -9,6 +9,7 @@
 - Sync: apply a contact's edits to messages in a 1:1 chat instead of dropping them with `encrypted_edit_chat_mismatch`. Thanks @brandon-julio-t (#602, #601).
 - Dependencies: refresh eligible WhatsApp, networking and SQL tooling modules, pnpm, GoReleaser and pinned CI actions after the 48-hour cooldown; retain Go 1.27.0 and Node 24 minimums.
 - Send: delegate text and media status broadcasts to a running sync process, preserving styling and captions while keeping the original command timeout (#584).
+- Send: read link-preview metadata from the first 1 MiB of large pages instead of discarding the preview. Thanks @DarackNanto (#592).
 - Sync: keep outgoing messages from naming chats after this account’s own push name, and preserve stored chat names when metadata is unavailable. Thanks @nicolasbiondic (#574).
 - Messages: retain the original timestamp and conversation order when an identical received message is redelivered, while preserving content-freshness checks. Thanks @nicolasbiondic (#573).
 
