@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -54,7 +55,7 @@ func TestCopyVerifiedMediaCache(t *testing.T) {
 			case "oversized declaration":
 				info.FileLength = wa.MaxMediaDownloadSize + 1
 			}
-			n, hit, err := CopyVerifiedMediaCache(context.Background(), info, target)
+			n, hit, err := CopyVerifiedMediaCache(context.Background(), info, target, 0)
 			if err != nil || hit != wantHit {
 				t.Fatalf("copy = %d, %v, %v; want hit %v", n, hit, err, wantHit)
 			}
@@ -109,12 +110,12 @@ func TestCopyVerifiedMediaCacheSameFile(t *testing.T) {
 				}
 			}
 			info := store.MediaDownloadInfo{LocalPath: source, FileSHA256: hash[:], FileLength: uint64(len(content))}
-			n, hit, err := CopyVerifiedMediaCache(context.Background(), info, target)
+			n, hit, err := CopyVerifiedMediaCache(context.Background(), info, target, 0)
 			if err != nil || !hit || n != int64(len(content)) {
 				t.Fatalf("copy = %d, %v, %v", n, hit, err)
 			}
 			info.FileSHA256 = make([]byte, sha256.Size)
-			_, hit, err = CopyVerifiedMediaCache(context.Background(), info, target)
+			_, hit, err = CopyVerifiedMediaCache(context.Background(), info, target, 0)
 			if err != nil || hit {
 				t.Fatalf("corrupt same-file copy = %v, %v", hit, err)
 			}
@@ -140,13 +141,13 @@ func TestCopyVerifiedMediaCacheErrorsPreserveTarget(t *testing.T) {
 	info := store.MediaDownloadInfo{LocalPath: source, FileSHA256: hash[:]}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, hit, err := CopyVerifiedMediaCache(ctx, info, target); hit || !errors.Is(err, context.Canceled) {
+	if _, hit, err := CopyVerifiedMediaCache(ctx, info, target, 0); hit || !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled copy = %v, %v", hit, err)
 	}
-	if _, hit, err := CopyVerifiedMediaCache(context.Background(), info, filepath.Join(source, "target")); hit || err == nil {
+	if _, hit, err := CopyVerifiedMediaCache(context.Background(), info, filepath.Join(source, "target"), 0); hit || err == nil {
 		t.Fatalf("destination error = %v, %v", hit, err)
 	}
-	if _, hit, err := CopyVerifiedMediaCache(context.Background(), info, dir); hit || err == nil {
+	if _, hit, err := CopyVerifiedMediaCache(context.Background(), info, dir, 0); hit || err == nil {
 		t.Fatalf("rename error = %v, %v", hit, err)
 	}
 	got, err := os.ReadFile(target)
@@ -169,18 +170,57 @@ func TestCopyVerifiedMediaCacheCreatesOutputDirectoryOnlyAfterVerification(t *te
 	}
 	info := store.MediaDownloadInfo{LocalPath: source, FileSHA256: make([]byte, sha256.Size)}
 	target := filepath.Join(dir, "nested", "output", "target")
-	if n, hit, err := CopyVerifiedMediaCache(context.Background(), info, target); err != nil || hit || n != 0 {
+	if n, hit, err := CopyVerifiedMediaCache(context.Background(), info, target, 0); err != nil || hit || n != 0 {
 		t.Fatalf("invalid cache copy = %d, %v, %v", n, hit, err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "nested")); !os.IsNotExist(err) {
 		t.Fatalf("invalid cache created output directory: %v", err)
 	}
 	info.FileSHA256 = hash[:]
-	if n, hit, err := CopyVerifiedMediaCache(context.Background(), info, target); err != nil || !hit || n != int64(len(content)) {
+	if n, hit, err := CopyVerifiedMediaCache(context.Background(), info, target, 0); err != nil || !hit || n != int64(len(content)) {
 		t.Fatalf("valid nested copy = %d, %v, %v", n, hit, err)
 	}
 	got, err := os.ReadFile(target)
 	if err != nil || string(got) != string(content) {
 		t.Fatalf("nested output = %q, %v", got, err)
+	}
+}
+
+// The cache must apply the caller's cap, not the default: a cached file past
+// 100 MiB is a hit only when the download cap allows it.
+func TestCopyVerifiedMediaCacheHonorsCallerCap(t *testing.T) {
+	dir := t.TempDir()
+	source, target := filepath.Join(dir, "source"), filepath.Join(dir, "target")
+	size := int64(wa.MaxMediaDownloadSize + 1)
+	f, err := os.Create(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(size); err != nil {
+		t.Fatal(err)
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	info := store.MediaDownloadInfo{LocalPath: source, FileSHA256: h.Sum(nil), FileLength: uint64(size)}
+
+	for _, maxSize := range []int64{0, size - 1} {
+		if n, hit, err := CopyVerifiedMediaCache(context.Background(), info, target, maxSize); err != nil || hit || n != 0 {
+			t.Fatalf("cap %d: copy = %d, %v, %v; want miss", maxSize, n, hit, err)
+		}
+		if _, err := os.Stat(target); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("cap %d: target published on a miss: %v", maxSize, err)
+		}
+	}
+	n, hit, err := CopyVerifiedMediaCache(context.Background(), info, target, 200*1024*1024)
+	if err != nil || !hit || n != size {
+		t.Fatalf("raised cap: copy = %d, %v, %v; want hit of %d bytes", n, hit, err, size)
+	}
+	if st, err := os.Stat(target); err != nil || st.Size() != size {
+		t.Fatalf("raised cap: target = %v, %v; want %d bytes", st, err, size)
 	}
 }

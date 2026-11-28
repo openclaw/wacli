@@ -24,6 +24,8 @@ import (
 	"go.mau.fi/whatsmeow/util/hkdfutil"
 )
 
+// MaxMediaDownloadSize is the default download cap. Every download path streams
+// to disk with constant memory; callers may pass a larger cap per download.
 const MaxMediaDownloadSize = 100 * 1024 * 1024
 
 var directMediaBaseURL = "https://mmg.whatsapp.net"
@@ -49,6 +51,33 @@ func newDirectMediaHTTPClient() *http.Client {
 // WhatsApp writes encrypted media as padded ciphertext plus a 10-byte MAC before
 // truncating and decrypting it in place.
 const maxEncryptedMediaDownloadOverhead = 16 + 10
+
+// mediaDownloadMax resolves a caller cap; zero or negative means the default.
+func mediaDownloadMax(maxSize int64) int64 {
+	if maxSize <= 0 {
+		return MaxMediaDownloadSize
+	}
+	return maxSize
+}
+
+func mediaTooLarge(size, maxSize int64) error {
+	return fmt.Errorf("media too large (%d bytes); maximum download size is %d bytes", size, maxSize)
+}
+
+// mediaTooLargeStreaming reports a body that passed the cap while downloading,
+// before its final size was known.
+func mediaTooLargeStreaming(maxSize int64) error {
+	return fmt.Errorf("media too large (more than %d bytes); maximum download size is %d bytes", maxSize, maxSize)
+}
+
+// checkMediaDownloadLength refuses media whose announced length exceeds the cap
+// before any byte is downloaded. Zero means the length is unknown.
+func checkMediaDownloadLength(fileLength uint64, maxSize int64) error {
+	if fileLength > uint64(maxSize) {
+		return fmt.Errorf("media too large (%d bytes); maximum download size is %d bytes", fileLength, maxSize)
+	}
+	return nil
+}
 
 // MediaDownloadStalledError reports a direct download whose connection went
 // silent: no body byte arrived for After, with Bytes already received.
@@ -82,7 +111,10 @@ func MediaTypeFromString(mediaType string) (whatsmeow.MediaType, error) {
 	}
 }
 
-func (c *Client) DownloadMediaToFile(ctx context.Context, directPath string, encFileHash, fileHash, mediaKey []byte, fileLength uint64, mediaType, mmsType string, targetPath string) (int64, error) {
+// DownloadMediaToFile downloads through the connected session. maxSize caps the
+// media in bytes (0 means MaxMediaDownloadSize), checked against the announced
+// length before the download and against the bytes written while it runs.
+func (c *Client) DownloadMediaToFile(ctx context.Context, directPath string, encFileHash, fileHash, mediaKey []byte, fileLength uint64, mediaType, mmsType string, targetPath string, maxSize int64) (int64, error) {
 	c.mu.Lock()
 	cli := c.client
 	c.mu.Unlock()
@@ -114,11 +146,14 @@ func (c *Client) DownloadMediaToFile(ctx context.Context, directPath string, enc
 		}
 	}()
 
-	if _, err := mediaDownloadLength(fileLength); err != nil {
+	maxSize = mediaDownloadMax(maxSize)
+	if err := checkMediaDownloadLength(fileLength, maxSize); err != nil {
 		return 0, err
 	}
 
-	limitedFile := &limitedDownloadFile{File: tmpFile, max: MaxMediaDownloadSize + maxEncryptedMediaDownloadOverhead, userMax: MaxMediaDownloadSize}
+	// whatsmeow writes the ciphertext to the file, validates it and decrypts in
+	// place, so memory stays constant; the wrapper enforces the cap on the way.
+	limitedFile := &limitedDownloadFile{File: tmpFile, max: maxSize + maxEncryptedMediaDownloadOverhead, userMax: maxSize}
 	if err := cli.DownloadMediaWithPathToFile(ctx, directPath, encFileHash, fileHash, mediaKey, mt, mmsType, false, limitedFile); err != nil {
 		return 0, err
 	}
@@ -126,8 +161,8 @@ func (c *Client) DownloadMediaToFile(ctx context.Context, directPath string, enc
 	if err != nil {
 		return 0, fmt.Errorf("stat temp media file: %w", err)
 	}
-	if info.Size() > MaxMediaDownloadSize {
-		return 0, fmt.Errorf("media too large; maximum download size is %d bytes", MaxMediaDownloadSize)
+	if info.Size() > maxSize {
+		return 0, mediaTooLarge(info.Size(), maxSize)
 	}
 	if err := tmpFile.Sync(); err != nil {
 		return 0, fmt.Errorf("flush temp file: %w", err)
@@ -150,13 +185,13 @@ func (c *Client) DownloadMediaToFile(ctx context.Context, directPath string, enc
 // DownloadRetriedMediaToFile accepts a path from a successfully decrypted retry
 // notification. Re-uploaded ciphertext can differ, but the original plaintext
 // digest and media-key HMAC must still authenticate the downloaded bytes.
-func (c *Client) DownloadRetriedMediaToFile(ctx context.Context, directPath string, fileHash, mediaKey []byte, fileLength uint64, mediaType, targetPath string) (int64, error) {
+func (c *Client) DownloadRetriedMediaToFile(ctx context.Context, directPath string, fileHash, mediaKey []byte, fileLength uint64, mediaType, targetPath string, maxSize int64) (int64, error) {
 	if len(fileHash) != sha256.Size || len(mediaKey) != 32 {
 		return 0, fmt.Errorf("media retry requires the original SHA-256 digest and 32-byte media key")
 	}
 	// The streaming downloader treats a nil ciphertext hash as unencrypted media
 	// and skips MAC extraction. The direct downloader preserves that validation.
-	return DownloadMediaDirectToFile(ctx, directPath, nil, fileHash, mediaKey, fileLength, mediaType, targetPath)
+	return DownloadMediaDirectToFile(ctx, directPath, nil, fileHash, mediaKey, fileLength, mediaType, targetPath, maxSize)
 }
 
 // DownloadMediaDirectToFile downloads and decrypts media in two streaming
@@ -167,7 +202,9 @@ func (c *Client) DownloadRetriedMediaToFile(ctx context.Context, directPath stri
 // and MAC. The temporary lives in the target directory, so the download needs
 // disk for the encrypted size only. The target appears only after the MAC, both
 // digests and the length check out; on any error the temporary is removed.
-func DownloadMediaDirectToFile(ctx context.Context, directPath string, encFileHash, fileHash, mediaKey []byte, fileLength uint64, mediaType string, targetPath string) (int64, error) {
+// maxSize caps the media in bytes (0 means MaxMediaDownloadSize), checked
+// against the announced length first and against the body while it streams.
+func DownloadMediaDirectToFile(ctx context.Context, directPath string, encFileHash, fileHash, mediaKey []byte, fileLength uint64, mediaType string, targetPath string, maxSize int64) (int64, error) {
 	if strings.TrimSpace(directPath) == "" {
 		return 0, fmt.Errorf("direct path is required")
 	}
@@ -179,7 +216,8 @@ func DownloadMediaDirectToFile(ctx context.Context, directPath string, encFileHa
 	if err != nil {
 		return 0, err
 	}
-	if _, err := mediaDownloadLength(fileLength); err != nil {
+	maxSize = mediaDownloadMax(maxSize)
+	if err := checkMediaDownloadLength(fileLength, maxSize); err != nil {
 		return 0, err
 	}
 	if err := fsutil.EnsureWritableDir(filepath.Dir(targetPath)); err != nil {
@@ -200,9 +238,9 @@ func DownloadMediaDirectToFile(ctx context.Context, directPath string, encFileHa
 	}()
 
 	iv, cipherKey, macKey := directMediaKeys(mediaKey, mt)
-	encSize, encSum, mac, macTag, err := downloadDirectEncrypted(ctx, mediaURL, tmpFile, iv, macKey, MaxMediaDownloadSize+maxEncryptedMediaDownloadOverhead)
+	encSize, encSum, mac, macTag, err := downloadDirectEncrypted(ctx, mediaURL, tmpFile, iv, macKey, maxSize+maxEncryptedMediaDownloadOverhead)
 	if errors.Is(err, errDirectBodyTooLarge) {
-		return 0, fmt.Errorf("media too large; maximum download size is %d bytes", MaxMediaDownloadSize)
+		return 0, mediaTooLargeStreaming(maxSize)
 	}
 	if err != nil {
 		return 0, err
@@ -220,8 +258,8 @@ func DownloadMediaDirectToFile(ctx context.Context, directPath string, encFileHa
 	if err != nil {
 		return 0, err
 	}
-	if n > MaxMediaDownloadSize {
-		return 0, fmt.Errorf("media too large; maximum download size is %d bytes", MaxMediaDownloadSize)
+	if n > maxSize {
+		return 0, mediaTooLarge(n, maxSize)
 	}
 	if fileLength > 0 && uint64(n) != fileLength {
 		return 0, fmt.Errorf("%w: expected %d, got %d", whatsmeow.ErrFileLengthMismatch, fileLength, n)
@@ -516,21 +554,11 @@ func (f *limitedDownloadFile) limitError() error {
 	if max <= 0 {
 		max = f.max
 	}
-	return fmt.Errorf("media too large; maximum download size is %d bytes", max)
+	return mediaTooLargeStreaming(max)
 }
 
 func (f *limitedDownloadFile) noteWritten(end int64) {
 	if end > f.written {
 		f.written = end
 	}
-}
-
-func mediaDownloadLength(fileLength uint64) (int, error) {
-	if fileLength > MaxMediaDownloadSize {
-		return 0, fmt.Errorf("media too large (%d bytes); maximum download size is %d bytes", fileLength, MaxMediaDownloadSize)
-	}
-	if fileLength > 0 {
-		return int(fileLength), nil
-	}
-	return -1, nil
 }

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Media: add `media download --max-size-mb` to raise the 100 MiB download cap per download, up to 2048 MiB, checked against the announced length and the received bytes, honored by the verified cache and forwarded to a running `sync` delegate.
 - Media: direct downloads (`--read-only` and phone recovery) stream to disk with constant memory and decrypt in place, needing disk for the encrypted file only; a connection silent for 30 seconds stops the download.
 - Dependencies: refresh eligible WhatsApp, networking and SQL tooling modules, pnpm, GoReleaser and pinned CI actions after the 48-hour cooldown; retain Go 1.27.0 and Node 24 minimums.
 - Send: delegate text and media status broadcasts to a running sync process, preserving styling and captions while keeping the original command timeout (#584).

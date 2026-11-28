@@ -45,7 +45,7 @@ func TestRetryMediaMessageSelectsExactIdentityDespiteLocalPath(t *testing.T) {
 		}
 		return notOnPhoneHook(info, key)
 	}
-	out, err := a.RetryMediaMessage(context.Background(), chat, "target", time.Millisecond)
+	out, err := a.RetryMediaMessage(context.Background(), chat, "target", time.Millisecond, 0)
 	if err != nil || out.Status != "recovered" || out.ChatJID != chat || out.MsgID != "target" || len(f.mediaRetryReceipts) != 1 {
 		t.Fatalf("outcome=%+v error=%v receipts=%v", out, err, f.mediaRetryReceipts)
 	}
@@ -63,7 +63,7 @@ func TestRetryMediaMessageSelectsExactIdentityDespiteLocalPath(t *testing.T) {
 	if err := a.db.MarkMediaDownloaded(chat, "target", corrupt, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	out, err = a.RetryMediaMessage(context.Background(), chat, "target", time.Millisecond)
+	out, err = a.RetryMediaMessage(context.Background(), chat, "target", time.Millisecond, 0)
 	if err != nil || out.Status != "recovered" || len(f.mediaRetryReceipts) != 2 {
 		t.Fatalf("corrupt cache selection outcome=%+v error=%v receipts=%v", out, err, f.mediaRetryReceipts)
 	}
@@ -85,7 +85,7 @@ func TestRetryMediaMessageIgnoresUnrelatedNotificationsAndSendsOnce(t *testing.T
 				}
 				return evt
 			}
-			out, err := a.RetryMediaMessage(context.Background(), chat, "target", 10*time.Millisecond)
+			out, err := a.RetryMediaMessage(context.Background(), chat, "target", 10*time.Millisecond, 0)
 			if err != nil || out.Status != "no_response" || len(f.mediaRetryReceipts) != 1 {
 				t.Fatalf("outcome=%+v error=%v receipts=%v", out, err, f.mediaRetryReceipts)
 			}
@@ -103,7 +103,7 @@ func TestRetryMediaMessageAcceptsMatchingResponseAfterUnrelatedEvents(t *testing
 		f.emit(&events.MediaRetry{ChatID: info.Chat, MessageID: "other", Error: &events.MediaRetryError{Code: 9}})
 		return notOnPhoneHook(info, key)
 	}
-	out, err := a.RetryMediaMessage(context.Background(), chat, "target", time.Millisecond)
+	out, err := a.RetryMediaMessage(context.Background(), chat, "target", time.Millisecond, 0)
 	if err != nil || out.Status != "not_on_phone" || len(f.mediaRetryReceipts) != 1 {
 		t.Fatalf("correlated outcome=%+v error=%v receipts=%v", out, err, f.mediaRetryReceipts)
 	}
@@ -120,7 +120,7 @@ func TestRetryMediaMessagePhoneGoneRequiresExpiredCDN(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a, f, chat := exactRetryFixture(t)
 			f.onMediaRetry, f.downloadErr = notOnPhoneHook, tc.err
-			out, err := a.RetryMediaMessage(context.Background(), chat, "target", time.Millisecond)
+			out, err := a.RetryMediaMessage(context.Background(), chat, "target", time.Millisecond, 0)
 			if err != nil || out.Status != tc.status {
 				t.Fatalf("outcome=%+v error=%v", out, err)
 			}
@@ -153,7 +153,7 @@ func TestRetryMediaMessageWaitCapAndCallerDeadline(t *testing.T) {
 	a.wa = f
 	base.onMediaRetry = notOnPhoneHook
 	start := time.Now()
-	if _, err := a.RetryMediaMessage(context.Background(), chat, "target", time.Hour); err != nil {
+	if _, err := a.RetryMediaMessage(context.Background(), chat, "target", time.Hour, 0); err != nil {
 		t.Fatal(err)
 	}
 	if f.deadline.IsZero() || f.deadline.After(start.Add(30*time.Second+100*time.Millisecond)) || f.deadline.Before(start.Add(29*time.Second)) {
@@ -164,7 +164,7 @@ func TestRetryMediaMessageWaitCapAndCallerDeadline(t *testing.T) {
 	defer cancel()
 	want, _ := ctx.Deadline()
 	start = time.Now()
-	_, err := a.RetryMediaMessage(ctx, chat, "target", time.Hour)
+	_, err := a.RetryMediaMessage(ctx, chat, "target", time.Hour, 0)
 	if !errors.Is(err, context.DeadlineExceeded) || !f.deadline.Equal(want) || time.Since(start) > time.Second {
 		t.Fatalf("caller deadline lost: deadline=%v want=%v error=%v", f.deadline, want, err)
 	}
@@ -173,17 +173,17 @@ func TestRetryMediaMessageWaitCapAndCallerDeadline(t *testing.T) {
 func TestRetryMediaMessageRejectsMissingSelector(t *testing.T) {
 	a, f, chat := exactRetryFixture(t)
 	for _, pair := range [][2]string{{"", "target"}, {chat, " "}, {" ", "target"}} {
-		if _, err := a.RetryMediaMessage(context.Background(), pair[0], pair[1], time.Millisecond); err == nil {
+		if _, err := a.RetryMediaMessage(context.Background(), pair[0], pair[1], time.Millisecond, 0); err == nil {
 			t.Fatalf("accepted selector %v", pair)
 		}
 	}
-	if _, err := a.RetryMediaMessage(context.Background(), chat, "target", -time.Second); err == nil {
+	if _, err := a.RetryMediaMessage(context.Background(), chat, "target", -time.Second, 0); err == nil {
 		t.Fatal("accepted negative wait")
 	}
 	if len(f.mediaRetryReceipts) != 0 {
 		t.Fatalf("invalid input sent receipts: %v", f.mediaRetryReceipts)
 	}
-	out, err := a.RetryMediaMessage(context.Background(), chat, "missing", time.Millisecond)
+	out, err := a.RetryMediaMessage(context.Background(), chat, "missing", time.Millisecond, 0)
 	if err != nil || out.Status != "error" || len(f.mediaRetryReceipts) != 0 {
 		t.Fatalf("missing message outcome=%+v error=%v receipts=%v", out, err, f.mediaRetryReceipts)
 	}

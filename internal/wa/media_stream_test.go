@@ -190,7 +190,7 @@ func assertOnlyFile(t *testing.T, dir, name string) {
 func TestDownloadMediaDirectToFileStreamsLargeMediaWithConstantMemory(t *testing.T) {
 	const mib = 1024 * 1024
 	peaks := map[int64]uint64{}
-	for _, size := range []int64{1 * mib, 96 * mib} {
+	for _, size := range []int64{1 * mib, 150 * mib} {
 		m := newStreamedMedia(size)
 		encSum, fileSum := serveStreamedMedia(t, m, nil)
 		dir := t.TempDir()
@@ -198,7 +198,7 @@ func TestDownloadMediaDirectToFileStreamsLargeMediaWithConstantMemory(t *testing
 		var n int64
 		var err error
 		peaks[size] = peakHeapDuring(func() {
-			n, err = DownloadMediaDirectToFile(context.Background(), "/video", encSum, fileSum, m.key, uint64(size), "video", target)
+			n, err = DownloadMediaDirectToFile(context.Background(), "/video", encSum, fileSum, m.key, uint64(size), "video", target, 200*mib)
 		})
 		if err != nil {
 			t.Fatalf("%d MiB: DownloadMediaDirectToFile: %v", size/mib, err)
@@ -212,9 +212,9 @@ func TestDownloadMediaDirectToFileStreamsLargeMediaWithConstantMemory(t *testing
 		}
 		assertOnlyFile(t, dir, "video.mp4")
 	}
-	t.Logf("peak live heap: %.1f MiB for 1 MiB, %.1f MiB for 96 MiB", float64(peaks[1*mib])/mib, float64(peaks[96*mib])/mib)
-	if peaks[96*mib] > 16*mib {
-		t.Fatalf("peak live heap %.1f MiB for 96 MiB: memory grows with the file", float64(peaks[96*mib])/mib)
+	t.Logf("peak live heap: %.1f MiB for 1 MiB, %.1f MiB for 150 MiB", float64(peaks[1*mib])/mib, float64(peaks[150*mib])/mib)
+	if peaks[150*mib] > 16*mib {
+		t.Fatalf("peak live heap %.1f MiB for 150 MiB: memory grows with the file", float64(peaks[150*mib])/mib)
 	}
 }
 
@@ -282,7 +282,7 @@ func TestDownloadMediaDirectToFileUsesOneTemporary(t *testing.T) {
 			time.Sleep(time.Millisecond)
 		}
 	}()
-	n, err := DownloadMediaDirectToFile(context.Background(), "/video", encSum, fileSum, m.key, size, "video", filepath.Join(dir, "video.mp4"))
+	n, err := DownloadMediaDirectToFile(context.Background(), "/video", encSum, fileSum, m.key, size, "video", filepath.Join(dir, "video.mp4"), 0)
 	close(done)
 	<-stopped
 	if err != nil || n != size {

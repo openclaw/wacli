@@ -63,7 +63,7 @@ func TestDownloadMediaDirectToFileRejectsTamperedOrBrokenMediaWithoutLeftovers(t
 				length = tc.length
 			}
 			dir := t.TempDir()
-			_, err := DownloadMediaDirectToFile(context.Background(), "/video", encSum, fileSum, m.key, length, "video", filepath.Join(dir, "video.mp4"))
+			_, err := DownloadMediaDirectToFile(context.Background(), "/video", encSum, fileSum, m.key, length, "video", filepath.Join(dir, "video.mp4"), 0)
 			if err == nil {
 				t.Fatalf("download succeeded, want rejection")
 			}
@@ -93,7 +93,7 @@ func TestDownloadMediaDirectToFileReportsStalledConnection(t *testing.T) {
 	})
 	dir := t.TempDir()
 	start := time.Now()
-	_, err := DownloadMediaDirectToFile(context.Background(), "/video", encSum, fileSum, m.key, uint64(m.size), "video", filepath.Join(dir, "video.mp4"))
+	_, err := DownloadMediaDirectToFile(context.Background(), "/video", encSum, fileSum, m.key, uint64(m.size), "video", filepath.Join(dir, "video.mp4"), 0)
 	elapsed := time.Since(start)
 	var stalled *MediaDownloadStalledError
 	if !errors.As(err, &stalled) {
@@ -126,7 +126,7 @@ func TestDownloadMediaDirectToFileSlowButMovingBodyIsNotStalled(t *testing.T) {
 		}
 	})
 	dir := t.TempDir()
-	n, err := DownloadMediaDirectToFile(context.Background(), "/video", encSum, fileSum, m.key, uint64(m.size), "video", filepath.Join(dir, "video.mp4"))
+	n, err := DownloadMediaDirectToFile(context.Background(), "/video", encSum, fileSum, m.key, uint64(m.size), "video", filepath.Join(dir, "video.mp4"), 0)
 	if err != nil || n != m.size {
 		t.Fatalf("slow download = %d, %v; want %d bytes", n, err, m.size)
 	}
@@ -155,9 +155,9 @@ func TestMacTailWriterMatchesWholeBufferHMAC(t *testing.T) {
 	}
 }
 
-// A 101 MiB file is refused under the 100 MiB cap, whether the length is
+// A 101 MiB file is refused under the default 100 MiB cap, whether the length is
 // announced by the message, by the Content-Length header or only discovered
-// while streaming.
+// while streaming, and accepted under a raised cap.
 func TestDownloadMediaDirectToFileHonorsSizeCap(t *testing.T) {
 	const mib = 1024 * 1024
 	const size = 101 * mib
@@ -168,12 +168,16 @@ func TestDownloadMediaDirectToFileHonorsSizeCap(t *testing.T) {
 		// headerOnly sends the headers and then holds the body open, so only
 		// the Content-Length check can end the download promptly.
 		headerOnly  bool
+		maxSize     int64
 		want        string
 		wantRequest bool
 	}{
-		{name: "announced length", length: size, contentLength: true, want: "media too large (105906176 bytes); maximum download size is 104857600 bytes"},
-		{name: "content length", contentLength: true, headerOnly: true, want: "media too large; maximum download size is 104857600 bytes", wantRequest: true},
-		{name: "streamed body", want: "media too large; maximum download size is 104857600 bytes", wantRequest: true},
+		{name: "announced length over default", length: size, contentLength: true, want: "media too large (105906176 bytes); maximum download size is 104857600 bytes"},
+		{name: "content length over default", contentLength: true, headerOnly: true, want: "media too large (more than 104857600 bytes); maximum download size is 104857600 bytes", wantRequest: true},
+		{name: "streamed body over default", want: "media too large (more than 104857600 bytes); maximum download size is 104857600 bytes", wantRequest: true},
+		{name: "raised cap", length: size, contentLength: true, maxSize: 200 * mib, wantRequest: true},
+		{name: "raised cap without length", maxSize: 200 * mib, wantRequest: true},
+		{name: "cap one byte short", length: size, contentLength: true, maxSize: size - 1, want: "media too large (105906176 bytes); maximum download size is 105906175 bytes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -201,18 +205,25 @@ func TestDownloadMediaDirectToFileHonorsSizeCap(t *testing.T) {
 			})
 			dir := t.TempDir()
 			start := time.Now()
-			_, err := DownloadMediaDirectToFile(ctx, "/doc", encSum, fileSum, m.key, tc.length, "video", filepath.Join(dir, "doc.pdf"))
+			n, err := DownloadMediaDirectToFile(ctx, "/doc", encSum, fileSum, m.key, tc.length, "video", filepath.Join(dir, "doc.pdf"), tc.maxSize)
 			elapsed := time.Since(start)
 			if (requests.Load() > 0) != tc.wantRequest {
 				t.Fatalf("server requests = %d, want request %v", requests.Load(), tc.wantRequest)
 			}
-			if err == nil || err.Error() != tc.want {
-				t.Fatalf("error = %v, want %q", err, tc.want)
+			if tc.want != "" {
+				if err == nil || err.Error() != tc.want {
+					t.Fatalf("error = %v, want %q", err, tc.want)
+				}
+				if tc.headerOnly && elapsed > time.Second {
+					t.Fatalf("refused after %s, want before reading the body", elapsed)
+				}
+				assertOnlyFile(t, dir, "")
+				return
 			}
-			if tc.headerOnly && elapsed > time.Second {
-				t.Fatalf("refused after %s, want before reading the body", elapsed)
+			if err != nil || n != size {
+				t.Fatalf("download = %d, %v; want %d bytes", n, err, size)
 			}
-			assertOnlyFile(t, dir, "")
+			assertOnlyFile(t, dir, "doc.pdf")
 		})
 	}
 }

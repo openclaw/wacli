@@ -9,6 +9,7 @@ import (
 
 	"github.com/openclaw/wacli/internal/app"
 	"github.com/openclaw/wacli/internal/out"
+	"github.com/openclaw/wacli/internal/wa"
 	"github.com/spf13/cobra"
 )
 
@@ -234,11 +235,16 @@ func mediaBulkTimeoutEnabled(cmd *cobra.Command, flags *rootFlags) bool {
 func newMediaDownloadCmd(flags *rootFlags) *cobra.Command {
 	var chat, id, outputPath string
 	var retryOnPhone bool
+	maxSizeMB := int64(wa.MaxMediaDownloadSize / (1024 * 1024))
 	cmd := &cobra.Command{
 		Use: "download", Short: "Download media for a message",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if strings.TrimSpace(chat) == "" || strings.TrimSpace(id) == "" {
 				return fmt.Errorf("--chat and --id are required")
+			}
+			maxSize, err := mediaDownloadMaxSizeFromMB(maxSizeMB)
+			if err != nil {
+				return err
 			}
 			if retryOnPhone && flags.isReadOnly() {
 				return fmt.Errorf("read-only mode: --retry-on-phone would request recovery and update the local store")
@@ -248,7 +254,7 @@ func newMediaDownloadCmd(flags *rootFlags) *cobra.Command {
 			}
 			ctx, cancel := withTimeout(cmd.Context(), flags)
 			defer cancel()
-			result, err := downloadExactMedia(ctx, flags, chat, id, outputPath, retryOnPhone)
+			result, err := downloadExactMedia(ctx, flags, chat, id, outputPath, retryOnPhone, maxSize)
 			if err != nil {
 				return err
 			}
@@ -263,6 +269,7 @@ func newMediaDownloadCmd(flags *rootFlags) *cobra.Command {
 	cmd.Flags().StringVar(&id, "id", "", "message ID")
 	cmd.Flags().StringVar(&outputPath, "output", "", "output file or directory (default: store media dir)")
 	cmd.Flags().BoolVar(&retryOnPhone, "retry-on-phone", false, "recover this exact message from the phone after HTTP 403, 404 or 410 (writable only)")
+	cmd.Flags().Int64Var(&maxSizeMB, "max-size-mb", maxSizeMB, "largest media to download, in MiB; streamed to disk (max 2048, WhatsApp's document limit)")
 	_ = cmd.MarkFlagRequired("chat")
 	_ = cmd.MarkFlagRequired("id")
 	return cmd

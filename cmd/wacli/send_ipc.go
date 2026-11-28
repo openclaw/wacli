@@ -385,7 +385,11 @@ func executeDelegatedSend(parent context.Context, a *app.App, req sendDelegateRe
 		if req.To == "" || req.ID == "" {
 			return sendDelegateResponse{}, fmt.Errorf("exact media chat and message ID are required")
 		}
-		result, err := executeExactMediaDownload(ctx, a, req.To, req.ID, req.RetryOnPhone)
+		maxSize, err := resolveMediaDownloadMaxSize(req.MaxSizeBytes)
+		if err != nil {
+			return sendDelegateResponse{}, err
+		}
+		result, err := executeExactMediaDownload(ctx, a, req.To, req.ID, req.RetryOnPhone, maxSize)
 		return sendDelegateResponse{OK: err == nil, Media: result}, err
 	case "text":
 		return executeDelegatedText(ctx, a, req)

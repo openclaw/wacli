@@ -403,18 +403,18 @@ type reuploadedMediaWA struct {
 	mediaKey    []byte
 }
 
-func (f *reuploadedMediaWA) DownloadMediaToFile(ctx context.Context, path string, encHash, fileHash, key []byte, length uint64, mediaType, mmsType, target string) (int64, error) {
+func (f *reuploadedMediaWA) DownloadMediaToFile(ctx context.Context, path string, encHash, fileHash, key []byte, length uint64, mediaType, mmsType, target string, maxSize int64) (int64, error) {
 	f.normalCalls++
 	f.encHash = bytes.Clone(encHash)
 	return 0, whatsmeow.ErrInvalidMediaEncSHA256
 }
 
-func (f *reuploadedMediaWA) DownloadRetriedMediaToFile(ctx context.Context, path string, fileHash, key []byte, length uint64, mediaType, target string) (int64, error) {
+func (f *reuploadedMediaWA) DownloadRetriedMediaToFile(ctx context.Context, path string, fileHash, key []byte, length uint64, mediaType, target string, maxSize int64) (int64, error) {
 	f.retryCalls++
 	if !bytes.Equal(fileHash, f.fileHash) || !bytes.Equal(key, f.mediaKey) {
 		return 0, fmt.Errorf("lost authenticated media identity")
 	}
-	return f.fakeWA.DownloadMediaToFile(ctx, path, nil, fileHash, key, length, mediaType, "", target)
+	return f.fakeWA.DownloadMediaToFile(ctx, path, nil, fileHash, key, length, mediaType, "", target, maxSize)
 }
 
 func TestRetryMediaDoesNotReuseOriginalCiphertextHash(t *testing.T) {
@@ -440,7 +440,7 @@ func TestRetryMediaDoesNotReuseOriginalCiphertextHash(t *testing.T) {
 				path = info.DirectPath
 			}
 			var result MediaRetryResult
-			got := a.classifyRetry(context.Background(), info, "retry", retryNotif{directPath: path, code: wa.MediaRetrySuccess}, true, &result)
+			got := a.classifyRetry(context.Background(), info, "retry", retryNotif{directPath: path, code: wa.MediaRetrySuccess}, true, &result, 0)
 			if got.Status != "recovered" || result.Recovered != 1 || f.retryCalls != 1 || f.normalCalls != 0 {
 				t.Fatalf("retry outcome=%+v counts=%+v downloads=%d/%d", got, result, f.normalCalls, f.retryCalls)
 			}
@@ -454,7 +454,7 @@ func TestRetryMediaStoredPathFallbackRetainsCiphertextHash(t *testing.T) {
 	a.wa = f
 	info := store.MediaDownloadInfo{ChatJID: "15550000001@s.whatsapp.net", MsgID: "missing", DirectPath: "/original", MediaType: "image", FileEncSHA256: bytes.Repeat([]byte{9}, 32)}
 	var result MediaRetryResult
-	got := a.classifyRetry(context.Background(), info, info.MsgID, retryNotif{code: wa.MediaRetryNotFound}, true, &result)
+	got := a.classifyRetry(context.Background(), info, info.MsgID, retryNotif{code: wa.MediaRetryNotFound}, true, &result, 0)
 	if got.Status != "error" || f.normalCalls != 1 || f.retryCalls != 0 || !bytes.Equal(f.encHash, info.FileEncSHA256) {
 		t.Fatalf("fallback=%+v downloads=%d/%d", got, f.normalCalls, f.retryCalls)
 	}
