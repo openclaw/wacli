@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/openclaw/wacli/internal/fsutil"
@@ -28,6 +29,11 @@ const MaxMediaDownloadSize = 100 * 1024 * 1024
 var directMediaBaseURL = "https://mmg.whatsapp.net"
 
 var directMediaHTTPClient = newDirectMediaHTTPClient()
+
+// directMediaStallTimeout is how long the direct download waits for the next
+// body byte before reporting a dead connection. It bounds silence, never the
+// total duration, so a slow but moving download always completes.
+var directMediaStallTimeout = 30 * time.Second
 
 // directMediaChunk is the I/O buffer for both passes (a multiple of the AES block).
 const directMediaChunk = 64 * 1024
@@ -43,6 +49,17 @@ func newDirectMediaHTTPClient() *http.Client {
 // WhatsApp writes encrypted media as padded ciphertext plus a 10-byte MAC before
 // truncating and decrypting it in place.
 const maxEncryptedMediaDownloadOverhead = 16 + 10
+
+// MediaDownloadStalledError reports a direct download whose connection went
+// silent: no body byte arrived for After, with Bytes already received.
+type MediaDownloadStalledError struct {
+	After time.Duration
+	Bytes int64
+}
+
+func (e *MediaDownloadStalledError) Error() string {
+	return fmt.Sprintf("download stalled: no bytes for %s after %d bytes", e.After, e.Bytes)
+}
 
 func MediaTypeFromString(mediaType string) (whatsmeow.MediaType, error) {
 	switch strings.ToLower(strings.TrimSpace(mediaType)) {
@@ -280,7 +297,9 @@ var errDirectBodyTooLarge = errors.New("encrypted media body exceeds the downloa
 // The same pass hashes everything (the ciphertext digest covers the MAC) and
 // feeds iv+ciphertext to the HMAC, holding back the trailing MAC bytes.
 func downloadDirectEncrypted(ctx context.Context, mediaURL string, dst io.Writer, iv, macKey []byte, maxBody int64) (size int64, encSum, mac, macTag []byte, err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, mediaURL, nil)
+	reqCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, mediaURL, nil)
 	if err != nil {
 		return 0, nil, nil, nil, fmt.Errorf("prepare media request: %w", err)
 	}
@@ -298,12 +317,19 @@ func downloadDirectEncrypted(ctx context.Context, mediaURL string, dst io.Writer
 		return 0, nil, nil, nil, errDirectBodyTooLarge
 	}
 
+	body := &stallWatchReader{r: resp.Body, timeout: directMediaStallTimeout, cancel: cancel}
+	body.start()
+	defer body.stop()
+
 	encHash := sha256.New()
 	macHash := hmac.New(sha256.New, macKey)
 	macHash.Write(iv)
 	tail := &macTailWriter{h: macHash}
 	// Read one byte past the cap so an oversized body is detected, not truncated.
-	size, err = io.CopyBuffer(io.MultiWriter(dst, encHash, tail), io.LimitReader(resp.Body, maxBody+1), make([]byte, directMediaChunk))
+	size, err = io.CopyBuffer(io.MultiWriter(dst, encHash, tail), io.LimitReader(body, maxBody+1), make([]byte, directMediaChunk))
+	if stalled := (*MediaDownloadStalledError)(nil); errors.As(context.Cause(reqCtx), &stalled) {
+		return size, nil, nil, nil, stalled
+	}
 	if err != nil {
 		return size, nil, nil, nil, err
 	}
@@ -311,6 +337,32 @@ func downloadDirectEncrypted(ctx context.Context, mediaURL string, dst io.Writer
 		return size, nil, nil, nil, errDirectBodyTooLarge
 	}
 	return size, encHash.Sum(nil), macHash.Sum(nil), tail.tag(), nil
+}
+
+// stallWatchReader cancels the request when no byte arrives for timeout.
+type stallWatchReader struct {
+	r        io.Reader
+	timeout  time.Duration
+	cancel   context.CancelCauseFunc
+	received atomic.Int64
+	timer    *time.Timer
+}
+
+func (s *stallWatchReader) start() {
+	s.timer = time.AfterFunc(s.timeout, func() {
+		s.cancel(&MediaDownloadStalledError{After: s.timeout, Bytes: s.received.Load()})
+	})
+}
+
+func (s *stallWatchReader) stop() { s.timer.Stop() }
+
+func (s *stallWatchReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if n > 0 {
+		s.received.Add(int64(n))
+		s.timer.Reset(s.timeout)
+	}
+	return n, err
 }
 
 // macTailWriter feeds the HMAC every byte except the last mediaHMACLength,

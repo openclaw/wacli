@@ -78,6 +78,61 @@ func TestDownloadMediaDirectToFileRejectsTamperedOrBrokenMediaWithoutLeftovers(t
 	}
 }
 
+func TestDownloadMediaDirectToFileReportsStalledConnection(t *testing.T) {
+	old := directMediaStallTimeout
+	directMediaStallTimeout = 200 * time.Millisecond
+	defer func() { directMediaStallTimeout = old }()
+
+	const sent = 256 * 1024
+	m := newStreamedMedia(4 * 1024 * 1024)
+	encSum, fileSum := serveStreamedMedia(t, m, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.FormatInt(m.encryptedSize(), 10))
+		_, _ = w.Write(make([]byte, sent))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done() // the connection stays open and silent
+	})
+	dir := t.TempDir()
+	start := time.Now()
+	_, err := DownloadMediaDirectToFile(context.Background(), "/video", encSum, fileSum, m.key, uint64(m.size), "video", filepath.Join(dir, "video.mp4"))
+	elapsed := time.Since(start)
+	var stalled *MediaDownloadStalledError
+	if !errors.As(err, &stalled) {
+		t.Fatalf("error = %v, want MediaDownloadStalledError", err)
+	}
+	if want := "download stalled: no bytes for 200ms after " + strconv.Itoa(sent) + " bytes"; err.Error() != want {
+		t.Fatalf("error = %q, want %q", err.Error(), want)
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("stall reported after %s, want about the stall timeout", elapsed)
+	}
+	assertOnlyFile(t, dir, "")
+}
+
+func TestDownloadMediaDirectToFileSlowButMovingBodyIsNotStalled(t *testing.T) {
+	old := directMediaStallTimeout
+	directMediaStallTimeout = 300 * time.Millisecond
+	defer func() { directMediaStallTimeout = old }()
+
+	m := newStreamedMedia(512 * 1024)
+	encSum, fileSum := serveStreamedMedia(t, m, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.FormatInt(m.encryptedSize(), 10))
+		var body bytes.Buffer
+		_, _, _ = m.writeTo(&body)
+		// Total time well past the stall timeout, but never silent for that long.
+		for chunk := body.Next(32 * 1024); len(chunk) > 0; chunk = body.Next(32 * 1024) {
+			_, _ = w.Write(chunk)
+			w.(http.Flusher).Flush()
+			time.Sleep(100 * time.Millisecond)
+		}
+	})
+	dir := t.TempDir()
+	n, err := DownloadMediaDirectToFile(context.Background(), "/video", encSum, fileSum, m.key, uint64(m.size), "video", filepath.Join(dir, "video.mp4"))
+	if err != nil || n != m.size {
+		t.Fatalf("slow download = %d, %v; want %d bytes", n, err, m.size)
+	}
+	assertOnlyFile(t, dir, "video.mp4")
+}
+
 func TestMacTailWriterMatchesWholeBufferHMAC(t *testing.T) {
 	data := make([]byte, 1000)
 	fillPlain(3, data)
