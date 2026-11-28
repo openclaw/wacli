@@ -39,6 +39,7 @@ recovery response, check the exact local file before requesting recovery again.
 
 - The target message must already be synced.
 - Media downloads are capped at 100 MiB.
+- Downloads stream to disk with constant memory, whatever the file size.
 - `--output` may be a file path or directory.
 - If `--output` is omitted, media is written under the store media directory.
 - `--read-only` is supported only with explicit `--output`; it writes the file without opening the WhatsApp session store or recording `local_path` / `downloaded_at`.
