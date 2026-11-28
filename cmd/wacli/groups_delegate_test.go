@@ -443,3 +443,39 @@ func TestGroupDelegatesQueuedBehindSendHonorCallerDeadline(t *testing.T) {
 		})
 	}
 }
+
+// A lock wait spends part of the caller's --timeout before the CLI falls back
+// to the running sync. The delegated group request must carry the original
+// deadline, not a fresh --timeout from the moment of delegation, so the owner
+// refuses it instead of creating the group (or resetting the link) late.
+func TestGroupDelegatesKeepCallerDeadlineAfterLockWait(t *testing.T) {
+	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
+	for _, kind := range []string{groupCreateKind, groupInviteLinkKind} {
+		t.Run(kind, func(t *testing.T) {
+			storeDir := shortPresenceDelegateStoreDir(t)
+			got := make(chan sendDelegateRequest, 1)
+			stop, err := startSendDelegateServerForStore(context.Background(), storeDir, sendSpacing{}, func(ctx context.Context, req sendDelegateRequest) (sendDelegateResponse, error) {
+				got <- req
+				return sendDelegateResponse{OK: true, Link: testInvite, Group: &types.GroupInfo{JID: types.NewJID("120363000000000001", types.GroupServer)}}, nil
+			})
+			if err != nil {
+				t.Fatalf("start delegate server: %v", err)
+			}
+			defer stop()
+
+			// --timeout 10s, but a simulated 8s lock wait leaves ~2s.
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			callerDeadline, _ := ctx.Deadline()
+			flags := &rootFlags{storeDir: storeDir, timeout: 10 * time.Second}
+			req := sendDelegateRequest{Kind: kind, Name: "Team", To: testGroupJID}
+			if _, err := delegateSend(ctx, flags, req); err != nil {
+				t.Fatalf("delegateSend: %v", err)
+			}
+			sent := <-got
+			if sent.DeadlineUnixMS == 0 || sent.DeadlineUnixMS > callerDeadline.UnixMilli() {
+				t.Fatalf("delegated deadline = %d, want <= caller deadline %d (no fresh --timeout after the lock wait)", sent.DeadlineUnixMS, callerDeadline.UnixMilli())
+			}
+		})
+	}
+}
