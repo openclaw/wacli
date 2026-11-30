@@ -55,3 +55,7 @@
 - For agent-safe execution, pass `--read-only` (or set `WACLI_READONLY=1`) to prevent writes.
 - Prefer `--json` output for machine-readable parsing.
 - Do not add dependencies or change build tooling without confirming with the maintainer.
+
+## Shared Maintainer Skills
+
+Before Crabbox work, read [shared skill installation](.agents/skills/README.md).
