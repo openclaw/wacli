@@ -72,11 +72,12 @@ func TestSendAttachmentReplyQuotesLikeText(t *testing.T) {
 			override       string
 			wantWireSender string
 			wantQuotedText string
+			wantStored     string
 		}{
-			{name: "incoming direct", to: pn, storedChat: pn, sender: pn.String(), wantWireSender: pn.String(), wantQuotedText: "Original"},
-			{name: "incoming stored under chat alias", to: lid, storedChat: pn, sender: pn.String(), wantWireSender: pn.String(), wantQuotedText: "Original"},
-			{name: "own message in LID chat", to: lid, storedChat: pn, own: true, wantWireSender: selfLID.String(), wantQuotedText: "Original"},
-			{name: "unsynced group with explicit sender", to: group, unsynced: true, override: "15550000001", wantWireSender: pn.String()},
+			{name: "incoming direct", to: pn, storedChat: pn, sender: pn.String(), wantWireSender: pn.String(), wantQuotedText: "Original", wantStored: pn.String()},
+			{name: "incoming stored under chat alias", to: lid, storedChat: pn, sender: pn.String(), wantWireSender: pn.String(), wantQuotedText: "Original", wantStored: pn.String()},
+			{name: "own message in LID chat", to: lid, storedChat: pn, own: true, wantWireSender: selfLID.String(), wantQuotedText: "Original", wantStored: self.String()},
+			{name: "unsynced group with explicit sender", to: group, unsynced: true, override: "15550000001", wantWireSender: pn.String(), wantStored: pn.String()},
 		} {
 			t.Run(kind+"/"+tc.name, func(t *testing.T) {
 				db := openSendTestDB(t)
@@ -95,7 +96,8 @@ func TestSendAttachmentReplyQuotesLikeText(t *testing.T) {
 					}
 				}
 
-				if _, err := sendAttachmentReply(t, kind, a, tc.to, " ORIGINAL ", tc.override); err != nil {
+				id, err := sendAttachmentReply(t, kind, a, tc.to, " ORIGINAL ", tc.override)
+				if err != nil {
 					t.Fatalf("send: %v", err)
 				}
 				if transport.uploads != 1 || sender.protoCalls != 1 || sender.protoRecipient != tc.to {
@@ -110,6 +112,13 @@ func TestSendAttachmentReplyQuotesLikeText(t *testing.T) {
 				}
 				if tc.unsynced && wire.GetQuotedMessage() != nil {
 					t.Fatalf("quoted message = %v, want nil without stored content", wire.GetQuotedMessage())
+				}
+				stored, err := db.GetMessage(tc.to.String(), string(id))
+				if err != nil {
+					stored, err = db.GetMessage(pn.String(), string(id))
+				}
+				if err != nil || stored.QuotedMsgID != "ORIGINAL" || stored.QuotedSenderJID != tc.wantStored {
+					t.Fatalf("stored reply quote = %q/%q (err %v), want ORIGINAL/%q", stored.QuotedMsgID, stored.QuotedSenderJID, err, tc.wantStored)
 				}
 			})
 		}

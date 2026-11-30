@@ -78,21 +78,23 @@ func sendSticker(ctx context.Context, a interface {
 		storeErr = fmt.Errorf("chat update: %w", err)
 	}
 	if err := a.DB().UpsertMessage(store.UpsertMessageParams{
-		ChatJID:       to.String(),
-		ChatName:      chatName,
-		MsgID:         id,
-		SenderJID:     "",
-		SenderName:    "me",
-		Timestamp:     now,
-		FromMe:        true,
-		MediaType:     "sticker",
-		Filename:      name,
-		MimeType:      sendStickerMIME,
-		DirectPath:    up.DirectPath,
-		MediaKey:      up.MediaKey,
-		FileSHA256:    up.FileSHA256,
-		FileEncSHA256: up.FileEncSHA256,
-		FileLength:    up.FileLength,
+		ChatJID:         to.String(),
+		ChatName:        chatName,
+		MsgID:           id,
+		SenderJID:       "",
+		SenderName:      "me",
+		Timestamp:       now,
+		FromMe:          true,
+		MediaType:       "sticker",
+		Filename:        name,
+		MimeType:        sendStickerMIME,
+		DirectPath:      up.DirectPath,
+		MediaKey:        up.MediaKey,
+		FileSHA256:      up.FileSHA256,
+		FileEncSHA256:   up.FileEncSHA256,
+		FileLength:      up.FileLength,
+		QuotedMsgID:     replyContext.GetStanzaID(),
+		QuotedSenderJID: canonicalOutboundQuoteSender(ctx, a.WA(), replyContext.GetParticipant()),
 	}); err != nil {
 		storeErr = errors.Join(storeErr, fmt.Errorf("message update: %w", err))
 	}
