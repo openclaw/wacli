@@ -162,7 +162,7 @@ func newSendTextCmd(flags *rootFlags) *cobra.Command {
 	cmd.Flags().StringVar(&message, "message", "", "message text")
 	cmd.Flags().StringArrayVar(&mentions, "mention", nil, "phone number or user JID to mention (repeatable)")
 	cmd.Flags().StringVar(&replyTo, "reply-to", "", "message ID to quote/reply to")
-	cmd.Flags().StringVar(&replyToSender, "reply-to-sender", "", "sender JID of the quoted message (required for unsynced group replies)")
+	cmd.Flags().StringVar(&replyToSender, "reply-to-sender", "", "sender JID of the quoted message (required when it is not in the local store)")
 	cmd.Flags().BoolVar(&noPreview, "no-preview", false, "disable automatic link previews for the first URL in text")
 	cmd.Flags().BoolVar(&allowSelf, "allow-self", false, "allow sending to the linked account itself (delivery is not guaranteed)")
 	cmd.Flags().BoolVar(&ephemeral, "ephemeral", false, "send with the disappearing-message timer for this chat")
@@ -604,7 +604,7 @@ func replyLookupAlias(ctx context.Context, sender textMessageSender, to types.JI
 // buildReplyContextInfo builds the native quote for every send that takes
 // --reply-to (text, file, voice, sticker). The stored message is looked up under
 // the chat or its phone/LID alias and its content is quoted; an unknown message
-// is refused unless --reply-to-sender names its author in a group.
+// is refused unless --reply-to-sender names its author.
 func buildReplyContextInfo(ctx context.Context, sender textMessageSender, db *store.DB, chat types.JID, replyTo, replyToSender string) (*waProto.ContextInfo, error) {
 	if strings.TrimSpace(replyTo) == "" {
 		return nil, nil
@@ -625,17 +625,18 @@ func buildTextReplyContextInfo(db *store.DB, chat, aliasChat types.JID, replyTo,
 
 	quoted, err := getQuotedMessage(db, chat, aliasChat, replyTo)
 	if errors.Is(err, sql.ErrNoRows) {
-		if chat.Server == types.GroupServer && strings.TrimSpace(replyToSender) != "" {
+		if strings.TrimSpace(replyToSender) != "" {
 			participant, participantErr := resolveTextReplyParticipant(chat, store.Message{}, replyToSender, selfJID)
 			if participantErr != nil {
 				return nil, participantErr
 			}
 			return &waProto.ContextInfo{
-				StanzaID:    proto.String(replyTo),
-				Participant: proto.String(participant.String()),
+				StanzaID:      proto.String(replyTo),
+				Participant:   proto.String(participant.String()),
+				QuotedMessage: &waProto.Message{Conversation: proto.String("")},
 			}, nil
 		}
-		return nil, fmt.Errorf("quoted message %s not found in local store for chat %s; run `wacli sync` first", replyTo, chat.String())
+		return nil, fmt.Errorf("quoted message %s not found in local store for chat %s; run `wacli sync` first, or pass --reply-to-sender to quote it by ID", replyTo, chat.String())
 	}
 	if err != nil {
 		return nil, fmt.Errorf("lookup quoted message: %w", err)

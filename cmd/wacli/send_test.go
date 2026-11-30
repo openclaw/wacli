@@ -613,27 +613,37 @@ func TestSendTextMessageReplySenderBypassesSelfLIDLookup(t *testing.T) {
 	}
 }
 
-func TestSendTextMessageAllowsUnsyncedGroupReplyWithSender(t *testing.T) {
-	db := openSendTestDB(t)
-	chat := types.JID{User: "12345", Server: types.GroupServer}
-	sender := &recordingTextSender{linkedJID: "15550000000@s.whatsapp.net"}
+func TestSendTextMessageQuotesUnsyncedReplyBySender(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		chat types.JID
+	}{
+		{name: "group", chat: types.JID{User: "12345", Server: types.GroupServer}},
+		{name: "direct phone chat", chat: types.JID{User: "15551234567", Server: types.DefaultUserServer}},
+		{name: "direct LID chat", chat: types.JID{User: "123456789", Server: types.HiddenUserServer}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openSendTestDB(t)
+			sender := &recordingTextSender{linkedJID: "15550000000@s.whatsapp.net"}
 
-	_, err := sendTextMessageWithSender(context.Background(), sender, db, chat, "reply", "quoted", "+15551234567", nil, nil, textEphemeralOptions{}, textSendOptions{})
-	if err != nil {
-		t.Fatalf("sendTextMessageWithSender: %v", err)
-	}
-	if sender.protoCalls != 1 || sender.textCalls != 0 {
-		t.Fatalf("calls: SendText=%d SendProtoMessage=%d, want 0/1", sender.textCalls, sender.protoCalls)
-	}
-	info := requireExtendedText(t, sender.protoMsg).GetContextInfo()
-	if info.GetStanzaID() != "quoted" {
-		t.Fatalf("stanza ID = %q, want quoted", info.GetStanzaID())
-	}
-	if info.GetParticipant() != "15551234567@s.whatsapp.net" {
-		t.Fatalf("participant = %q", info.GetParticipant())
-	}
-	if info.GetQuotedMessage() != nil {
-		t.Fatalf("quoted message = %v, want nil without stored content", info.GetQuotedMessage())
+			_, err := sendTextMessageWithSender(context.Background(), sender, db, tc.chat, "reply", "quoted", "+15551234567", nil, nil, textEphemeralOptions{}, textSendOptions{})
+			if err != nil {
+				t.Fatalf("sendTextMessageWithSender: %v", err)
+			}
+			if sender.protoCalls != 1 || sender.textCalls != 0 {
+				t.Fatalf("calls: SendText=%d SendProtoMessage=%d, want 0/1", sender.textCalls, sender.protoCalls)
+			}
+			info := requireExtendedText(t, sender.protoMsg).GetContextInfo()
+			if info.GetStanzaID() != "quoted" {
+				t.Fatalf("stanza ID = %q, want quoted", info.GetStanzaID())
+			}
+			if info.GetParticipant() != "15551234567@s.whatsapp.net" {
+				t.Fatalf("participant = %q", info.GetParticipant())
+			}
+			if quoted := info.GetQuotedMessage(); quoted == nil || quoted.Conversation == nil || quoted.GetConversation() != "" {
+				t.Fatalf("quoted message = %v, want empty conversation", quoted)
+			}
+		})
 	}
 }
 
