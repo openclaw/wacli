@@ -2,7 +2,7 @@
 
 ## Install
 
-This skill expects the better-wa-cli fork (`wacli --version` ends in `+bwa.N`), not upstream
+This skill expects the better-wa-cli fork (`wacli --version` starts with `better-wa-cli`), not upstream
 `wacli` from Homebrew: upstream has no write gate. Build it from source (Go 1.27+, a C compiler):
 
 ```bash

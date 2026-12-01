@@ -74,14 +74,14 @@ func buildRootCmd(flags *rootFlags) *cobra.Command {
 		Long:          "wacli is a WhatsApp CLI for syncing, searching, and sending from local scripts.\n\nDocs: " + docsURL,
 		SilenceUsage:  true,
 		SilenceErrors: true,
-		Version:       effectiveVersion() + forkVersionSuffix,
+		Version:       displayVersion(),
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			wa.SetLibsignalEvents(out.NewEventWriter(os.Stderr, flags.events))
 			installAgentOutput(flags)
 			return runWriteGuard(cmd, args, flags)
 		},
 	}
-	rootCmd.SetVersionTemplate("wacli {{.Version}}\n")
+	rootCmd.SetVersionTemplate("{{.Version}}\n")
 
 	rootCmd.PersistentFlags().StringVar(&flags.storeDir, "store", "", "store directory (default: $WACLI_STORE_DIR, XDG state dir on Linux, or ~/.wacli)")
 	rootCmd.PersistentFlags().StringVar(&flags.account, "account", "", "named account from config.yaml")

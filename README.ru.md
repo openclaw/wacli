@@ -5,7 +5,7 @@
     <img src="assets/banner-light.png" alt="Better-WA-CLI"/>
   </picture>
 
-[![version](https://img.shields.io/badge/version-0.26.1%2Bbwa.2-000000?style=flat&colorA=000000&colorB=000000)](FORK.md)
+[![version](https://img.shields.io/badge/version-0.1.0-000000?style=flat&colorA=000000&colorB=000000)](FORK.md)
 [![based on wacli](https://img.shields.io/badge/based%20on-openclaw%2Fwacli-000000?style=flat&colorA=000000&colorB=000000)](https://github.com/openclaw/wacli)
 [![agent skill](https://img.shields.io/badge/agent-skill-000000?style=flat&colorA=000000&colorB=000000)](skills/better-wa-cli/SKILL.md)
 [![platform](https://img.shields.io/badge/macOS-000000?style=flat&colorA=000000&colorB=000000&logo=apple)](#установка)
@@ -98,11 +98,11 @@ git clone https://github.com/TheVilfer/better-wa-cli && cd better-wa-cli
 pnpm install --frozen-lockfile
 pnpm build                                    # → dist/wacli, с поиском FTS5
 ln -sfn "$PWD/dist/wacli" ~/.local/bin/wacli  # положить в PATH
-wacli --version                               # wacli 0.26.1+bwa.2
+wacli --version                               # better-wa-cli 0.1.0 (wacli 0.26.1)
 ```
 
 Если стоял исходный wacli из Homebrew, сначала удалите его (`brew uninstall wacli`): в нём нет
-защиты записи, а скилл проверяет суффикс `+bwa`. Существующее хранилище в `~/.wacli` продолжит
+защиты записи, а скилл проверяет, что `wacli --version` начинается с `better-wa-cli`. Существующее хранилище в `~/.wacli` продолжит
 работать.
 
 ### Как скилл для агента
