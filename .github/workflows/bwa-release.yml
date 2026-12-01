@@ -86,7 +86,9 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - { os: macos-15, goos: darwin, goarch: arm64 }
+          # GitHub's macOS arm64 runners are often out of capacity, so arm64 is
+          # cross-compiled on the Intel runner and checked with lipo, not run.
+          - { os: macos-15-intel, goos: darwin, goarch: arm64, cross: true }
           - { os: macos-15-intel, goos: darwin, goarch: amd64 }
           - { os: ubuntu-22.04, goos: linux, goarch: amd64 }
           - { os: ubuntu-22.04-arm, goos: linux, goarch: arm64 }
@@ -110,12 +112,22 @@ jobs:
         env:
           CGO_ENABLED: "1"
           CGO_CFLAGS: -Wno-error=missing-braces
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CROSS: ${{ matrix.cross && 'true' || 'false' }}
         run: |
-          test "$(go env GOOS)/$(go env GOARCH)" = "${{ matrix.goos }}/${{ matrix.goarch }}"
+          if [ "$CROSS" = true ]; then export CC="clang -arch $GOARCH"; fi
           mkdir -p stage
           go build -trimpath -tags sqlite_fts5 -ldflags "-s -w" -o stage/wacli ./cmd/wacli
           cp LICENSE README.md stage/
+      - name: Check the architecture
+        if: matrix.cross
+        run: |
+          archs=$(lipo -archs stage/wacli)
+          echo "$archs"
+          test "$archs" = "${{ matrix.goarch }}"
       - name: Smoke test
+        if: ${{ !matrix.cross }}
         run: |
           got=$(stage/wacli --version)
           echo "$got"
