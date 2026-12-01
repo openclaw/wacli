@@ -91,33 +91,42 @@ $ wacli --read-only --json --compact inbox --limit 1 --per-chat 1 | jq -c '.data
 
 ## Установка
 
-Пока форк собирается из исходников: нужны Go 1.27+, компилятор C, Node.js 24+ и pnpm.
+macOS и Linux, arm64 и x64:
 
 ```bash
-git clone https://github.com/TheVilfer/better-wa-cli && cd better-wa-cli
-pnpm install --frozen-lockfile
-pnpm build                                    # → dist/wacli, с поиском FTS5
-ln -sfn "$PWD/dist/wacli" ~/.local/bin/wacli  # положить в PATH
-wacli --version                               # better-wa-cli 0.1.0 (wacli 0.26.1)
+brew install thevilfer/tap/better-wa-cli
 ```
 
+Без Homebrew и sudo: `curl -fsSL https://github.com/TheVilfer/better-wa-cli/releases/latest/download/install.sh | sh` кладёт `wacli` в `~/.local/bin`, предварительно сверив SHA-256
+(`BWA_VERSION=0.1.0` фиксирует версию, `BWA_INSTALL_DIR` задаёт другую папку). Потом выполните
+`wacli --version`: должно быть `better-wa-cli 0.1.0 (wacli 0.26.1)`.
+
 Если стоял исходный wacli из Homebrew, сначала удалите его (`brew uninstall wacli`): в нём нет
-защиты записи, а скилл проверяет, что `wacli --version` начинается с `better-wa-cli`. Существующее хранилище в `~/.wacli` продолжит
-работать.
+защиты записи, а скилл проверяет, что `wacli --version` начинается с `better-wa-cli`.
+Существующее хранилище в `~/.wacli` продолжит работать.
+
+| Где | Что ставится | Как |
+| --- | --- | --- |
+| [Homebrew](https://github.com/TheVilfer/homebrew-tap) | CLI | `brew install thevilfer/tap/better-wa-cli` |
+| `install.sh` | CLI в `~/.local/bin` | `curl -fsSL https://github.com/TheVilfer/better-wa-cli/releases/latest/download/install.sh | sh` |
+| [GitHub Releases](https://github.com/TheVilfer/better-wa-cli/releases) | архивы и `SHA256SUMS` | скачать вручную |
+| Плагин Claude Code | скилл | `/plugin install better-wa-cli --marketplace TheVilfer/better-wa-cli` |
+| Плагин Codex | скилл | `codex plugin marketplace add TheVilfer/better-wa-cli`, затем `codex plugin add better-wa-cli@better-wa-cli` |
+| [skills CLI](https://skills.sh) | скилл для Cursor, Gemini CLI, OpenCode и других | `npx skills add TheVilfer/better-wa-cli --skill better-wa-cli` |
+| Из исходников | CLI | см. [Разработка](#разработка) |
 
 ### Как скилл для агента
 
 Скилл ([`skills/better-wa-cli`](skills/better-wa-cli/SKILL.md)) учит любого агента с шеллом
 пользоваться CLI безопасно: проверять свежесть зеркала, читать с `--compact`, никогда самому не
-входить в аккаунт и не менять режим записи, писать только по JID, не нажимать окно подтверждения и
-избегать того, за что банят. Подключите его к агентам:
+менять режим записи, писать только по JID, не нажимать окно подтверждения и избегать того, за что
+банят. Плагины выше несут только скилл, CLI ставится отдельно. Если работаете из клона, лучше
+подключите скилл ссылкой, тогда он обновляется вместе с `git pull`:
 
 ```bash
 ln -sfn "$PWD/skills/better-wa-cli" ~/.claude/skills/better-wa-cli   # Claude Code
 ln -sfn "$PWD/skills/better-wa-cli" ~/.codex/skills/better-wa-cli    # Codex
 ```
-
-Ссылки указывают на клон, поэтому `git pull && pnpm build` обновляет и CLI, и скилл.
 
 ## Вход
 
@@ -245,12 +254,23 @@ wacli write-access off
 терминал нет намеренно (терминал может принадлежать агенту), поэтому запись там пока выключена.
 
 **Как обновиться?**
-`git pull && pnpm build` в клоне. Ссылки скилла указывают на клон.
+`brew upgrade better-wa-cli` или ещё раз строка с `install.sh`. Плагин обновляется через меню
+плагинов агента. Из клона: `git pull && pnpm build`.
 
 ## Разработка
 
+Для сборки из исходников нужны Go 1.27+, компилятор C, Node.js 24+ и pnpm:
+
 ```bash
+git clone https://github.com/TheVilfer/better-wa-cli && cd better-wa-cli
 pnpm install --frozen-lockfile
+pnpm build                                    # → dist/wacli, с поиском FTS5
+ln -sfn "$PWD/dist/wacli" ~/.local/bin/wacli
+```
+
+Проверки, через которые проходит каждое изменение:
+
+```bash
 GOWORK=off pnpm format:check && GOWORK=off pnpm lint && GOWORK=off pnpm lint:deadcode \
   && GOWORK=off pnpm test && GOWORK=off pnpm build && pnpm docs:site && git diff --check
 ```
@@ -263,8 +283,8 @@ GOWORK=off pnpm format:check && GOWORK=off pnpm lint && GOWORK=off pnpm lint:dea
 1. На телефоне: WhatsApp → Настройки → Связанные устройства → нажмите на устройство → Выйти.
 2. Удалите хранилище: `rm -rf ~/.wacli` (и хранилища именованных аккаунтов, если добавляли).
 3. Удалите режим записи: `security delete-generic-password -s better-wa-cli -a write-mode`.
-4. Уберите ссылки: `rm ~/.local/bin/wacli ~/.claude/skills/better-wa-cli ~/.codex/skills/better-wa-cli`,
-   затем сам клон.
+4. Удалите CLI: `brew uninstall better-wa-cli` или `rm ~/.local/bin/wacli` после `install.sh`.
+5. Удалите скилл: плагин — в самом агенте, ссылки — `rm ~/.claude/skills/better-wa-cli ~/.codex/skills/better-wa-cli`.
 
 ## Приватность
 

@@ -40,6 +40,15 @@ plain `v` tags are upstream's), and `wacli --version` prints `better-wa-cli 0.1.
     `cmd/wacli/auth.go`): saves each QR as an owner-only PNG and emits `qr_file` with its path, so
     an agent can hand the user the image; the file is removed when auth ends.
 - Agent skill in `skills/better-wa-cli/`.
+- **Releases** (`.github/workflows/bwa-release.yml`, `install.sh`, `scripts/bwa-*`, `plugin/`,
+  `.claude-plugin/`, `.agents/plugins/`, `.cursor-plugin/`): a `bwa-vX.Y.Z` tag that matches
+  `forkVersion` builds macOS and Linux binaries on native runners, publishes them with
+  `SHA256SUMS` and `install.sh`, and updates `Formula/better-wa-cli.rb` in TheVilfer/homebrew-tap
+  (deploy key in the `BWA_TAP_DEPLOY_KEY` secret). To release: bump `forkVersion` and the three
+  `plugin/*/plugin.json` versions (a test checks them), merge, then
+  `git tag -a bwa-vX.Y.Z -m "better-wa-cli X.Y.Z" && git push origin bwa-vX.Y.Z`. An existing tag can
+  be republished with `gh workflow run bwa-release.yml -f tag=bwa-vX.Y.Z`. Upstream's own
+  workflows except CI are disabled in the repository settings.
 
 ## Threat model (honest)
 
