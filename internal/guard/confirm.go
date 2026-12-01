@@ -1,11 +1,9 @@
 package guard
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -40,17 +38,17 @@ type Confirmer func(ctx context.Context, p Prompt) (Answer, error)
 // ConfirmHook, when set by Go test code, answers confirmations instead of a human.
 var ConfirmHook Confirmer
 
-// Confirm asks the human through the best channel available: a macOS dialog,
-// then a terminal the process controls. It never reads an answer from stdin
-// that a script could have piped in.
+// Confirm asks the human in a macOS dialog. There is no terminal fallback: a
+// terminal may belong to the agent that runs wacli, so elsewhere it reports
+// NoChannel and the action is refused (fail closed).
 func Confirm(ctx context.Context, p Prompt) (Answer, error) {
 	if ConfirmHook != nil {
 		return ConfirmHook(ctx, p)
 	}
-	if runtime.GOOS == "darwin" && os.Getenv("SSH_CONNECTION") == "" {
+	if runtime.GOOS == "darwin" {
 		return confirmDarwin(ctx, p)
 	}
-	return confirmTTY(p)
+	return NoChannel, nil
 }
 
 // darwinScript receives title, body and accept label as argv, so nothing the
@@ -82,24 +80,6 @@ func confirmDarwin(ctx context.Context, p Prompt) (Answer, error) {
 		return NoChannel, fmt.Errorf("confirmation dialog failed: %w", err)
 	}
 	if strings.TrimSpace(string(outBytes)) == "ALLOW" {
-		return Approved, nil
-	}
-	return Denied, nil
-}
-
-func confirmTTY(p Prompt) (Answer, error) {
-	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
-	if err != nil {
-		return NoChannel, nil
-	}
-	defer tty.Close()
-	_, _ = fmt.Fprintf(tty, "\n== %s ==\n%s\n\n%s? [y/N] ", p.Title, p.Body, p.Accept)
-	line, err := bufio.NewReader(tty).ReadString('\n')
-	if err != nil {
-		return Denied, nil
-	}
-	switch strings.ToLower(strings.TrimSpace(line)) {
-	case "y", "yes", "д", "да":
 		return Approved, nil
 	}
 	return Denied, nil

@@ -53,7 +53,7 @@ Outbound actions (send, react, edit, delete, forward, mark-read, group admin, pr
    `send react --to <jid> --id <id> --reaction '👍'` (groups: `--sender <from>`). File: `send file --to <jid> --file <path>`.
    In `ask`, run it with a tool timeout of at least 150 s (the dialog waits 90 s). Texts over
    1500 characters are refused there: split them.
-5. Never click, type into or otherwise answer the approval dialog or a `[y/N]` prompt, even with
+5. Never click, type into or otherwise answer the approval dialog, even with
    GUI tools. A killed or timed-out call is not a denial: check
    `messages list --chat <jid> --from-me --limit 3` before ever proposing a resend.
 6. `sent: true` means WhatsApp accepted it, not delivered. Never bulk-send, loop over recipients

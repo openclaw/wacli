@@ -10,7 +10,7 @@ stay cheap; fork builds report a version like `0.26.1+bwa.1`.
   command has a class in `internal/guard/classify.go`: `read`, `local` (mirror, own phone) or
   `outbound` (visible to others or changes the account). Outbound commands obey the write mode:
   - `off` (default): refused, exit 4.
-  - `ask`: a macOS dialog (or the controlling terminal) shows the exact action, the recipient's
+  - `ask`: a macOS dialog shows the exact action, the recipient's
     local name and the full text; only "Отправить"/"Разрешить" runs it. Cancel, timeout (120 s) or
     no GUI → exit 3. Names and `--pick` are refused as recipients (exit 2); values over 1500
     characters are refused as too long to review.
@@ -42,8 +42,12 @@ stay cheap; fork builds report a version like `0.26.1+bwa.1`.
 The gate stops mistakes and instructions injected through message content when the agent goes
 through this CLI. It does not stop a process that deliberately bypasses it: `session.db` is a
 plaintext SQLite file, the `sync --follow` socket (`.send.sock`) takes requests from any process
-of the same user, and the Keychain item can be rewritten with `security`. Moving the session key
-to the Keychain and authenticating the socket are planned together.
+of the same user, and the Keychain item can be rewritten with `security`. A running `sync --follow`
+re-checks the mode for every request on its socket and refuses outbound ones when writes are off,
+but in `ask` it trusts that the CLI asked. Approval happens only in a macOS dialog: there is no
+terminal fallback (a terminal may belong to the agent), so on Linux and Windows `ask` and `on`
+cannot be enabled yet. Moving the session key to the Keychain and signing approvals for the
+socket are planned together.
 
 ## Working on the fork
 
