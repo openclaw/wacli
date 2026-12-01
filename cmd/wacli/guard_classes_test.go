@@ -35,6 +35,7 @@ var readRuns = map[string][]string{
 	"polls list":               nil,
 	"store stats":              nil,
 	"write-access":             nil,
+	"inbox":                    nil,
 }
 
 var readSkip = map[string]bool{"": true, "help": true, "completion": true, "docs": true, "version": true}

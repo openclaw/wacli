@@ -12,7 +12,14 @@ type envelope struct {
 	Error   *string `json:"error"`
 }
 
+// Transform, when set, rewrites the data of every JSON success before it is
+// printed (better-wa-cli: --compact).
+var Transform func(any) any
+
 func WriteJSON(w io.Writer, data any) error {
+	if Transform != nil {
+		data = Transform(data)
+	}
 	b, err := json.Marshal(envelope{Success: true, Data: data})
 	if err != nil {
 		return err

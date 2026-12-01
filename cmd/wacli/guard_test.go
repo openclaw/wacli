@@ -34,8 +34,8 @@ func TestSendIsRefusedWhenWritesAreOff(t *testing.T) {
 	}
 
 	err := execute([]string{"--store", t.TempDir(), "send", "text", "--to", "+79990000000", "--message", "hi"})
-	if guard.ExitCode(err) != guard.ExitWritesOff {
-		t.Fatalf("send with writes off: %v (exit %d)", err, guard.ExitCode(err))
+	if exitCode(err) != guard.ExitWritesOff {
+		t.Fatalf("send with writes off: %v (exit %d)", err, exitCode(err))
 	}
 	if asked {
 		t.Fatal("writes off must refuse without asking")
@@ -49,8 +49,8 @@ func TestAskModeRefusesNameRecipientBeforeConnecting(t *testing.T) {
 	guard.ConfirmHook = func(context.Context, guard.Prompt) (guard.Answer, error) { return guard.Approved, nil }
 
 	err := execute([]string{"--store", t.TempDir(), "send", "text", "--to", "Mom", "--message", "hi"})
-	if guard.ExitCode(err) != 2 {
-		t.Fatalf("name recipient in ask: %v (exit %d)", err, guard.ExitCode(err))
+	if exitCode(err) != 2 {
+		t.Fatalf("name recipient in ask: %v (exit %d)", err, exitCode(err))
 	}
 }
 
@@ -65,8 +65,8 @@ func TestDeniedSendNeverRuns(t *testing.T) {
 	}
 
 	err := execute([]string{"--store", t.TempDir(), "--json", "send", "text", "--to", "+79990000000", "--message", "привет"})
-	if guard.ExitCode(err) != guard.ExitDenied {
-		t.Fatalf("denied send: %v (exit %d)", err, guard.ExitCode(err))
+	if exitCode(err) != guard.ExitDenied {
+		t.Fatalf("denied send: %v (exit %d)", err, exitCode(err))
 	}
 	if body == "" {
 		t.Fatal("the user was never shown the action")

@@ -16,7 +16,7 @@ import (
 )
 
 // forkVersionSuffix marks builds of the better-wa-cli fork.
-const forkVersionSuffix = "+bwa.1"
+const forkVersionSuffix = "+bwa.2"
 
 func commandPath(cmd *cobra.Command) string {
 	return strings.TrimSpace(strings.TrimPrefix(cmd.CommandPath(), cmd.Root().Name()))

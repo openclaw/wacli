@@ -77,6 +77,7 @@ func buildRootCmd(flags *rootFlags) *cobra.Command {
 		Version:       effectiveVersion() + forkVersionSuffix,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			wa.SetLibsignalEvents(out.NewEventWriter(os.Stderr, flags.events))
+			installAgentOutput(flags)
 			return runWriteGuard(cmd, args, flags)
 		},
 	}
@@ -91,9 +92,11 @@ func buildRootCmd(flags *rootFlags) *cobra.Command {
 	rootCmd.PersistentFlags().DurationVar(&flags.lockWait, "lock-wait", 0, "wait for the store lock before failing (write commands)")
 	rootCmd.PersistentFlags().BoolVar(&flags.readOnly, "read-only", false, "reject commands that intentionally write WhatsApp or the local store (or set WACLI_READONLY=1)")
 
+	addAgentOutputFlags(rootCmd)
 	rootCmd.AddCommand(newVersionCmd())
 	rootCmd.AddCommand(newWriteAccessCmd(flags))
 	rootCmd.AddCommand(newOnboardCmd(flags))
+	rootCmd.AddCommand(newInboxCmd(flags))
 	rootCmd.AddCommand(newAccountsCmd(flags))
 	rootCmd.AddCommand(newDoctorCmd(flags))
 	rootCmd.AddCommand(newAuthCmd(flags))

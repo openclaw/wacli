@@ -2,7 +2,6 @@ package guard
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -24,15 +23,6 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Msg }
 
-// ExitCode returns the exit code for err: a gate refusal keeps its own code.
-func ExitCode(err error) int {
-	var ge *Error
-	if errors.As(err, &ge) {
-		return ge.Code
-	}
-	return 1
-}
-
 // Flag is one parsed flag of the command being run.
 type Flag struct {
 	Name  string
@@ -51,7 +41,7 @@ type Action struct {
 // outputOnlyFlags change how a result is printed or waited for, not what is sent.
 var outputOnlyFlags = map[string]bool{
 	"json": true, "full": true, "events": true, "timeout": true, "lock-wait": true,
-	"post-send-wait": true, "help": true, "read-only": true,
+	"post-send-wait": true, "help": true, "read-only": true, "compact": true, "max-text": true,
 }
 
 // recipientFlags name the chat or person an outbound action targets.

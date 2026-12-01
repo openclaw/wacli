@@ -51,7 +51,7 @@ func TestWriteGateMatrix(t *testing.T) {
 			}
 			argv := append([]string{"--store", t.TempDir(), "--timeout", "2s"}, tc.argv...)
 			err := execute(argv)
-			got := guard.ExitCode(err)
+			got := exitCode(err)
 			if tc.exit == 0 {
 				if err != nil && (got == guard.ExitDenied || got == guard.ExitWritesOff || got == 2 && strings.Contains(err.Error(), "JID")) {
 					t.Fatalf("gate stopped it: %v (exit %d)", err, got)

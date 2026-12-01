@@ -151,6 +151,7 @@ var classes = map[string]Class{
 	"store cleanup": Local,
 
 	"write-access": Read,
+	"inbox":        Read,
 }
 
 // Classify returns the class of a command path such as "send text". Shell
