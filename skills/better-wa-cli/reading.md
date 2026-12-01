@@ -4,42 +4,43 @@ All commands here: `wacli --read-only --json …`. Data is the local mirror (see
 
 ## JSON shapes
 
-Keys are snake_case for chats and contacts but PascalCase for messages: a guessed `.id` or
-`.text` on a message is `null`.
+Use `--compact` (with `--json`): every message becomes a short object, empty fields left out.
 
-| Command | Path | Useful fields |
-|---|---|---|
-| `chats list` | `.data[]` | `jid`, `kind` (`dm`/`group`), `name`, `unread_count`, `last_message_ts`, `muted_until`, `archived`, `pinned` |
-| `contacts search` / `show` | `.data[]` / `.data` | `jid`, `phone`, `name`, `alias`, `system_name` |
-| `messages list` / `search` | `.data.messages[]` | `MsgID`, `ChatJID`, `ChatName`, `SenderJID`, `SenderName`, `FromMe`, `Timestamp`, `Text`, `MediaType`, `Filename`, `MediaCaption` |
-| (same) | `.data.page` | `has_more`, `next_cursor` |
-| (same) | `.data.source` | `last_sync_at` (freshness) |
-| `messages context` | `.data[]` | same message fields |
-| `write-access` | `.data` | `mode`, `until` (absent: no end) |
+| Field | Meaning |
+|---|---|
+| `id`, `chat`, `chat_name` | message ID and its chat JID: always carry `chat` + `id` together |
+| `me` | `true` when the user sent it (then no `from`) |
+| `from`, `from_name` | sender JID and the local contact name, when known |
+| `ts`, `text` | time (UTC) and text; `--max-text N` cuts it and appends `… [+K chars]` |
+| `media`, `file`, `caption` | `image`/`video`/`audio`/`document`, file name, caption |
+| `reply_to`, `reaction`, `reaction_to` | quoted message ID; a reaction and the message it targets |
+| `forwarded`, `edited`, `deleted`, `starred` | present only when true |
+| `snippet` | the matching fragment in `messages search` |
 
-Empty results are `null`, not `[]` (`.data.messages // []`). A message is ~0.8 KB of JSON, so
-project before reading:
+Around the messages:
 
-```bash
-wacli --read-only --json messages list --chat <jid> --limit 15 \
-  | jq -c '.data.messages // [] | .[] | {t: .Timestamp, me: .FromMe, from: (if (.SenderName // "") == "" then .SenderJID else .SenderName end), id: .MsgID, x: (.Text[0:300])}'
-```
+| Command | Path |
+|---|---|
+| `inbox` | `.data.chats[] {jid, name, kind, unread_count, last_message_ts, messages[]}`, `.data.has_more` |
+| `messages list` / `search` | `.data.messages[]`, `.data.page {has_more, next_cursor}`, `.data.source.last_sync_at` |
+| `messages context` | `.data[]` |
+| `chats list` | `.data[] {jid, kind, name, unread_count, last_message_ts, muted_until, archived, pinned}` |
+| `contacts search` / `show` | `.data[]` / `.data` `{jid, phone, name, alias, system_name}` |
+| `write-access` | `.data {mode, until?}` |
 
-A message ID means nothing without its chat: always carry `ChatJID` + `MsgID`.
+Without `--compact` messages are PascalCase (`MsgID`, `ChatJID`, `Text`) and ~0.8 KB each.
 
 ## What's new
 
-1. `chats list --unread --no-archived --no-muted --limit 20` → `.data[] | {jid, name, unread_count}`.
-   `chats list` has no "more" marker: 20 rows may mean there are more.
-2. For the 10 chats with the most unread, `messages list --chat <jid> --limit <min(unread_count,15)>`
-   projected as above.
-3. Summarize per chat (who, what, anything that needs an answer). Don't paste raw messages back.
-   Reading the mirror does not mark anything read on the phone.
+`wacli --read-only --json --compact --max-text 300 inbox --limit 20 --per-chat 5`: unread chats
+(not muted, not archived), newest first, each with its latest messages oldest-first. `has_more`
+true means there are more unread chats. Summarize per chat (who, what, what needs an answer); don't
+paste raw messages back. Reading the mirror does not mark anything read on the phone.
 
 ## Who wrote it
 
-In groups `SenderName` is often empty. Resolve `SenderJID` with `contacts show --jid <jid>`
-(`alias` → `system_name` → `name`), or several at once: `contacts resolve <jid> <jid> …`.
+`from_name` comes from the local contacts and is absent for strangers. Look one up with
+`contacts show --jid <from>`, or several at once: `contacts resolve <jid> <jid> …`.
 `…@lid` JIDs are WhatsApp's hidden IDs; `contacts resolve` maps them to phone numbers when known.
 
 ## Search

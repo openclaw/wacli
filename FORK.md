@@ -27,6 +27,14 @@ stay cheap; fork builds report a version like `0.26.1+bwa.1`.
   no referrer) where the user links the device by QR or phone pairing code, waits for the first
   history sync (quiet presence) and picks the write mode. The agent gets JSON events only; the QR
   and the pairing code never leave the page. Same pattern as `telegram onboard` in better-tg-cli.
+- **Agent output** (`cmd/wacli/errors_contract.go`, `cmd/wacli/agent_output.go`, `cmd/wacli/inbox.go`):
+  - with `--json` every failure is one envelope on stdout (upstream: stderr) with `error_code`,
+    `hint` and `candidates`; exit 2 usage/recipient, 3 denied, 4 writes off/read-only, 5 not linked.
+    Three upstream tests were adjusted for this (`cleanup_errors_test.go`, `output_pipe_test.go`,
+    `send_ipc_test.go`).
+  - `--compact` (+ `--max-text N`) rewrites every message in a JSON result to a short snake_case
+    object with the sender's contact name, through `out.Transform` (one hook in `internal/out`).
+  - `wacli inbox`: unread chats with their latest messages in one call.
 - Agent skill in `skills/better-wa-cli/`.
 
 ## Threat model (honest)
@@ -43,8 +51,9 @@ to the Keychain and authenticating the socket are planned together.
 - Merge upstream: `git fetch upstream && git merge upstream/main`, then run the gate; new
   commands fail `TestEveryCommandIsClassified` until classified.
 - Keep fork changes in new files where possible; edits to upstream files are limited to
-  `cmd/wacli/root.go` (builder, hook, `requireWritable`, version suffix) and `cmd/wacli/main.go`
-  (exit code).
+  `cmd/wacli/root.go` (builder, hooks, `requireWritable`, error printing, version suffix),
+  `cmd/wacli/main.go` (exit code), `cmd/wacli/recipient.go` (typed ambiguity error) and
+  `internal/out/out.go` (`Transform`).
 - Dev runs use a scratch store: `./dist/wacli --store /tmp/wa-dev …`, never `~/.wacli`.
 - Gate: `pnpm format:check && pnpm lint && pnpm lint:deadcode && pnpm test && pnpm build && pnpm docs:site && git diff --check`.
 - Upstream-only workflows (clawsweeper, docker, pages, crabbox, release) are disabled in the

@@ -44,9 +44,11 @@ The phone must come online at least every ~14 days or WhatsApp unlinks the devic
 
 ## JSON envelope
 
-With `--json` a success is `{"success":true,"data":…,"error":null}` on stdout. A failure leaves
-stdout empty and puts `{"success":false,"data":null,"error":"…"}` on stderr; unknown commands
-print plain text. `onboard --json` prints JSON lines (events) instead.
+With `--json` every outcome is one line on stdout: `{"success":true,"data":…,"error":null}` or
+`{"success":false,"data":null,"error":"…","error_code":"…","hint":"…","candidates":[…]}`.
+`error_code` is stable: `usage`, `ambiguous_recipient`, `writes_off`, `read_only`, `denied`,
+`no_human_channel`, `not_logged_in`, `logged_out`, `store_locked`, `not_found`, `timeout`, `error`.
+`onboard --json` prints JSON lines (events) instead.
 
 ## Troubleshooting
 
