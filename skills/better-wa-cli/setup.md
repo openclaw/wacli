@@ -3,14 +3,17 @@
 ## Install
 
 This skill expects the better-wa-cli fork (`wacli --version` starts with `better-wa-cli`), not upstream
-`wacli` from Homebrew: upstream has no write gate. Build it from source (Go 1.27+, a C compiler):
+`wacli`: upstream has no write gate. Ask the user before installing; then, on macOS or Linux:
 
 ```bash
-git clone https://github.com/TheVilfer/better-wa-cli && cd better-wa-cli
-pnpm build                                   # → dist/wacli (FTS5 search on)
-ln -sfn "$PWD/dist/wacli" ~/.local/bin/wacli # and remove any brew wacli: brew uninstall wacli
-wacli --version
+brew install thevilfer/tap/better-wa-cli          # if Homebrew is there
+curl -fsSL https://github.com/TheVilfer/better-wa-cli/releases/latest/download/install.sh | sh
+                                                   # otherwise: ~/.local/bin, SHA-256 checked, no sudo
+wacli --version                                    # better-wa-cli X.Y.Z (wacli …)
 ```
+
+If `wacli --version` shows a plain version, upstream wacli comes first in PATH: tell the user
+(`brew uninstall wacli` removes Homebrew's). Existing stores in `~/.wacli` keep working.
 
 Then link the account (below).
 

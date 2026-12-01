@@ -95,35 +95,43 @@ sondages, comptes) est wacli d'origine sans changement. Le fork suit l'original 
 
 ## Installation
 
-Pour l'instant le fork se compile depuis les sources : Go 1.27+, un compilateur C, Node.js 24+ et
-pnpm.
+macOS et Linux, arm64 et x64 :
 
 ```bash
-git clone https://github.com/TheVilfer/better-wa-cli && cd better-wa-cli
-pnpm install --frozen-lockfile
-pnpm build                                    # → dist/wacli, avec la recherche FTS5
-ln -sfn "$PWD/dist/wacli" ~/.local/bin/wacli  # le mettre dans le PATH
-wacli --version                               # better-wa-cli 0.1.0 (wacli 0.26.1)
+brew install thevilfer/tap/better-wa-cli
 ```
 
+Sans Homebrew ni sudo : `curl -fsSL https://github.com/TheVilfer/better-wa-cli/releases/latest/download/install.sh | sh` place `wacli` dans `~/.local/bin` après avoir vérifié son SHA-256
+(`BWA_VERSION=0.1.0` fixe une version, `BWA_INSTALL_DIR` choisit un autre dossier). Lancez ensuite
+`wacli --version` : vous devez voir `better-wa-cli 0.1.0 (wacli 0.26.1)`.
+
 Si vous aviez wacli d'origine via Homebrew, désinstallez-le d'abord (`brew uninstall wacli`) : il
-n'a pas de verrou d'écriture, et le skill vérifie que `wacli --version` commence par `better-wa-cli`. Votre stockage existant dans
-`~/.wacli` continue de fonctionner.
+n'a pas de verrou d'écriture, et le skill vérifie que `wacli --version` commence par
+`better-wa-cli`. Votre stockage existant dans `~/.wacli` continue de fonctionner.
+
+| Où | Ce que vous obtenez | Installation |
+| --- | --- | --- |
+| [Homebrew](https://github.com/TheVilfer/homebrew-tap) | la CLI | `brew install thevilfer/tap/better-wa-cli` |
+| `install.sh` | la CLI dans `~/.local/bin` | `curl -fsSL https://github.com/TheVilfer/better-wa-cli/releases/latest/download/install.sh | sh` |
+| [GitHub Releases](https://github.com/TheVilfer/better-wa-cli/releases) | archives et `SHA256SUMS` | téléchargement manuel |
+| Plugin Claude Code | le skill | `/plugin install better-wa-cli --marketplace TheVilfer/better-wa-cli` |
+| Plugin Codex | le skill | `codex plugin marketplace add TheVilfer/better-wa-cli`, puis `codex plugin add better-wa-cli@better-wa-cli` |
+| [skills CLI](https://skills.sh) | le skill pour Cursor, Gemini CLI, OpenCode et d'autres | `npx skills add TheVilfer/better-wa-cli --skill better-wa-cli` |
+| Depuis les sources | la CLI | voir [Développement](#développement) |
 
 ### Comme skill pour agent
 
 Le skill ([`skills/better-wa-cli`](skills/better-wa-cli/SKILL.md)) apprend à tout agent avec un
 shell à utiliser la CLI sans danger : vérifier que la copie locale est à jour, lire avec
-`--compact`, ne jamais se connecter ni changer le mode d'écriture de lui-même, n'écrire qu'à des
-JID, ne jamais répondre à la fenêtre d'approbation et éviter ce qui mène au bannissement. Reliez-le
-à vos agents :
+`--compact`, ne jamais changer le mode d'écriture de lui-même, n'écrire qu'à des JID, ne jamais
+répondre à la fenêtre d'approbation et éviter ce qui mène au bannissement. Les plugins ci-dessus
+ne contiennent que le skill : installez aussi la CLI. Depuis un dépôt cloné, reliez plutôt le skill
+pour qu'il suive `git pull` :
 
 ```bash
 ln -sfn "$PWD/skills/better-wa-cli" ~/.claude/skills/better-wa-cli   # Claude Code
 ln -sfn "$PWD/skills/better-wa-cli" ~/.codex/skills/better-wa-cli    # Codex
 ```
-
-Les liens suivent le dépôt cloné : `git pull && pnpm build` met à jour la CLI et le skill ensemble.
 
 ## Connexion
 
@@ -256,12 +264,24 @@ volontairement pas de repli dans le terminal (le terminal peut appartenir à l'a
 reste donc coupée pour l'instant.
 
 **Comment mettre à jour ?**
-`git pull && pnpm build` dans le dépôt cloné. Les liens du skill suivent le dépôt.
+`brew upgrade better-wa-cli`, ou relancez la ligne `install.sh`. Mettez à jour le plugin depuis le
+menu des plugins de votre agent. Depuis un dépôt cloné :
+`git pull && pnpm build`.
 
 ## Développement
 
+La compilation depuis les sources demande Go 1.27+, un compilateur C, Node.js 24+ et pnpm :
+
 ```bash
+git clone https://github.com/TheVilfer/better-wa-cli && cd better-wa-cli
 pnpm install --frozen-lockfile
+pnpm build                                    # → dist/wacli, avec la recherche FTS5
+ln -sfn "$PWD/dist/wacli" ~/.local/bin/wacli
+```
+
+Les vérifications que passe chaque changement :
+
+```bash
 GOWORK=off pnpm format:check && GOWORK=off pnpm lint && GOWORK=off pnpm lint:deadcode \
   && GOWORK=off pnpm test && GOWORK=off pnpm build && pnpm docs:site && git diff --check
 ```
@@ -274,8 +294,9 @@ code, [FORK.md](FORK.md) liste chaque fichier touché par le fork et la façon d
 1. Sur le téléphone : WhatsApp → Paramètres → Appareils connectés → touchez l'appareil → Déconnexion.
 2. Supprimez le stockage : `rm -rf ~/.wacli` (et les stockages des comptes nommés, s'il y en a).
 3. Supprimez le mode d'écriture : `security delete-generic-password -s better-wa-cli -a write-mode`.
-4. Retirez les liens : `rm ~/.local/bin/wacli ~/.claude/skills/better-wa-cli ~/.codex/skills/better-wa-cli`,
-   puis le dépôt cloné.
+4. Retirez la CLI : `brew uninstall better-wa-cli`, ou `rm ~/.local/bin/wacli` après `install.sh`.
+5. Retirez le skill : désinstallez le plugin dans votre agent, ou
+   `rm ~/.claude/skills/better-wa-cli ~/.codex/skills/better-wa-cli` pour les liens.
 
 ## Confidentialité
 

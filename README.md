@@ -88,32 +88,42 @@ upstream wacli unchanged. The fork follows upstream; see [FORK.md](FORK.md) for 
 
 ## Install
 
-The fork is built from source for now: Go 1.27+, a C compiler, Node.js 24+ and pnpm.
+macOS and Linux, arm64 and x64:
 
 ```bash
-git clone https://github.com/TheVilfer/better-wa-cli && cd better-wa-cli
-pnpm install --frozen-lockfile
-pnpm build                                    # → dist/wacli, with FTS5 search
-ln -sfn "$PWD/dist/wacli" ~/.local/bin/wacli  # put it on your PATH
-wacli --version                               # better-wa-cli 0.1.0 (wacli 0.26.1)
+brew install thevilfer/tap/better-wa-cli
 ```
 
+No Homebrew or sudo: `curl -fsSL https://github.com/TheVilfer/better-wa-cli/releases/latest/download/install.sh | sh` puts `wacli` into `~/.local/bin` after checking its SHA-256
+(`BWA_VERSION=0.1.0` pins a version, `BWA_INSTALL_DIR` picks another folder). Then run
+`wacli --version`: it should print `better-wa-cli 0.1.0 (wacli 0.26.1)`.
+
 If you had upstream wacli from Homebrew, remove it first (`brew uninstall wacli`): it has no write
-gate, and the skill checks that `wacli --version` says `better-wa-cli`. Your existing store in `~/.wacli` keeps working.
+gate, and the skill checks that `wacli --version` says `better-wa-cli`. Your existing store in
+`~/.wacli` keeps working.
+
+| Where | What you get | Install |
+| --- | --- | --- |
+| [Homebrew](https://github.com/TheVilfer/homebrew-tap) | the CLI | `brew install thevilfer/tap/better-wa-cli` |
+| `install.sh` | the CLI in `~/.local/bin` | `curl -fsSL https://github.com/TheVilfer/better-wa-cli/releases/latest/download/install.sh | sh` |
+| [GitHub Releases](https://github.com/TheVilfer/better-wa-cli/releases) | archives and `SHA256SUMS` | download by hand |
+| Claude Code plugin | the skill | `/plugin install better-wa-cli --marketplace TheVilfer/better-wa-cli` |
+| Codex plugin | the skill | `codex plugin marketplace add TheVilfer/better-wa-cli`, then `codex plugin add better-wa-cli@better-wa-cli` |
+| [skills CLI](https://skills.sh) | the skill for Cursor, Gemini CLI, OpenCode and others | `npx skills add TheVilfer/better-wa-cli --skill better-wa-cli` |
+| From source | the CLI | see [Development](#development) |
 
 ### As an agent skill
 
 The skill ([`skills/better-wa-cli`](skills/better-wa-cli/SKILL.md)) teaches any agent with a shell
-to use the CLI safely: check the mirror is fresh, read with `--compact`, never log in or change the
-write mode on its own, write only to JIDs, never answer the approval dialog, and avoid ban-prone
-patterns. Link it into your agents:
+to use the CLI safely: check the mirror is fresh, read with `--compact`, never change the write mode
+on its own, write only to JIDs, never answer the approval dialog, and avoid ban-prone patterns. The
+plugins above carry only the skill: install the CLI too. Working from a checkout, link the skill
+instead so it follows `git pull`:
 
 ```bash
 ln -sfn "$PWD/skills/better-wa-cli" ~/.claude/skills/better-wa-cli   # Claude Code
 ln -sfn "$PWD/skills/better-wa-cli" ~/.codex/skills/better-wa-cli    # Codex
 ```
-
-The links follow the checkout, so `git pull && pnpm build` updates the CLI and the skill together.
 
 ## Log in
 
@@ -241,12 +251,23 @@ Reading and syncing do. The approval dialog is macOS-only, and there is delibera
 fallback (the terminal may belong to the agent), so writes stay off there for now.
 
 **How do I update?**
-`git pull && pnpm build` in the checkout. The skill links follow the checkout.
+`brew upgrade better-wa-cli`, or run the `install.sh` line again. Update the plugin from your agent's
+plugin menu. From a checkout: `git pull && pnpm build`.
 
 ## Development
 
+Building from source needs Go 1.27+, a C compiler, Node.js 24+ and pnpm:
+
 ```bash
+git clone https://github.com/TheVilfer/better-wa-cli && cd better-wa-cli
 pnpm install --frozen-lockfile
+pnpm build                                    # → dist/wacli, with FTS5 search
+ln -sfn "$PWD/dist/wacli" ~/.local/bin/wacli
+```
+
+The gate every change passes:
+
+```bash
 GOWORK=off pnpm format:check && GOWORK=off pnpm lint && GOWORK=off pnpm lint:deadcode \
   && GOWORK=off pnpm test && GOWORK=off pnpm build && pnpm docs:site && git diff --check
 ```
@@ -259,8 +280,9 @@ That is the upstream gate; every change passes it. [AGENTS.md](AGENTS.md) descri
 1. On the phone: WhatsApp → Settings → Linked devices → tap the device → Log out.
 2. Delete the store: `rm -rf ~/.wacli` (and any named-account stores you added).
 3. Delete the write mode: `security delete-generic-password -s better-wa-cli -a write-mode`.
-4. Remove the links: `rm ~/.local/bin/wacli ~/.claude/skills/better-wa-cli ~/.codex/skills/better-wa-cli`,
-   then the checkout.
+4. Remove the CLI: `brew uninstall better-wa-cli`, or `rm ~/.local/bin/wacli` for `install.sh`.
+5. Remove the skill: uninstall the plugin in your agent, or `rm ~/.claude/skills/better-wa-cli ~/.codex/skills/better-wa-cli`
+   for linked skills.
 
 ## Privacy
 
