@@ -40,15 +40,16 @@ func TestBulkCleanupReportsDeletionFailures(t *testing.T) {
 				if commandErr == nil || !strings.Contains(commandErr.Error(), "synthetic deletion failure") {
 					t.Errorf("error = %v, want underlying deletion failure", commandErr)
 				}
-				if stdout != "" {
+				if strings.Contains(stdout, `"success":true`) {
 					t.Errorf("failed cleanup emitted success output: %s", stdout)
 				}
+				_ = stderr
 				var result struct {
 					Success bool   `json:"success"`
 					Error   string `json:"error"`
 				}
-				if err := json.Unmarshal([]byte(stderr), &result); err != nil || result.Success || !strings.Contains(result.Error, "synthetic deletion failure") {
-					t.Errorf("stderr is not a JSON failure: %s (%v)", stderr, err)
+				if err := json.Unmarshal([]byte(stdout), &result); err != nil || result.Success || !strings.Contains(result.Error, "synthetic deletion failure") {
+					t.Errorf("stdout is not a JSON failure: %s (%v)", stdout, err)
 				}
 				deleted := 2
 				if command[0] == "groups" {

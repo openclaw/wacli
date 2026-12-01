@@ -99,7 +99,7 @@ func ambiguousRecipientError(input string, candidates []resolve.Candidate) error
 	for i, c := range candidates {
 		fmt.Fprintf(&b, "  %d) %s\n", i+1, formatCandidate(c))
 	}
-	return fmt.Errorf("%s", strings.TrimRight(b.String(), "\n"))
+	return &ambiguousError{msg: strings.TrimRight(b.String(), "\n"), candidates: candidates}
 }
 
 func formatCandidate(c resolve.Candidate) string {

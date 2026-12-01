@@ -58,6 +58,9 @@ func execute(args []string) error {
 	rootCmd := buildRootCmd(&flags)
 	rootCmd.SetArgs(args)
 	if err := rootCmd.Execute(); err != nil {
+		if !flags.asJSON && argsWantJSON(args) {
+			flags.asJSON = true
+		}
 		writeRootError(flags, err)
 		return err
 	}
@@ -119,10 +122,13 @@ func writeRootError(flags rootFlags, err error) {
 		return
 	}
 	if flags.events {
-		_ = out.NewEventWriter(os.Stderr, true).Emit("error", map[string]any{"message": err.Error()})
-		return
+		ce := classifyError(err)
+		_ = out.NewEventWriter(os.Stderr, true).Emit("error", map[string]any{"message": ce.Message, "code": ce.Code})
+		if !flags.asJSON {
+			return
+		}
 	}
-	_ = out.WriteError(os.Stderr, flags.asJSON, err)
+	writeErrorContract(os.Stdout, os.Stderr, flags.asJSON, err)
 }
 
 func newApp(ctx context.Context, flags *rootFlags, needLock bool, allowUnauthed bool) (*app.App, *lock.Lock, error) {
