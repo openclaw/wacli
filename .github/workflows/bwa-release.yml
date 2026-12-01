@@ -1,0 +1,219 @@
+name: better-wa-cli release
+
+# Builds wacli for macOS and Linux, publishes the archives, SHA256SUMS and
+# install.sh to the GitHub release of a bwa-vX.Y.Z tag, then updates the
+# Homebrew formula in TheVilfer/homebrew-tap. Pull requests only build and
+# smoke-test. Plain v-tags are upstream wacli's and never trigger this.
+
+on:
+  push:
+    tags: ["bwa-v*"]
+  pull_request:
+    paths:
+      - ".github/workflows/bwa-release.yml"
+      - "install.sh"
+      - "scripts/bwa-*"
+      - "cmd/wacli/fork_version.go"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing bwa-vX.Y.Z tag to build and publish
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: bwa-release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      ref: ${{ steps.meta.outputs.ref }}
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      publish: ${{ steps.meta.outputs.publish }}
+    steps:
+      - name: Pick the ref
+        id: ref
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          case "$EVENT" in
+            push) tag="$GITHUB_REF_NAME" ;;
+            workflow_dispatch) tag="$INPUT_TAG" ;;
+            *) tag="" ;;
+          esac
+          if [ -n "$tag" ] && ! printf '%s' "$tag" | grep -Eq '^bwa-v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::$tag is not a bwa-vX.Y.Z tag"; exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "ref=${tag:+refs/tags/$tag}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.ref.outputs.ref || github.sha }}
+          persist-credentials: false
+      - name: Read the version and check it against the tag
+        id: meta
+        env:
+          TAG: ${{ steps.ref.outputs.tag }}
+          REF: ${{ steps.ref.outputs.ref || github.sha }}
+        run: |
+          version=$(sed -n 's/^const forkVersion = "\(.*\)"$/\1/p' cmd/wacli/fork_version.go)
+          [ -n "$version" ] || { echo "::error::forkVersion not found"; exit 1; }
+          if [ -n "$TAG" ] && [ "$TAG" != "bwa-v$version" ]; then
+            echo "::error::tag $TAG does not match forkVersion $version"; exit 1
+          fi
+          {
+            echo "version=$version"
+            echo "tag=$TAG"
+            echo "ref=$REF"
+            if [ -n "$TAG" ]; then echo "publish=true"; else echo "publish=false"; fi
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { os: macos-15, goos: darwin, goarch: arm64 }
+          - { os: macos-15-intel, goos: darwin, goarch: amd64 }
+          - { os: ubuntu-22.04, goos: linux, goarch: amd64 }
+          - { os: ubuntu-22.04-arm, goos: linux, goarch: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      ARCHIVE: better-wa-cli_${{ needs.prepare.outputs.version }}_${{ matrix.goos }}_${{ matrix.goarch }}.tar.gz
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build
+        env:
+          CGO_ENABLED: "1"
+          CGO_CFLAGS: -Wno-error=missing-braces
+        run: |
+          test "$(go env GOOS)/$(go env GOARCH)" = "${{ matrix.goos }}/${{ matrix.goarch }}"
+          mkdir -p stage
+          go build -trimpath -tags sqlite_fts5 -ldflags "-s -w" -o stage/wacli ./cmd/wacli
+          cp LICENSE README.md stage/
+      - name: Smoke test
+        run: |
+          got=$(stage/wacli --version)
+          echo "$got"
+          case "$got" in "better-wa-cli $VERSION "*) ;; *) echo "::error::unexpected version: $got"; exit 1 ;; esac
+          store=$(mktemp -d)
+          stage/wacli --store "$store" --json doctor > doctor.json
+          grep -q '"fts_enabled":true' doctor.json || { cat doctor.json; echo "::error::FTS5 is not enabled"; exit 1; }
+      - name: Package
+        run: tar -czf "$ARCHIVE" -C stage wacli LICENSE README.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.ARCHIVE }}
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [prepare, build]
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      # Release tooling (install.sh, scripts/bwa-*) comes from the workflow's own
+      # commit: for a tag push that is the tag, for a manual run it is main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cp install.sh dist/install.sh
+          cd dist
+          ls -l
+          test "$(ls better-wa-cli_*.tar.gz | wc -l)" -eq 4
+          sha256sum better-wa-cli_*.tar.gz install.sh > SHA256SUMS
+          cat SHA256SUMS
+      - name: Upload to the release
+        run: |
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "better-wa-cli $VERSION" --notes-from-tag
+          fi
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber dist/*
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+      - name: Install from the release with install.sh
+        run: |
+          dir=$(mktemp -d)
+          curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/install.sh" \
+            | BWA_VERSION="$VERSION" BWA_INSTALL_DIR="$dir" sh
+          "$dir/wacli" --version | grep -q "^better-wa-cli $VERSION "
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: SHA256SUMS
+          path: dist/SHA256SUMS
+          retention-days: 7
+
+  homebrew:
+    needs: [prepare, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      # Release tooling (install.sh, scripts/bwa-*) comes from the workflow's own
+      # commit: for a tag push that is the tag, for a manual run it is main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: SHA256SUMS
+          path: sums
+      - name: Write the formula
+        run: sh scripts/bwa-homebrew-formula.sh "$VERSION" sums/SHA256SUMS > better-wa-cli.rb && cat better-wa-cli.rb
+      - name: Push to TheVilfer/homebrew-tap
+        env:
+          TAP_DEPLOY_KEY: ${{ secrets.BWA_TAP_DEPLOY_KEY }}
+        run: |
+          [ -n "$TAP_DEPLOY_KEY" ] || { echo "::error::BWA_TAP_DEPLOY_KEY is not set"; exit 1; }
+          mkdir -p ~/.ssh
+          printf '%s\n' "$TAP_DEPLOY_KEY" > ~/.ssh/tap_key && chmod 600 ~/.ssh/tap_key
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/tap_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          git clone --depth 1 git@github.com:TheVilfer/homebrew-tap.git tap
+          mkdir -p tap/Formula && cp better-wa-cli.rb tap/Formula/better-wa-cli.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/better-wa-cli.rb
+          if git diff --cached --quiet; then echo "formula unchanged"; exit 0; fi
+          git commit -m "better-wa-cli $VERSION"
+          git push origin HEAD
