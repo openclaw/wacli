@@ -10,6 +10,7 @@ import (
 
 	"github.com/openclaw/wacli/internal/app"
 	"github.com/openclaw/wacli/internal/config"
+	"github.com/openclaw/wacli/internal/guard"
 	"github.com/openclaw/wacli/internal/lock"
 	"github.com/openclaw/wacli/internal/out"
 	"github.com/openclaw/wacli/internal/wa"
@@ -54,16 +55,26 @@ type rootFlags struct {
 
 func execute(args []string) error {
 	var flags rootFlags
+	rootCmd := buildRootCmd(&flags)
+	rootCmd.SetArgs(args)
+	if err := rootCmd.Execute(); err != nil {
+		writeRootError(flags, err)
+		return err
+	}
+	return nil
+}
 
+func buildRootCmd(flags *rootFlags) *cobra.Command {
 	rootCmd := &cobra.Command{
 		Use:           "wacli",
 		Short:         "WhatsApp CLI: sync, search, send",
 		Long:          "wacli is a WhatsApp CLI for syncing, searching, and sending from local scripts.\n\nDocs: " + docsURL,
 		SilenceUsage:  true,
 		SilenceErrors: true,
-		Version:       effectiveVersion(),
-		PersistentPreRun: func(cmd *cobra.Command, args []string) {
+		Version:       effectiveVersion() + forkVersionSuffix,
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			wa.SetLibsignalEvents(out.NewEventWriter(os.Stderr, flags.events))
+			return runWriteGuard(cmd, args, flags)
 		},
 	}
 	rootCmd.SetVersionTemplate("wacli {{.Version}}\n")
@@ -78,32 +89,29 @@ func execute(args []string) error {
 	rootCmd.PersistentFlags().BoolVar(&flags.readOnly, "read-only", false, "reject commands that intentionally write WhatsApp or the local store (or set WACLI_READONLY=1)")
 
 	rootCmd.AddCommand(newVersionCmd())
-	rootCmd.AddCommand(newAccountsCmd(&flags))
-	rootCmd.AddCommand(newDoctorCmd(&flags))
-	rootCmd.AddCommand(newAuthCmd(&flags))
-	rootCmd.AddCommand(newSyncCmd(&flags))
-	rootCmd.AddCommand(newMessagesCmd(&flags))
-	rootCmd.AddCommand(newCallsCmd(&flags))
-	rootCmd.AddCommand(newSendCmd(&flags))
-	rootCmd.AddCommand(newPollCmd(&flags))
-	rootCmd.AddCommand(newPollsCmd(&flags))
-	rootCmd.AddCommand(newMediaCmd(&flags))
-	rootCmd.AddCommand(newContactsCmd(&flags))
-	rootCmd.AddCommand(newChatsCmd(&flags))
-	rootCmd.AddCommand(newGroupsCmd(&flags))
-	rootCmd.AddCommand(newChannelsCmd(&flags))
-	rootCmd.AddCommand(newHistoryCmd(&flags))
-	rootCmd.AddCommand(newPresenceCmd(&flags))
-	rootCmd.AddCommand(newProfileCmd(&flags))
-	rootCmd.AddCommand(newDocsCmd(&flags))
-	rootCmd.AddCommand(newStoreCmd(&flags))
+	rootCmd.AddCommand(newWriteAccessCmd(flags))
+	rootCmd.AddCommand(newOnboardCmd(flags))
+	rootCmd.AddCommand(newAccountsCmd(flags))
+	rootCmd.AddCommand(newDoctorCmd(flags))
+	rootCmd.AddCommand(newAuthCmd(flags))
+	rootCmd.AddCommand(newSyncCmd(flags))
+	rootCmd.AddCommand(newMessagesCmd(flags))
+	rootCmd.AddCommand(newCallsCmd(flags))
+	rootCmd.AddCommand(newSendCmd(flags))
+	rootCmd.AddCommand(newPollCmd(flags))
+	rootCmd.AddCommand(newPollsCmd(flags))
+	rootCmd.AddCommand(newMediaCmd(flags))
+	rootCmd.AddCommand(newContactsCmd(flags))
+	rootCmd.AddCommand(newChatsCmd(flags))
+	rootCmd.AddCommand(newGroupsCmd(flags))
+	rootCmd.AddCommand(newChannelsCmd(flags))
+	rootCmd.AddCommand(newHistoryCmd(flags))
+	rootCmd.AddCommand(newPresenceCmd(flags))
+	rootCmd.AddCommand(newProfileCmd(flags))
+	rootCmd.AddCommand(newDocsCmd(flags))
+	rootCmd.AddCommand(newStoreCmd(flags))
 
-	rootCmd.SetArgs(args)
-	if err := rootCmd.Execute(); err != nil {
-		writeRootError(flags, err)
-		return err
-	}
-	return nil
+	return rootCmd
 }
 
 func writeRootError(flags rootFlags, err error) {
@@ -204,8 +212,11 @@ func (f *rootFlags) isReadOnly() bool {
 }
 
 func (f *rootFlags) requireWritable() error {
+	if err := guard.EnsureWriteClass(); err != nil {
+		return err
+	}
 	if f.isReadOnly() {
-		return fmt.Errorf("read-only mode: command would intentionally modify WhatsApp or the local store")
+		return &guard.Error{Code: guard.ExitWritesOff, Reason: "read_only", Msg: "read-only mode: command would intentionally modify WhatsApp or the local store"}
 	}
 	return nil
 }

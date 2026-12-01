@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/openclaw/wacli/internal/guard"
 	"go.mau.fi/whatsmeow/proto/waCompanionReg"
 	"go.mau.fi/whatsmeow/store"
 	"google.golang.org/protobuf/proto"
@@ -14,7 +15,7 @@ func main() {
 	configureOutputSignals()
 	applyDeviceLabel()
 	if err := execute(os.Args[1:]); err != nil {
-		os.Exit(1)
+		os.Exit(guard.ExitCode(err))
 	}
 }
 
