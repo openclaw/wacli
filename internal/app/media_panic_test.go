@@ -18,12 +18,12 @@ type panicFirstWA struct {
 	allowed atomic.Int32
 }
 
-func (p *panicFirstWA) DownloadMediaToFile(ctx context.Context, directPath string, encFileHash, fileHash, mediaKey []byte, fileLength uint64, mediaType, mmsType string, targetPath string) (int64, error) {
+func (p *panicFirstWA) DownloadMediaToFile(ctx context.Context, directPath string, encFileHash, fileHash, mediaKey []byte, fileLength uint64, mediaType, mmsType string, targetPath string, maxSize int64) (int64, error) {
 	if p.panics.Add(1) == 1 {
 		panic("simulated bad media payload")
 	}
 	p.allowed.Add(1)
-	return p.fakeWA.DownloadMediaToFile(ctx, directPath, encFileHash, fileHash, mediaKey, fileLength, mediaType, mmsType, targetPath)
+	return p.fakeWA.DownloadMediaToFile(ctx, directPath, encFileHash, fileHash, mediaKey, fileLength, mediaType, mmsType, targetPath, maxSize)
 }
 
 // TestMediaWorkerSurvivesPanic verifies that a panic in one media job does

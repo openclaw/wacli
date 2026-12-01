@@ -7,7 +7,7 @@ Read when: downloading media from a synced message.
 ## Commands
 
 ```bash
-wacli media download --chat JID --id MSG_ID [--output PATH] [--retry-on-phone]
+wacli media download --chat JID --id MSG_ID [--output PATH] [--retry-on-phone] [--max-size-mb N]
 wacli media backfill [--chat JID] [--limit N] [--workers N]
 wacli media retry [--chat JID] [--type TYPE] [--before YYYY-MM-DD] [--limit N] [--batch N] [--wait DUR]
 ```
@@ -38,7 +38,8 @@ recovery response, check the exact local file before requesting recovery again.
 ### Notes
 
 - The target message must already be synced.
-- Media downloads are capped at 100 MiB.
+- Media downloads are capped at 100 MiB by default. `media download --max-size-mb N` raises the cap for one download, up to 2048 MiB (WhatsApp's document limit). The cap is checked against the length the message announces before downloading and against the bytes received while downloading: `media too large (N bytes); maximum download size is M bytes`. A cached copy past the cap is treated as a miss. When a running `sync` handles the download, the requested cap travels with the request and is validated again; restart an older `sync` after upgrading, because older versions ignore the new cap and keep 100 MiB. `sync --download-media`, `media backfill` and `media retry` keep the 100 MiB default.
+- Downloads stream to disk with constant memory, whatever the file size. The direct (`--read-only`) download stops a connection that sends no bytes for 30s (`download stalled: no bytes for 30s after N bytes`). The command `--timeout` (default 5m) still bounds the whole download, so raise it for large files on slow links.
 - `--output` may be a file path or directory.
 - If `--output` is omitted, media is written under the store media directory.
 - `--read-only` is supported only with explicit `--output`; it writes the file without opening the WhatsApp session store or recording `local_path` / `downloaded_at`.
@@ -52,6 +53,7 @@ wacli media download --chat 1234567890@s.whatsapp.net --id ABC123 --output ./dow
 wacli media download --chat 1234567890@s.whatsapp.net --id ABC123 --output ./photo.jpg
 wacli --read-only media download --chat 1234567890@s.whatsapp.net --id ABC123 --output /tmp/photo.jpg
 wacli media download --chat 1234567890@s.whatsapp.net --id ABC123 --output /tmp/photo.jpg --retry-on-phone
+wacli --timeout 30m media download --chat 1234567890@s.whatsapp.net --id ABC123 --output ./report.pdf --max-size-mb 2048
 ```
 
 A cache miss closes its read-only database connection before opening the writable

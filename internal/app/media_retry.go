@@ -46,6 +46,7 @@ type RetryMediaOptions struct {
 	Limit      int           // cap total messages to retry (0 = all pending)
 	BatchSize  int           // receipts in flight per batch (default 32)
 	Wait       time.Duration // how long to wait for the phone per attempt (default 30s)
+	MaxSize    int64         // download cap in bytes (0 = wa.MaxMediaDownloadSize)
 }
 
 type retryNotif struct {
@@ -73,7 +74,8 @@ func (a *App) RetryMedia(ctx context.Context, opts RetryMediaOptions) (MediaRetr
 // when its recorded local file is missing or invalid. The caller owns the
 // writable store and connected client; this method does not connect or lock.
 // The complete attempt is bounded by thirty seconds and the caller's deadline.
-func (a *App) RetryMediaMessage(ctx context.Context, chatJID, msgID string, wait time.Duration) (outcome MediaRetryOutcome, err error) {
+// maxSize caps the recovered download in bytes (0 = wa.MaxMediaDownloadSize).
+func (a *App) RetryMediaMessage(ctx context.Context, chatJID, msgID string, wait time.Duration, maxSize int64) (outcome MediaRetryOutcome, err error) {
 	chatJID, msgID = strings.TrimSpace(chatJID), strings.TrimSpace(msgID)
 	out := MediaRetryOutcome{ChatJID: chatJID, MsgID: msgID, Status: "error"}
 	if chatJID == "" || msgID == "" {
@@ -101,7 +103,7 @@ func (a *App) RetryMediaMessage(ctx context.Context, chatJID, msgID string, wait
 		a.emitEvent("media_recovery", map[string]any{"phase": phase, "chat_jid": chatJID, "msg_id": msgID, "status": outcome.Status})
 	}()
 	key := mediaRetryKey{chatJID: chatJID, msgID: msgID}
-	result, err := a.retryMedia(bounded, RetryMediaOptions{ChatJID: chatJID, Wait: wait, BatchSize: 1}, &key)
+	result, err := a.retryMedia(bounded, RetryMediaOptions{ChatJID: chatJID, Wait: wait, BatchSize: 1, MaxSize: maxSize}, &key)
 	if len(result.Outcomes) == 1 {
 		// Our own notification ceiling is a silent phone, whereas a caller
 		// cancellation remains an error. Keep download/dispatch failures distinct.
@@ -365,7 +367,7 @@ func (a *App) retryMedia(ctx context.Context, opts RetryMediaOptions, exact *med
 			n, got := notifs[key]
 			info := infos[key]
 			mu.Unlock()
-			result.Outcomes = append(result.Outcomes, a.classifyRetry(ctx, info, key.msgID, n, got, &result))
+			result.Outcomes = append(result.Outcomes, a.classifyRetry(ctx, info, key.msgID, n, got, &result, opts.MaxSize))
 		}
 		a.emitEvent("media_retry_progress", map[string]any{
 			"done":         end,
@@ -382,7 +384,7 @@ func (a *App) retryMedia(ctx context.Context, opts RetryMediaOptions, exact *med
 // classifyRetry turns a single message's notification into an outcome, updating
 // the aggregate counters and performing the download when the phone re-served
 // the media.
-func (a *App) classifyRetry(ctx context.Context, info store.MediaDownloadInfo, id string, n retryNotif, got bool, result *MediaRetryResult) MediaRetryOutcome {
+func (a *App) classifyRetry(ctx context.Context, info store.MediaDownloadInfo, id string, n retryNotif, got bool, result *MediaRetryResult, maxSize int64) MediaRetryOutcome {
 	out := MediaRetryOutcome{ChatJID: info.ChatJID, MsgID: id}
 	switch {
 	case !got:
@@ -395,7 +397,7 @@ func (a *App) classifyRetry(ctx context.Context, info store.MediaDownloadInfo, i
 	case n.code == wa.MediaRetryNotFound:
 		// A phone may no longer hold media that is still available from the CDN.
 		// Try the stored path before permanently excluding this row from backfill.
-		path, bytes, directErr := a.downloadMediaWithDirectPath(ctx, info, info.DirectPath, false)
+		path, bytes, directErr := a.downloadMediaWithDirectPath(ctx, info, info.DirectPath, false, maxSize)
 		switch {
 		case directErr == nil:
 			out.Status = "recovered"
@@ -421,7 +423,7 @@ func (a *App) classifyRetry(ctx context.Context, info store.MediaDownloadInfo, i
 		out.Detail = fmt.Sprintf("retry result code %d", n.code)
 		result.Failed++
 	default:
-		path, bytes, derr := a.downloadMediaWithDirectPath(ctx, info, n.directPath, true)
+		path, bytes, derr := a.downloadMediaWithDirectPath(ctx, info, n.directPath, true, maxSize)
 		if derr != nil {
 			out.Status = "error"
 			out.Detail = fmt.Sprintf("download: %v", derr)
@@ -451,7 +453,7 @@ func IsExpiredMediaDownload(err error) bool {
 // downloadMediaWithDirectPath downloads media using a caller-supplied direct
 // path (e.g. a fresh one from a media-retry notification) rather than the one
 // stored in the DB, then records the local path.
-func (a *App) downloadMediaWithDirectPath(ctx context.Context, info store.MediaDownloadInfo, directPath string, reuploaded bool) (string, int64, error) {
+func (a *App) downloadMediaWithDirectPath(ctx context.Context, info store.MediaDownloadInfo, directPath string, reuploaded bool, maxSize int64) (string, int64, error) {
 	targetPath, err := a.ResolveMediaOutputPath(info, "")
 	if err != nil {
 		return "", 0, err
@@ -461,9 +463,9 @@ func (a *App) downloadMediaWithDirectPath(ctx context.Context, info store.MediaD
 	}
 	var n int64
 	if reuploaded {
-		n, err = a.wa.DownloadRetriedMediaToFile(ctx, directPath, info.FileSHA256, info.MediaKey, info.FileLength, info.MediaType, targetPath)
+		n, err = a.wa.DownloadRetriedMediaToFile(ctx, directPath, info.FileSHA256, info.MediaKey, info.FileLength, info.MediaType, targetPath, maxSize)
 	} else {
-		n, err = a.wa.DownloadMediaToFile(ctx, directPath, info.FileEncSHA256, info.FileSHA256, info.MediaKey, info.FileLength, info.MediaType, "", targetPath)
+		n, err = a.wa.DownloadMediaToFile(ctx, directPath, info.FileEncSHA256, info.FileSHA256, info.MediaKey, info.FileLength, info.MediaType, "", targetPath, maxSize)
 	}
 	if err != nil {
 		return "", 0, err
