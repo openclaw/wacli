@@ -1,0 +1,17 @@
+{
+  "name": "better-wa-cli",
+  "owner": {
+    "name": "Sergei Polin",
+    "url": "https://github.com/TheVilfer"
+  },
+  "metadata": {
+    "description": "WhatsApp for your terminal and your AI agents"
+  },
+  "plugins": [
+    {
+      "name": "better-wa-cli",
+      "source": "./plugin",
+      "description": "WhatsApp on your own account: the better-wa-cli skill for the wacli CLI. Install the CLI and link once with `wacli onboard`."
+    }
+  ]
+}

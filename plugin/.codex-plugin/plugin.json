@@ -1,0 +1,21 @@
+{
+  "name": "better-wa-cli",
+  "version": "0.1.0",
+  "description": "WhatsApp on your own account for AI agents: a skill for the wacli CLI (better-wa-cli) to read, search and send messages. Install the CLI first; you approve every send in a macOS dialog.",
+  "author": {
+    "name": "Sergei Polin",
+    "url": "https://github.com/TheVilfer"
+  },
+  "homepage": "https://github.com/TheVilfer/better-wa-cli",
+  "repository": "https://github.com/TheVilfer/better-wa-cli",
+  "license": "MIT",
+  "keywords": [
+    "whatsapp",
+    "cli",
+    "agent-skill"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Better-WA-CLI"
+  }
+}
