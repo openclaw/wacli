@@ -170,7 +170,7 @@ func TestSendTextAllowSelfPreservesOlderDelegateRejection(t *testing.T) {
 		"--store", storeDir, "--json", "--timeout", "2s",
 		"send", "text", "--to", "+15551234567", "--message", "self-test", "--allow-self",
 	})
-	if err == nil || !strings.Contains(stderr, errSelfTextRecipient.Error()) || strings.Contains(stdout, `"sent":true`) {
+	if err == nil || !strings.Contains(stdout, errSelfTextRecipient.Error()) || strings.Contains(stdout, `"sent":true`) {
 		t.Fatalf("older delegate rejection: err=%v stdout=%q stderr=%q", err, stdout, stderr)
 	}
 	if !server.nextRequest(t).AllowSelf {

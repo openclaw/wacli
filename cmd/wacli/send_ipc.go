@@ -179,6 +179,9 @@ func tryDelegateSend(ctx context.Context, flags *rootFlags, lockErr error, req s
 
 func startSendDelegateServer(ctx context.Context, a *app.App, spacing sendSpacing) (func(), error) {
 	return startSendDelegateServerForStore(ctx, a.StoreDir(), spacing, func(ctx context.Context, req sendDelegateRequest) (sendDelegateResponse, error) {
+		if err := delegateWriteGate(req.Kind); err != nil {
+			return sendDelegateResponse{OK: false, Error: err.Error()}, nil
+		}
 		return executeDelegatedSend(ctx, a, req)
 	})
 }

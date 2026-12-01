@@ -224,7 +224,8 @@ func TestNormalizeAuthQRFormat(t *testing.T) {
 		{input: "", want: "terminal"},
 		{input: " TERMINAL ", want: "terminal"},
 		{input: "text", want: "text"},
-		{input: "png", wantErr: true},
+		{input: "png", want: "png"},
+		{input: "svg", wantErr: true},
 	}
 	for _, tc := range tests {
 		got, err := normalizeAuthQRFormat(tc.input)

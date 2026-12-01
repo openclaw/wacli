@@ -55,7 +55,7 @@ func TestJSONClosedStdout(t *testing.T) {
 			cmd.Stderr = &stderr
 			err = cmd.Run()
 			if commandError {
-				if err == nil || cmd.ProcessState.ExitCode() != 1 || !strings.Contains(stderr.String(), "unknown flag") {
+				if err == nil || cmd.ProcessState.ExitCode() != exitUsage || !strings.Contains(stderr.String(), "unknown flag") {
 					t.Fatalf("command error lost: %v, stderr=%q", err, stderr.String())
 				}
 			} else if err != nil || stderr.Len() != 0 {
