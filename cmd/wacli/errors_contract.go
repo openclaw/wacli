@@ -83,7 +83,7 @@ func classifyError(err error) cliError {
 	}
 	switch {
 	case strings.Contains(msg, "not authenticated"):
-		return cliError{Code: "not_logged_in", Exit: exitNotLoggedIn, Message: msg, Hint: "run `wacli onboard --json` and give the user the page link; never run `wacli auth` yourself"}
+		return cliError{Code: "not_logged_in", Exit: exitNotLoggedIn, Message: msg, Hint: "link the device: `wacli onboard --json` (browser page), or `wacli --json --events auth --phone <number>` (pairing code) or `--qr-format png` (QR file) to relay to the user"}
 	case strings.Contains(msg, "logged out") || strings.Contains(msg, "session revoked") || strings.Contains(msg, "logged_out"):
 		return cliError{Code: "logged_out", Exit: exitNotLoggedIn, Message: msg, Hint: "the device was unlinked on the phone; run `wacli onboard --json` again"}
 	case errors.Is(err, lock.ErrLocked):

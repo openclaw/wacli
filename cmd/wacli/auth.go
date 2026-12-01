@@ -22,6 +22,7 @@ type authOptions struct {
 	idleExit       time.Duration
 	downloadMedia  bool
 	qrFormat       string
+	qrFile         string
 	phone          string
 	historyDays    int
 	historyPerChat int
@@ -71,7 +72,8 @@ func addAuthFlags(cmd *cobra.Command, opts *authOptions) {
 	cmd.Flags().BoolVar(&opts.follow, "follow", false, "keep syncing after auth")
 	cmd.Flags().DurationVar(&opts.idleExit, "idle-exit", 30*time.Second, "exit after being idle (bootstrap/once modes)")
 	cmd.Flags().BoolVar(&opts.downloadMedia, "download-media", false, "download media in the background during sync")
-	cmd.Flags().StringVar(&opts.qrFormat, "qr-format", "terminal", "QR output format: terminal or text")
+	cmd.Flags().StringVar(&opts.qrFormat, "qr-format", "terminal", "QR output format: terminal, text, or png (a file an agent can hand to the user)")
+	cmd.Flags().StringVar(&opts.qrFile, "qr-file", "", "with --qr-format png: where to save the QR (default: link-qr.png in the store; removed when auth ends)")
 	cmd.Flags().StringVar(&opts.phone, "phone", "", "pair by phone number instead of QR code")
 	cmd.Flags().IntVar(&opts.historyDays, "history-days", 0, "days of history to ask the phone for while pairing (0 = no limit, what the phone decides)")
 	cmd.Flags().IntVar(&opts.historyPerChat, "history-max-per-chat", 0, "cap the messages each chat brings while pairing (0 = no cap)")
@@ -102,6 +104,13 @@ func runAuth(flags *rootFlags, opts authOptions) (appPkg.SyncResult, error) {
 	}
 	defer closeApp(a, lk)
 
+	onQR := authQRWriter(validated.qrFormat, os.Stdout, os.Stderr, a.Events())
+	if validated.qrFormat == "png" {
+		qrPath := authQRFilePath(a.StoreDir(), opts.qrFile)
+		defer removeQRFile(qrPath)
+		onQR = authQRFileWriter(qrPath, os.Stderr, a.Events())
+	}
+
 	mode := appPkg.SyncModeBootstrap
 	if opts.follow {
 		mode = appPkg.SyncModeFollow
@@ -120,7 +129,7 @@ func runAuth(flags *rootFlags, opts authOptions) (appPkg.SyncResult, error) {
 		RefreshGroups:   true,
 		RefreshChannels: true,
 		IdleExit:        opts.idleExit,
-		OnQRCode:        authQRWriter(validated.qrFormat, os.Stdout, os.Stderr, a.Events()),
+		OnQRCode:        onQR,
 		PairPhoneNumber: validated.pairPhone,
 		OnPairCode:      authPairCodeWriter(validated.pairPhone, os.Stderr, a.Events()),
 		MaxMessages:     maxMessages,
@@ -136,6 +145,9 @@ func validateAuthOptions(flags *rootFlags, opts authOptions) (validatedAuthOptio
 	}
 	if flags.asJSON && qrFormat == "text" {
 		return validatedAuthOptions{}, fmt.Errorf("--qr-format=text cannot be combined with --json because both write to stdout")
+	}
+	if opts.qrFile != "" && qrFormat != "png" {
+		return validatedAuthOptions{}, fmt.Errorf("--qr-file needs --qr-format png")
 	}
 	pairPhone, err := normalizePairPhone(opts.phone)
 	if err != nil {
@@ -203,10 +215,10 @@ func normalizeAuthQRFormat(format string) (string, error) {
 		format = "terminal"
 	}
 	switch format {
-	case "terminal", "text":
+	case "terminal", "text", "png":
 		return format, nil
 	default:
-		return "", fmt.Errorf("unsupported --qr-format %q (want terminal or text)", format)
+		return "", fmt.Errorf("unsupported --qr-format %q (want terminal, text or png)", format)
 	}
 }
 
