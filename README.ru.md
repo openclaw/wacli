@@ -12,7 +12,7 @@
 [![license](https://img.shields.io/badge/license-MIT-000000?style=flat&colorA=000000&colorB=000000)](LICENSE)
 
   <p>
-    <a href="#установка">Установка</a> · <a href="skills/better-wa-cli/SKILL.md">Скилл</a> · <a href="FORK.md">Что меняет форк</a> · <a href="https://github.com/TheVilfer/better-wa-cli/issues">Issues</a> · <a href="README.md">English</a>
+    <a href="#установка">Установка</a> · <a href="skills/better-wa-cli/SKILL.md">Скилл</a> · <a href="FORK.md">Что меняет форк</a> · <a href="https://github.com/TheVilfer/better-wa-cli/issues">Issues</a> · <a href="README.md">English</a> · <a href="README.fr.md">Français</a> · <a href="README.es.md">Español</a>
   </p>
 </div>
 
@@ -132,7 +132,8 @@ ln -sfn "$PWD/skills/better-wa-cli" ~/.codex/skills/better-wa-cli    # Codex
    или пока не поменяете).
 
 Агент только запускает команду и ждёт `done`. Страница отвечает только по случайному секретному
-пути, проверяет Host и Origin, ничего не грузит из интернета и закрывается, когда вы закончили.
+пути, проверяет Host и Origin, ничего не грузит из интернета и закрывается, когда вы закончили. Она говорит на английском,
+русском, французском или испанском — по языку браузера.
 
 **В терминале:** `wacli auth` показывает QR прямо там, `wacli auth --phone +79991234567` выдаёт код
 привязки. Потом задайте режим: `wacli write-access ask`.

@@ -12,7 +12,7 @@
 [![license](https://img.shields.io/badge/license-MIT-000000?style=flat&colorA=000000&colorB=000000)](LICENSE)
 
   <p>
-    <a href="#install">Install</a> · <a href="skills/better-wa-cli/SKILL.md">Skill</a> · <a href="FORK.md">What the fork changes</a> · <a href="https://github.com/TheVilfer/better-wa-cli/issues">Issues</a> · <a href="README.ru.md">Русский</a>
+    <a href="#install">Install</a> · <a href="skills/better-wa-cli/SKILL.md">Skill</a> · <a href="FORK.md">What the fork changes</a> · <a href="https://github.com/TheVilfer/better-wa-cli/issues">Issues</a> · <a href="README.ru.md">Русский</a> · <a href="README.fr.md">Français</a> · <a href="README.es.md">Español</a>
   </p>
 </div>
 
@@ -128,7 +128,8 @@ opens a page on 127.0.0.1 where you:
    you change it).
 
 The agent only starts the command and waits for `done`. The page answers only on a random secret
-path, checks Host and Origin, loads nothing from the internet, and closes when you're done.
+path, checks Host and Origin, loads nothing from the internet, and closes when you're done. It
+speaks English, Russian, French or Spanish, following the browser's language.
 
 **In a terminal:** `wacli auth` shows the QR code there, `wacli auth --phone +15551234567` gives a
 pairing code. Then set the mode with `wacli write-access ask`.
@@ -195,7 +196,8 @@ wacli write-access off
   still work.
 - **ask**: the agent's command opens a macOS dialog with the action, the recipient (name and JID)
   and the full text; it runs only when you press the button, and gives up after 90 seconds. Texts
-  over 1500 characters are refused, since nobody reads those in a dialog.
+  over 1500 characters are refused, since nobody reads those in a dialog. The dialogs are in
+  Russian for now.
 - **on**: actions run without asking, for as long as you set with `--for`.
 
 Changing the mode to `ask` or `on` asks you in a dialog too. The gate stops a well-behaved agent
