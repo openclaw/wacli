@@ -140,8 +140,11 @@ El agente solo lanza el comando y espera `done`. La página responde solo en una
 aleatoria, comprueba Host y Origin, no carga nada de internet y se cierra cuando terminas. Se
 muestra en inglés, ruso, francés o español según el idioma del navegador.
 
-**En una terminal:** `wacli auth` muestra el QR ahí mismo, `wacli auth --phone +34612345678` da un
-código de vinculación. Después elige el modo con `wacli write-access ask`.
+**A través de tu agente, sin navegador:** el agente ejecuta `wacli --events auth --phone <tu número>`
+y te manda al chat el código de vinculación de 8 caracteres, o ejecuta
+`wacli --events auth --qr-format png` y te da la ruta de la imagen del QR. Cualquiera de los dos
+vincula solo este ordenador, así que pasarlos por el chat es seguro. **En tu propia terminal:**
+`wacli auth` dibuja el QR ahí mismo. Después elige tú el modo con `wacli write-access ask`.
 
 La sesión vive en `~/.wacli/session.db` (archivo solo para el propietario); el modo de escritura, en
 el Llavero de macOS (servicio `better-wa-cli`). El teléfono tiene que conectarse al menos cada ~14

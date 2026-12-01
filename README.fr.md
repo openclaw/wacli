@@ -141,8 +141,12 @@ L'agent se contente de lancer la commande et d'attendre `done`. La page ne répo
 secret aléatoire, vérifie Host et Origin, ne charge rien depuis Internet et se ferme quand vous avez
 fini. Elle s'affiche en anglais, russe, français ou espagnol selon la langue du navigateur.
 
-**Dans un terminal :** `wacli auth` affiche le QR code directement, `wacli auth --phone +33612345678`
-donne un code d'association. Puis réglez le mode avec `wacli write-access ask`.
+**Via votre agent, sans navigateur :** l'agent lance `wacli --events auth --phone <votre numéro>` et
+vous envoie le code d'association de 8 caractères dans la discussion, ou lance
+`wacli --events auth --qr-format png` et vous donne le chemin de l'image du QR. L'un comme l'autre
+n'associe que cet ordinateur, on peut donc les faire passer par la discussion. **Dans votre propre
+terminal :** `wacli auth` y dessine le QR code. Ensuite, réglez vous-même le mode avec
+`wacli write-access ask`.
 
 La session est dans `~/.wacli/session.db` (fichier accessible au seul propriétaire) ; le mode
 d'écriture est dans le Trousseau macOS (service `better-wa-cli`). Votre téléphone doit se connecter

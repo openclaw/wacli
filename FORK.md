@@ -35,6 +35,9 @@ stay cheap; fork builds report a version like `0.26.1+bwa.1`.
   - `--compact` (+ `--max-text N`) rewrites every message in a JSON result to a short snake_case
     object with the sender's contact name, through `out.Transform` (one hook in `internal/out`).
   - `wacli inbox`: unread chats with their latest messages in one call.
+  - `auth --qr-format png [--qr-file PATH]` (`cmd/wacli/auth_qrfile.go`, a few lines in
+    `cmd/wacli/auth.go`): saves each QR as an owner-only PNG and emits `qr_file` with its path, so
+    an agent can hand the user the image; the file is removed when auth ends.
 - Agent skill in `skills/better-wa-cli/`.
 
 ## Threat model (honest)

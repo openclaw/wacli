@@ -12,24 +12,41 @@ ln -sfn "$PWD/dist/wacli" ~/.local/bin/wacli # and remove any brew wacli: brew u
 wacli --version
 ```
 
-Then link the account with `wacli onboard` (below).
+Then link the account (below).
 
-## Link the account and pick the write mode (browser flow)
+## Link the account
 
 `not authenticated` / `authenticated:false` / `logged_out` mean the user has to link the device.
+Offer the user the three ways and let them pick. A QR code or pairing code links only this
+computer, so passing it through the chat is fine; it does not give anyone else access.
 
-- **Shell:** run `wacli onboard --json` (it waits up to 15 min for the user: run it in the
-  background if your tool times out sooner). It opens a page on 127.0.0.1 where the user picks QR
-  or a phone pairing code, links the device, waits for the first history sync and chooses the
-  write mode. Relay the `url` event if no browser opened. JSON lines on stdout: `url`,
-  `waiting_method`, `waiting_scan` / `waiting_code`, `linked` (`account`), `waiting_mode`, `mode`,
-  `synced` (`messages`), then `done` (exit 0); `timeout` (exit 1). `error` while the process runs
-  means that attempt failed and the page offers a retry: keep waiting. `already_logged_in` exits 0:
-  check `wacli --read-only --json auth status`.
-- Never open, fill in or click the page yourself, and never ask for the QR or the pairing code in
-  chat: they are the user's. Choosing "write freely" on the page is confirmed in a macOS dialog.
-- **SSH or no browser:** ask the user to run `wacli auth` (QR in the terminal) or
-  `wacli auth --phone +7…` in their own terminal, then `wacli write-access ask`.
+**A. Browser page** (default when the user is at this Mac): run `wacli onboard --json` (it waits up
+to 15 min: run it in the background if your tool times out sooner). It opens a page on 127.0.0.1
+where the user picks QR or a pairing code, links the device, waits for the first history sync and
+chooses the write mode. Relay the `url` event if no browser opened. JSON lines on stdout: `url`,
+`waiting_method`, `waiting_scan` / `waiting_code`, `linked` (`account`), `waiting_mode`, `mode`,
+`synced` (`messages`), then `done` (exit 0); `timeout` (exit 1). `error` while the process runs means
+that attempt failed and the page offers a retry: keep waiting. `already_logged_in` exits 0. Never
+open, fill in or click the page yourself.
+
+**B. Pairing code in the chat** (no browser, SSH, or the user prefers it): ask the user for their
+WhatsApp number, then run in the background
+`wacli --json --events auth --phone +<number> --idle-exit 60s`. Read stderr: the
+`{"event":"pair_code","data":{"code":"ABCD-EFGH",…}}` line carries the code. Send it to the user
+with: "WhatsApp → Settings → Linked devices → Link a device → Link with phone number instead, then
+enter this code". Keep the command running; it ends after linking and the first history sync with
+`{"success":true,"data":{"authenticated":true,…}}` on stdout. The code expires in a few minutes:
+if the user is too late, stop the command and start it again for a new code.
+
+**C. QR code as a file:** run in the background `wacli --json --events auth --qr-format png
+--idle-exit 60s`. Each `{"event":"qr_file","data":{"path":"…/link-qr.png","seq":N}}` line on stderr
+means a fresh QR at that path: give the user the path, or on their Mac run `open <path>` once. The
+first QR lasts about a minute and later ones about 20 seconds; on a new `seq`, tell the user to
+reopen the file. The file is removed when the command ends.
+
+After B or C the write mode is still what it was (`off` on a new install). Tell the user to run
+`wacli write-access ask` themselves if they want you to write; it confirms in a macOS dialog. Never
+run `write-access` with an argument yourself.
 
 The phone must come online at least every ~14 days or WhatsApp unlinks the device.
 
@@ -54,7 +71,7 @@ With `--json` every outcome is one line on stdout: `{"success":true,"data":…,"
 
 | Symptom | Cause / fix |
 |---|---|
-| `authenticated:false` in `doctor`, or `not authenticated; run wacli auth` | Not linked: run `wacli onboard --json` (the user finishes on the page); `wacli auth` only for the user in their own terminal over SSH. |
+| `authenticated:false` in `doctor`, or `not authenticated; run wacli auth` | Not linked: see [Link the account](#link-the-account) (browser page, pairing code or QR file). |
 | `session_revoked` / `logged_out` | Device was unlinked on the phone: `wacli onboard --json` again. |
 | store lock error on a write | Another `wacli` (usually `sync --follow`) holds it; sends delegate once it finished startup, else `--lock-wait 30s`. |
 | Old messages missing | `history coverage --chat <JID>`; `history backfill --chat <JID> --count 50` asks the phone (a write; the phone must be online). |

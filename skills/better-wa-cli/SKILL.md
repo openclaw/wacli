@@ -12,7 +12,7 @@ description: Reads, searches and sends WhatsApp messages on the user's own accou
 ## Freshness first
 
 Every `messages …` result has `.data.source.last_sync_at`; `wacli --read-only --json doctor` has
-`.data.authenticated`. If not authenticated → [setup.md](setup.md#link-the-account-and-pick-the-write-mode-browser-flow).
+`.data.authenticated`. If not authenticated → [setup.md](setup.md#link-the-account).
 If the last sync is older than ~5 minutes, run `wacli sync --once --presence-mode quiet` (≈30 s;
 never plain `sync`: it follows forever and shows the user online, which mutes their phone).
 
@@ -69,7 +69,7 @@ Outbound actions (send, react, edit, delete, forward, mark-read, group admin, pr
 - With `--json` every outcome is one envelope on stdout: `{"success":true,"data":…}` or
   `{"success":false,"error":"…","error_code":"…","hint":"…"}`. Act on `error_code`, follow `hint`.
 - Exit codes: 0 ok · 1 error · 2 usage or recipient not a JID (`candidates` when ambiguous) ·
-  3 user denied / no dialog · 4 writes off or `--read-only` · 5 not linked (`wacli onboard --json`).
+  3 user denied / no dialog · 4 writes off or `--read-only` · 5 not linked ([setup.md](setup.md#link-the-account)).
 - Keep output small: `--compact --max-text 500`, `--limit 15`.
 - Unofficial WhatsApp Web protocol: automated or bulk sending can get the number banned.
 

@@ -131,8 +131,11 @@ The agent only starts the command and waits for `done`. The page answers only on
 path, checks Host and Origin, loads nothing from the internet, and closes when you're done. It
 speaks English, Russian, French or Spanish, following the browser's language.
 
-**In a terminal:** `wacli auth` shows the QR code there, `wacli auth --phone +15551234567` gives a
-pairing code. Then set the mode with `wacli write-access ask`.
+**Through your agent, without a browser:** the agent runs `wacli --events auth --phone <your number>`
+and sends you the 8-character pairing code in the chat, or runs `wacli --events auth --qr-format png`
+and gives you the path to the QR image. Either one links only this computer, so it is safe to pass
+through the chat. **In your own terminal:** `wacli auth` draws the QR code there. After these, set
+the mode yourself with `wacli write-access ask`.
 
 The session lives in `~/.wacli/session.db` (owner-only file); the write mode lives in the macOS
 Keychain (service `better-wa-cli`). Your phone has to come online at least every ~14 days, or
