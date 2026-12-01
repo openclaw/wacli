@@ -85,8 +85,8 @@ func newWriteAccessCmd(flags *rootFlags) *cobra.Command {
 		Short: "Show or set whether wacli may act on WhatsApp (off, ask each time, on)",
 		Long: "Without an argument, prints the write mode. Outbound actions (send, edit, delete, group admin,\n" +
 			"profile, read receipts, logout) need it: off refuses them (the default), ask shows each one in a\n" +
-			"dialog and runs it only on the user's yes, on runs them without asking. Switching to on is\n" +
-			"confirmed by the user in a dialog or terminal. Reads and syncing the local mirror always work.",
+			"dialog and runs it only on the user's yes, on runs them without asking. Switching to ask\n" +
+			"or on is confirmed by the user in a macOS dialog. Reads and syncing the local mirror always work.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var (
