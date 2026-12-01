@@ -5,8 +5,8 @@ description: Reads, searches and sends WhatsApp messages on the user's own accou
 
 # Better-WA-CLI
 
-`wacli` is a linked device on the user's own WhatsApp (better-wa-cli fork: `wacli --version` ends in
-`+bwa.N`). Reads come from a local mirror, not live, so keep it fresh. Not installed or not linked:
+`wacli` is a linked device on the user's own WhatsApp (better-wa-cli fork: `wacli --version` starts
+with `better-wa-cli`). Reads come from a local mirror, not live, so keep it fresh. Not installed or not linked:
 [setup.md](setup.md).
 
 ## Freshness first

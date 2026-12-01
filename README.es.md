@@ -5,7 +5,7 @@
     <img src="assets/banner-light.png" alt="Better-WA-CLI"/>
   </picture>
 
-[![version](https://img.shields.io/badge/version-0.26.1%2Bbwa.2-000000?style=flat&colorA=000000&colorB=000000)](FORK.md)
+[![version](https://img.shields.io/badge/version-0.1.0-000000?style=flat&colorA=000000&colorB=000000)](FORK.md)
 [![based on wacli](https://img.shields.io/badge/based%20on-openclaw%2Fwacli-000000?style=flat&colorA=000000&colorB=000000)](https://github.com/openclaw/wacli)
 [![agent skill](https://img.shields.io/badge/agent-skill-000000?style=flat&colorA=000000&colorB=000000)](skills/better-wa-cli/SKILL.md)
 [![platform](https://img.shields.io/badge/macOS-000000?style=flat&colorA=000000&colorB=000000&logo=apple)](#instalación)
@@ -102,11 +102,11 @@ git clone https://github.com/TheVilfer/better-wa-cli && cd better-wa-cli
 pnpm install --frozen-lockfile
 pnpm build                                    # → dist/wacli, con búsqueda FTS5
 ln -sfn "$PWD/dist/wacli" ~/.local/bin/wacli  # ponerlo en el PATH
-wacli --version                               # wacli 0.26.1+bwa.2
+wacli --version                               # better-wa-cli 0.1.0 (wacli 0.26.1)
 ```
 
 Si tenías wacli original de Homebrew, desinstálalo primero (`brew uninstall wacli`): no tiene
-bloqueo de escritura, y el skill comprueba el sufijo `+bwa`. Tu almacén actual en `~/.wacli` sigue
+bloqueo de escritura, y el skill comprueba que `wacli --version` empieza por `better-wa-cli`. Tu almacén actual en `~/.wacli` sigue
 funcionando.
 
 ### Como skill para agentes

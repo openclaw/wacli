@@ -11,7 +11,7 @@ func newVersionCmd() *cobra.Command {
 		Use:   "version",
 		Short: "Print version",
 		Run: func(cmd *cobra.Command, args []string) {
-			fmt.Fprintln(cmd.OutOrStdout(), effectiveVersion())
+			fmt.Fprintln(cmd.OutOrStdout(), displayVersion())
 		},
 	}
 }
