@@ -5,7 +5,7 @@
     <img src="assets/banner-light.png" alt="Better-WA-CLI"/>
   </picture>
 
-[![version](https://img.shields.io/badge/version-0.1.0-000000?style=flat&colorA=000000&colorB=000000)](FORK.md)
+[![version](https://img.shields.io/badge/version-0.1.1-000000?style=flat&colorA=000000&colorB=000000)](FORK.md)
 [![based on wacli](https://img.shields.io/badge/based%20on-openclaw%2Fwacli-000000?style=flat&colorA=000000&colorB=000000)](https://github.com/openclaw/wacli)
 [![agent skill](https://img.shields.io/badge/agent-skill-000000?style=flat&colorA=000000&colorB=000000)](skills/better-wa-cli/SKILL.md)
 [![platform](https://img.shields.io/badge/macOS-000000?style=flat&colorA=000000&colorB=000000&logo=apple)](#install)
@@ -53,9 +53,8 @@ Made for agents:
 
 - **You approve every send.** Every command has a class: read, local or outbound. Outbound actions
   (send, react, edit, delete, forward, mark read, group admin, profile, logout, `sync --webhook`)
-  follow a write mode in the macOS Keychain: `off` refuses them, `ask` shows the exact action,
-  recipient and full text in a macOS dialog and runs it only on your yes, `on` runs them. Turning
-  on `ask` or `on` is itself confirmed in a dialog, never by the agent.
+  follow your saved write mode: `off` refuses them, `ask` shows the exact action,
+  recipient and full text in a macOS dialog and runs it only on your yes, `on` runs them. Choose the mode on the local setup page and click Save.
 - **No guessing who gets the message.** Recipients must be a JID or a phone number in every mode;
   a contact name is refused (with the matching candidates, when it resolves), so "Mom" never goes to the wrong chat.
 - **A login the agent never sees.** `wacli onboard` opens a one-time page on 127.0.0.1 where you
@@ -95,8 +94,8 @@ brew install thevilfer/tap/better-wa-cli
 ```
 
 No Homebrew or sudo: `curl -fsSL https://github.com/TheVilfer/better-wa-cli/releases/latest/download/install.sh | sh` puts `wacli` into `~/.local/bin` after checking its SHA-256
-(`BWA_VERSION=0.1.0` pins a version, `BWA_INSTALL_DIR` picks another folder). Then run
-`wacli --version`: it should print `better-wa-cli 0.1.0 (wacli 0.26.1)`.
+(`BWA_VERSION=0.1.1` pins a version, `BWA_INSTALL_DIR` picks another folder). Then run
+`wacli --version`: it should print `better-wa-cli 0.1.1 (wacli 0.26.1)`.
 
 If you had upstream wacli from Homebrew, remove it first (`brew uninstall wacli`): it has no write
 gate, and the skill checks that `wacli --version` says `better-wa-cli`. Your existing store in
@@ -145,10 +144,9 @@ speaks English, Russian, French or Spanish, following the browser's language.
 and sends you the 8-character pairing code in the chat, or runs `wacli --events auth --qr-format png`
 and gives you the path to the QR image. Either one links only this computer, so it is safe to pass
 through the chat. **In your own terminal:** `wacli auth` draws the QR code there. After these, set
-the mode yourself with `wacli write-access ask`.
+the mode on the same setup page. An already linked account opens directly at the mode picker.
 
-The session lives in `~/.wacli/session.db` (owner-only file); the write mode lives in the macOS
-Keychain (service `better-wa-cli`). Your phone has to come online at least every ~14 days, or
+The session lives in `~/.wacli/session.db` (owner-only file); on macOS your write mode is stored in `~/.wacli/write-mode`. Your phone has to come online at least every ~14 days, or
 WhatsApp unlinks the device.
 
 ## Usage
@@ -213,9 +211,9 @@ wacli write-access off
   Russian for now.
 - **on**: actions run without asking, for as long as you set with `--for`.
 
-Changing the mode to `ask` or `on` asks you in a dialog too. The gate stops a well-behaved agent
+Saving in the browser applies the selected mode. Changing it with the CLI still asks for confirmation when enabling writes. The gate stops a well-behaved agent
 from acting without you; it does not stop a process that attacks it on purpose (the session file
-is plaintext, the Keychain item can be rewritten). Details and the plan to close that are in
+is plaintext, another local process can rewrite the mode file). Details and the plan to close that are in
 [FORK.md](FORK.md#threat-model-honest).
 
 ## FAQ
@@ -232,7 +230,7 @@ Neither. It is a linked device of your own phone, like WhatsApp Web, and sees wh
 **Can an agent send messages on its own?**
 Not with writes `off` or `ask`: in `ask`, every action waits for your click in a macOS dialog that
 the agent can't answer from its shell, and the skill forbids it from clicking it with GUI tools.
-Only you can switch to `on`, again through a dialog. With `on`, the agent sends without asking
+The person controlling the setup page can enable `on`. With `on`, the agent sends without asking
 until the time you set runs out.
 
 **Does reading mark messages as read?**
@@ -279,7 +277,7 @@ That is the upstream gate; every change passes it. [AGENTS.md](AGENTS.md) descri
 
 1. On the phone: WhatsApp → Settings → Linked devices → tap the device → Log out.
 2. Delete the store: `rm -rf ~/.wacli` (and any named-account stores you added).
-3. Delete the write mode: `security delete-generic-password -s better-wa-cli -a write-mode`.
+3. If upgrading from a Keychain-based version, remove the old setting: `security delete-generic-password -s better-wa-cli -a write-mode`.
 4. Remove the CLI: `brew uninstall better-wa-cli`, or `rm ~/.local/bin/wacli` for `install.sh`.
 5. Remove the skill: uninstall the plugin in your agent, or `rm ~/.claude/skills/better-wa-cli ~/.codex/skills/better-wa-cli`
    for linked skills.

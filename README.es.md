@@ -5,7 +5,7 @@
     <img src="assets/banner-light.png" alt="Better-WA-CLI"/>
   </picture>
 
-[![version](https://img.shields.io/badge/version-0.1.0-000000?style=flat&colorA=000000&colorB=000000)](FORK.md)
+[![version](https://img.shields.io/badge/version-0.1.1-000000?style=flat&colorA=000000&colorB=000000)](FORK.md)
 [![based on wacli](https://img.shields.io/badge/based%20on-openclaw%2Fwacli-000000?style=flat&colorA=000000&colorB=000000)](https://github.com/openclaw/wacli)
 [![agent skill](https://img.shields.io/badge/agent-skill-000000?style=flat&colorA=000000&colorB=000000)](skills/better-wa-cli/SKILL.md)
 [![platform](https://img.shields.io/badge/macOS-000000?style=flat&colorA=000000&colorB=000000&logo=apple)](#instalación)
@@ -54,10 +54,8 @@ Hecho para agentes:
 
 - **Tú apruebas cada envío.** Cada comando tiene una clase: lectura, local o saliente. Las acciones
   salientes (enviar, reaccionar, editar, borrar, reenviar, marcar como leído, administrar grupos,
-  perfil, cerrar sesión, `sync --webhook`) siguen un modo de escritura guardado en el Llavero de
-  macOS: `off` las rechaza, `ask` muestra la acción exacta, el destinatario y el texto completo en
-  una ventana de macOS y la ejecuta solo tras tu sí, `on` las ejecuta. Pasar a `ask` u `on` también
-  se confirma en una ventana, nunca lo hace el agente.
+  perfil, cerrar sesión, `sync --webhook`) siguen un modo de escritura guardado en el equipo: `off` las rechaza, `ask` muestra la acción exacta, el destinatario y el texto completo en
+  una ventana de macOS y la ejecuta solo tras tu sí, `on` las ejecuta. Elige el modo en la página de configuración y pulsa Guardar.
 - **Sin adivinar el destinatario.** El destinatario es siempre un JID o un número de teléfono. Un
   nombre de contacto se rechaza (con los candidatos que coinciden, si el nombre se encuentra), así
   que «Mamá» nunca acaba en el chat equivocado.
@@ -101,8 +99,8 @@ brew install thevilfer/tap/better-wa-cli
 ```
 
 Sin Homebrew ni sudo: `curl -fsSL https://github.com/TheVilfer/better-wa-cli/releases/latest/download/install.sh | sh` deja `wacli` en `~/.local/bin` tras comprobar su SHA-256
-(`BWA_VERSION=0.1.0` fija una versión, `BWA_INSTALL_DIR` elige otra carpeta). Luego ejecuta
-`wacli --version`: debe mostrar `better-wa-cli 0.1.0 (wacli 0.26.1)`.
+(`BWA_VERSION=0.1.1` fija una versión, `BWA_INSTALL_DIR` elige otra carpeta). Luego ejecuta
+`wacli --version`: debe mostrar `better-wa-cli 0.1.1 (wacli 0.26.1)`.
 
 Si tenías wacli original de Homebrew, desinstálalo primero (`brew uninstall wacli`): no tiene
 bloqueo de escritura, y el skill comprueba que `wacli --version` empieza por `better-wa-cli`. Tu
@@ -152,10 +150,10 @@ muestra en inglés, ruso, francés o español según el idioma del navegador.
 y te manda al chat el código de vinculación de 8 caracteres, o ejecuta
 `wacli --events auth --qr-format png` y te da la ruta de la imagen del QR. Cualquiera de los dos
 vincula solo este ordenador, así que pasarlos por el chat es seguro. **En tu propia terminal:**
-`wacli auth` dibuja el QR ahí mismo. Después elige tú el modo con `wacli write-access ask`.
+`wacli auth` dibuja el QR ahí mismo. Después, vuelve a la página de configuración para elegir el modo.
 
 La sesión vive en `~/.wacli/session.db` (archivo solo para el propietario); el modo de escritura, en
-el Llavero de macOS (servicio `better-wa-cli`). El teléfono tiene que conectarse al menos cada ~14
+`~/.wacli/write-mode` en macOS. El teléfono tiene que conectarse al menos cada ~14
 días, o WhatsApp desvincula el dispositivo.
 
 ## Uso
@@ -220,9 +218,9 @@ wacli write-access off
   están en ruso.
 - **on**: las acciones se ejecutan sin preguntar, durante el tiempo fijado con `--for`.
 
-Cambiar a `ask` u `on` también te lo pregunta una ventana. El bloqueo impide que un agente honesto
+El modo se guarda directamente en el navegador. El bloqueo impide que un agente honesto
 actúe sin ti; no detiene a un proceso que lo ataque a propósito (el archivo de sesión no está
-cifrado, la entrada del Llavero se puede reescribir). Detalles y el plan para cerrarlo en
+cifrado, el archivo del modo se puede modificar). Detalles y el plan para cerrarlo en
 [FORK.md](FORK.md#threat-model-honest).
 
 ## Preguntas frecuentes
@@ -241,7 +239,7 @@ mismo que tú.
 **¿Puede un agente enviar mensajes por su cuenta?**
 No en `off` ni en `ask`: en `ask`, cada acción espera tu clic en una ventana de macOS que el agente
 no puede responder desde su shell, y el skill le prohíbe pulsarla con herramientas de interfaz.
-Solo tú puedes pasar a `on`, también a través de una ventana. En `on`, el agente envía sin preguntar
+Quien controle la página de configuración puede activar `on`. En `on`, el agente envía sin preguntar
 hasta que se acabe el tiempo que elegiste.
 
 **¿Leer marca los mensajes como leídos?**
@@ -290,7 +288,7 @@ Son las comprobaciones originales; todo cambio las pasa. [AGENTS.md](AGENTS.md) 
 
 1. En el teléfono: WhatsApp → Ajustes → Dispositivos vinculados → toca el dispositivo → Cerrar sesión.
 2. Borra el almacén: `rm -rf ~/.wacli` (y los almacenes de cuentas con nombre, si añadiste alguno).
-3. Borra el modo de escritura: `security delete-generic-password -s better-wa-cli -a write-mode`.
+3. Si usabas el Llavero, borra la configuración anterior: `security delete-generic-password -s better-wa-cli -a write-mode`.
 4. Quita la CLI: `brew uninstall better-wa-cli`, o `rm ~/.local/bin/wacli` si usaste `install.sh`.
 5. Quita el skill: desinstala el plugin en tu agente, o
    `rm ~/.claude/skills/better-wa-cli ~/.codex/skills/better-wa-cli` para los enlaces.

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+
 	"testing"
 	"time"
 
@@ -283,19 +284,19 @@ func TestPhoneFlowShowsCodeOnlyOnThePage(t *testing.T) {
 	}
 }
 
-func TestRefusedOnKeepsTheModeStepOpen(t *testing.T) {
+func TestFailedSaveKeepsTheModeStepOpen(t *testing.T) {
 	d := &fakeDriver{run: func(_ Method, hk Hooks) (int64, error) {
 		hk.OnLinked("1")
 		return 1, nil
 	}}
 	refuse := func(context.Context, guard.Mode, time.Duration) (guard.State, error) {
-		return guard.State{}, &guard.Error{Code: guard.ExitDenied, Reason: "not_confirmed", Msg: "no"}
+		return guard.State{}, errors.New("store unavailable")
 	}
 	h := start(t, d, refuse, time.Minute)
 	h.post("start", map[string]any{})
 	h.waitStep(StepMode)
 	code, out := h.post("mode", map[string]any{"mode": "on", "for": "1h"})
-	if code != http.StatusConflict || out["error"] != "not_confirmed" {
+	if code != http.StatusConflict || out["error"] != "store_failed" {
 		t.Fatalf("refused on: %d %v", code, out)
 	}
 	if st := h.state(); st.Step != StepMode || st.ModeSet {
@@ -325,5 +326,28 @@ func TestQRSVGIsSelfContained(t *testing.T) {
 	}
 	if !strings.HasPrefix(svg, "<svg") || strings.Contains(svg, "href") || strings.Contains(svg, "<script") {
 		t.Fatalf("svg: %.80s", svg)
+	}
+}
+
+func TestAlreadyLinkedStartsAtMode(t *testing.T) {
+	sess, err := Start(context.Background(), Options{LinkedAccount: "123", SetMode: func(ctx context.Context, m guard.Mode, d time.Duration) (guard.State, error) {
+		return guard.State{Mode: m}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	h := &harness{t: t, sess: sess, rec: &recorder{}}
+	if st := h.state(); !st.AlreadyLinked || st.Step != StepMode || st.Account != "123" {
+		t.Fatal(st)
+	}
+	if code, _ := h.post("start", map[string]any{}); code != http.StatusConflict {
+		t.Fatal(code)
+	}
+	if code, _ := h.post("mode", map[string]any{"mode": "ask", "for": "1h"}); code != http.StatusAccepted {
+		t.Fatal(code)
+	}
+	if st := h.done(); st.Mode != "ask" {
+		t.Fatal(st)
 	}
 }

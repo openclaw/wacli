@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -214,5 +215,52 @@ func TestWriteAccessChangeRefusedUnderReadOnly(t *testing.T) {
 	}
 	if err := Check(context.Background(), Action{Path: "write-access"}, Options{HardReadOnly: true}); err != nil {
 		t.Fatalf("showing the mode under --read-only = %v", err)
+	}
+}
+
+func TestSetModeDistinguishesUnavailableConfirmation(t *testing.T) {
+	withAnswer(t, NoChannel)
+	for _, m := range []Mode{Ask, On} {
+		_, err := SetMode(context.Background(), m, 0)
+		var denied *Error
+		if !errors.As(err, &denied) || denied.Reason != "no_human_channel" || denied.Code != ExitDenied {
+			t.Fatalf("%s: %v", m, err)
+		}
+	}
+}
+
+func TestSavedOffTakesPrecedenceOverLegacyGrant(t *testing.T) {
+	st := fileStore{path: filepath.Join(t.TempDir(), "write-mode"), legacy: func() (string, error) { return "on", nil }}
+	if got, err := st.get(); err != nil || got != "on" {
+		t.Fatal(got, err)
+	}
+	if err := st.set("off"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.get(); err != nil || got != "off" {
+		t.Fatal(got, err)
+	}
+}
+
+func TestBrowserModePersistsWithoutDialog(t *testing.T) {
+	prev := storeOverride
+	storeOverride = fileStore{path: filepath.Join(t.TempDir(), "write-mode")}
+	t.Cleanup(func() { storeOverride = prev })
+	withAnswer(t, NoChannel)
+	for _, m := range []Mode{Ask, On, Off} {
+		saved, err := SaveBrowserMode(context.Background(), m, time.Hour)
+		if runtime.GOOS != "darwin" && m != Off {
+			if err == nil {
+				t.Fatalf("enabled %s on %s", m, runtime.GOOS)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := Load()
+		if err != nil || loaded.Mode != m || !loaded.Until.Equal(saved.Until) || loaded.Until.IsZero() != (m == Off) {
+			t.Fatalf("saved %v, loaded %v, error %v", saved, loaded, err)
+		}
 	}
 }

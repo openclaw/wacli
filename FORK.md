@@ -3,7 +3,7 @@
 A fork of [openclaw/wacli](https://github.com/openclaw/wacli) for AI agents working on the user's
 own WhatsApp. The binary is still `wacli` and the module path is unchanged, so upstream merges
 stay cheap; the fork has its own semver (`forkVersion` in `cmd/wacli/fork_version.go`, tags `bwa-vX.Y.Z`;
-plain `v` tags are upstream's), and `wacli --version` prints `better-wa-cli 0.1.0 (wacli 0.26.1)`.
+plain `v` tags are upstream's), and `wacli --version` prints `better-wa-cli 0.1.1 (wacli 0.26.1)`.
 
 ## What the fork adds
 
@@ -15,10 +15,8 @@ plain `v` tags are upstream's), and `wacli --version` prints `better-wa-cli 0.1.
     local name and the full text; only "Отправить"/"Разрешить" runs it. Cancel, timeout (120 s) or
     no GUI → exit 3. Names and `--pick` are refused as recipients (exit 2); values over 1500
     characters are refused as too long to review.
-  - `on`: runs without asking, optionally `--for 2h`. Switching to `on` is confirmed by the user
-    in a dialog.
-  `wacli write-access [off|ask|on]` shows or sets it. On macOS the mode lives in the login
-  Keychain (`better-wa-cli` / `write-mode`), elsewhere in a 0600 file.
+  - `on`: runs without asking, optionally `--for 2h`. Clicking Save in the browser enables the selected mode.
+  `wacli write-access [off|ask|on]` shows or sets it. On macOS the owner-only mode file is `~/.wacli/write-mode`. Older Keychain settings are read until the first save. Older binaries still consult the Keychain.
 - `--read-only` / `WACLI_READONLY=1` still refuse every write, whatever the mode.
 - An unclassified command is outbound (fail closed); `TestEveryCommandIsClassified` fails until
   a command added upstream gets a class, and a command classed `read` that reaches
@@ -55,9 +53,9 @@ plain `v` tags are upstream's), and `wacli --version` prints `better-wa-cli 0.1.
 The gate stops mistakes and instructions injected through message content when the agent goes
 through this CLI. It does not stop a process that deliberately bypasses it: `session.db` is a
 plaintext SQLite file, the `sync --follow` socket (`.send.sock`) takes requests from any process
-of the same user, and the Keychain item can be rewritten with `security`. A running `sync --follow`
+of the same user, and the mode file is writable by its owner. A running `sync --follow`
 re-checks the mode for every request on its socket and refuses outbound ones when writes are off,
-but in `ask` it trusts that the CLI asked. Approval happens only in a macOS dialog: there is no
+but in `ask` it trusts that the CLI asked. Anyone controlling the one-time setup page can select the write mode for all accounts. Individual actions in `ask` require a macOS dialog: there is no
 terminal fallback (a terminal may belong to the agent), so on Linux and Windows `ask` and `on`
 cannot be enabled yet. Moving the session key to the Keychain and signing approvals for the
 socket are planned together.

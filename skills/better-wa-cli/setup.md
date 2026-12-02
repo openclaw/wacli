@@ -29,8 +29,9 @@ where the user picks QR or a pairing code, links the device, waits for the first
 chooses the write mode. Relay the `url` event if no browser opened. JSON lines on stdout: `url`,
 `waiting_method`, `waiting_scan` / `waiting_code`, `linked` (`account`), `waiting_mode`, `mode`,
 `synced` (`messages`), then `done` (exit 0); `timeout` (exit 1). `error` while the process runs means
-that attempt failed and the page offers a retry: keep waiting. `already_logged_in` exits 0. Never
-open, fill in or click the page yourself.
+that attempt failed and the page offers a retry: keep waiting. `already_logged_in` skips pairing and opens the mode picker.
+Let the user click Save themselves. Keep waiting for `done`; a `mode_error` leaves the page
+open for another attempt. Never open or operate the setup page yourself.
 
 **B. Pairing code in the chat** (no browser, SSH, or the user prefers it): ask the user for their
 WhatsApp number, then run in the background
@@ -47,9 +48,8 @@ means a fresh QR at that path: give the user the path, or on their Mac run `open
 first QR lasts about a minute and later ones about 20 seconds; on a new `seq`, tell the user to
 reopen the file. The file is removed when the command ends.
 
-After B or C the write mode is still what it was (`off` on a new install). Tell the user to run
-`wacli write-access ask` themselves if they want you to write; it confirms in a macOS dialog. Never
-run `write-access` with an argument yourself.
+After B or C the write mode is still what it was (`off` on a new install). Open the browser setup again if they want to choose a mode.
+An already linked account goes straight to the mode picker. Leave the choice to the user.
 
 The phone must come online at least every ~14 days or WhatsApp unlinks the device.
 
