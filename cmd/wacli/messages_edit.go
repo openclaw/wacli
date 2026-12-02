@@ -18,6 +18,7 @@ func newMessagesEditCmd(flags *rootFlags) *cobra.Command {
 	var chat string
 	var id string
 	var message string
+	var mentions []string
 	postSendWait := postSendRetryReceiptWait
 
 	cmd := &cobra.Command{
@@ -26,6 +27,10 @@ func newMessagesEditCmd(flags *rootFlags) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if strings.TrimSpace(chat) == "" || strings.TrimSpace(id) == "" || strings.TrimSpace(message) == "" {
 				return fmt.Errorf("--chat, --id, and --message are required")
+			}
+			mentionedJIDs, err := parseMentionedJIDs(mentions)
+			if err != nil {
+				return err
 			}
 			if err := flags.requireWritable(); err != nil {
 				return err
@@ -41,6 +46,7 @@ func newMessagesEditCmd(flags *rootFlags) *cobra.Command {
 					To:             chat,
 					ID:             id,
 					Message:        message,
+					Mentions:       mentionedJIDs,
 					PostSendWaitMS: durationMillis(postSendWait),
 				})
 				if delegated {
@@ -80,7 +86,7 @@ func newMessagesEditCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 			sentID, err := runSendOperation(ctx, reconnectForSend(a), func(ctx context.Context) (types.MessageID, error) {
-				return a.WA().EditMessage(ctx, chatJID, types.MessageID(msg.MsgID), message)
+				return a.WA().EditMessage(ctx, chatJID, types.MessageID(msg.MsgID), message, mentionedJIDs)
 			})
 			if err != nil {
 				return err
@@ -107,6 +113,7 @@ func newMessagesEditCmd(flags *rootFlags) *cobra.Command {
 	cmd.Flags().StringVar(&chat, "chat", "", "chat JID, phone number, or contact/group/chat name")
 	cmd.Flags().StringVar(&id, "id", "", "message ID to edit")
 	cmd.Flags().StringVar(&message, "message", "", "new message text")
+	cmd.Flags().StringArrayVar(&mentions, "mention", nil, "phone number or user JID to mention in the new text (repeatable; earlier mentions are not kept)")
 	cmd.Flags().DurationVar(&postSendWait, "post-send-wait", postSendRetryReceiptWait, "keep the connection alive after edit so retry receipts can be handled (0 disables)")
 	return cmd
 }

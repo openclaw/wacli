@@ -255,7 +255,7 @@ func TestMessagesEditDelegatesThroughSendSocketWhenStoreLocked(t *testing.T) {
 	stdout, stderr, err := runPresenceDelegateHelper(t, []string{
 		"--store", storeDir, "--json", "--timeout", "750ms",
 		"messages", "edit", "--chat", "123@s.whatsapp.net", "--id", "ABC",
-		"--message", "edited", "--post-send-wait", "25ms",
+		"--message", "edited @15550000001", "--mention", "+1 555 000 0001", "--post-send-wait", "25ms",
 	})
 	if err != nil {
 		t.Fatalf("messages edit failed: %v stdout=%q stderr=%q", err, stdout, stderr)
@@ -265,8 +265,11 @@ func TestMessagesEditDelegatesThroughSendSocketWhenStoreLocked(t *testing.T) {
 	if req.Version != sendDelegateVersion || req.Kind != "edit" {
 		t.Fatalf("delegate version/kind = %d/%q", req.Version, req.Kind)
 	}
-	if req.To != "123@s.whatsapp.net" || req.ID != "ABC" || req.Message != "edited" {
+	if req.To != "123@s.whatsapp.net" || req.ID != "ABC" || req.Message != "edited @15550000001" {
 		t.Fatalf("delegate mutation target = %+v", req)
+	}
+	if len(req.Mentions) != 1 || req.Mentions[0] != "15550000001@s.whatsapp.net" {
+		t.Fatalf("delegate mentions = %q", req.Mentions)
 	}
 	if req.TimeoutMS != 750 || req.PostSendWaitMS != 25 {
 		t.Fatalf("delegate timeouts = command %dms post-send %dms", req.TimeoutMS, req.PostSendWaitMS)
