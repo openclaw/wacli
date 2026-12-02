@@ -42,7 +42,7 @@ func newMessagesEditCmd(flags *rootFlags) *cobra.Command {
 			a, lk, err := newApp(ctx, flags, true, false)
 			if err != nil {
 				resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{
-					Kind:           "edit",
+					Kind:           editDelegateKind(mentionedJIDs),
 					To:             chat,
 					ID:             id,
 					Message:        message,
@@ -51,7 +51,7 @@ func newMessagesEditCmd(flags *rootFlags) *cobra.Command {
 				})
 				if delegated {
 					if delegateErr != nil {
-						return delegateErr
+						return explainEditMentionsDelegateError(delegateErr)
 					}
 					if flags.asJSON {
 						return out.WriteJSON(os.Stdout, map[string]any{
@@ -116,6 +116,24 @@ func newMessagesEditCmd(flags *rootFlags) *cobra.Command {
 	cmd.Flags().StringArrayVar(&mentions, "mention", nil, "phone number or user JID to mention in the new text (repeatable; earlier mentions are not kept)")
 	cmd.Flags().DurationVar(&postSendWait, "post-send-wait", postSendRetryReceiptWait, "keep the connection alive after edit so retry receipts can be handled (0 disables)")
 	return cmd
+}
+
+// Edits with mentions get their own kind, so a sync process from before
+// --mention rejects them instead of sending the edit without the tags.
+const editMentionsKind = "edit_mentions"
+
+func editDelegateKind(mentionedJIDs []string) string {
+	if len(mentionedJIDs) > 0 {
+		return editMentionsKind
+	}
+	return "edit"
+}
+
+func explainEditMentionsDelegateError(err error) error {
+	if err == nil || !strings.Contains(err.Error(), "unsupported send kind") || !strings.Contains(err.Error(), editMentionsKind) {
+		return err
+	}
+	return fmt.Errorf("the running sync process does not support messages edit --mention and sent nothing; restart `wacli sync` after upgrading, then run this again: %w", err)
 }
 
 func validateMessageCanEdit(msg store.Message, now time.Time) error {

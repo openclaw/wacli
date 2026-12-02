@@ -172,7 +172,7 @@ Plain audio messages have an empty `MediaCaption`. Their `Text` keeps the `[Audi
 
 ## Edit and Delete
 
-- `messages edit` updates one of your own recent sent text messages. WhatsApp only accepts edits inside its current edit window. An edit replaces the whole message, so pass each person to keep tagged with repeatable `--mention USER`, as with `send text`; without it, an `@number` in the new text shows as plain text.
+- `messages edit` updates one of your own recent sent text messages. WhatsApp only accepts edits inside its current edit window. An edit replaces the whole message, so pass each person to keep tagged with repeatable `--mention USER`, as with `send text`; without it, an `@number` in the new text shows as plain text. A running `sync --follow` from before `--mention` refuses such an edit and sends nothing; restart sync after upgrading.
 - `messages delete` revokes one of your own sent messages for everyone. `messages revoke` is the explicit form of the same delete-for-everyone operation.
 - `messages delete --for-me` removes a stored message only for your WhatsApp account using WhatsApp's `deleteMessageForMe` app-state patch; it can target messages sent by you or by others. `--delete-media` is only valid with `--for-me`.
 - `messages forward` forwards a stored text, image, video, GIF, audio, sticker, or document message to another recipient and marks the outgoing copy as forwarded. Media forwards require synced media metadata; reaction forwarding is not supported.

@@ -407,7 +407,7 @@ func executeDelegatedSend(parent context.Context, a *app.App, req sendDelegateRe
 		return executeDelegatedPresence(ctx, a, req)
 	case presenceSubscribeKind:
 		return executeDelegatedPresenceSubscribe(ctx, a, req)
-	case "edit":
+	case "edit", editMentionsKind:
 		return executeDelegatedEdit(ctx, a, req)
 	case markReadKind:
 		return executeDelegatedMarkRead(ctx, a, req)
