@@ -80,7 +80,7 @@ func newOnboardCmd(flags *rootFlags) *cobra.Command {
 			"code for their number), waits for the first history sync and picks the write mode. The agent\n" +
 			"that runs this never sees the QR or the code. With --json, progress is JSON lines on stdout:\n" +
 			"already_logged_in, url, waiting_method, waiting_scan, waiting_code, linked, waiting_mode, mode,\n" +
-			"synced, done, error (the page offers a retry; keep waiting), timeout.",
+			"synced, mode_error, done, error (the page offers a retry; keep waiting), timeout.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := flags.requireWritable(); err != nil {
@@ -92,7 +92,7 @@ func newOnboardCmd(flags *rootFlags) *cobra.Command {
 			emit := func(e onboard.Event) {
 				mu.Lock()
 				defer mu.Unlock()
-				if e.Event == "linked" {
+				if e.Event == "linked" || e.Event == "already_logged_in" {
 					waitTimer.Stop()
 				}
 				if flags.asJSON {
@@ -107,18 +107,25 @@ func newOnboardCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			var linkedAccount string
 			if authed, linked, err := readOnlyAuthStatus(storeDir); err == nil && authed {
-				emit(onboard.Event{Event: "already_logged_in", Account: accountNumber(linked)})
-				return nil
+				linkedAccount = accountNumber(linked)
 			}
 
 			ctx, stop := signalContextWithEvents(out.NewEventWriter(os.Stderr, false))
 			defer stop()
 
 			sess, err := onboard.Start(ctx, onboard.Options{
-				Driver:         waLoginDriver{flags: flags},
-				SetMode:        guard.SetMode,
-				CurrentMode:    func() guard.Mode { st, _ := guard.Load(); return st.Mode },
+				Driver:        waLoginDriver{flags: flags},
+				SetMode:       guard.SaveBrowserMode,
+				LinkedAccount: linkedAccount,
+				CurrentMode: func() guard.Mode {
+					st, err := guard.Load()
+					if err != nil {
+						return ""
+					}
+					return st.Mode
+				},
 				Emit:           emit,
 				NormalizePhone: normalizePairPhone,
 			})

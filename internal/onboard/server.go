@@ -13,11 +13,11 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -67,11 +67,12 @@ type Driver interface {
 	Login(ctx context.Context, m Method, h Hooks) (messages int64, err error)
 }
 
-// ModeSetter saves a write mode; "on" asks the person in a dialog first.
+// ModeSetter saves the selection submitted by the setup page.
 type ModeSetter func(ctx context.Context, m guard.Mode, d time.Duration) (guard.State, error)
 
 // Options configure a session.
 type Options struct {
+	LinkedAccount  string
 	Driver         Driver
 	SetMode        ModeSetter
 	CurrentMode    func() guard.Mode
@@ -83,17 +84,18 @@ type Options struct {
 
 // State is what the page polls.
 type State struct {
-	Step     string `json:"step"`
-	QRSVG    string `json:"qrSvg,omitempty"`
-	PairCode string `json:"pairCode,omitempty"`
-	Phone    string `json:"phone,omitempty"`
-	Account  string `json:"account,omitempty"`
-	Syncing  bool   `json:"syncing"`
-	Messages int64  `json:"messages"`
-	SyncErr  string `json:"syncError,omitempty"`
-	Mode     string `json:"mode,omitempty"`
-	ModeSet  bool   `json:"modeSet"`
-	Error    string `json:"error,omitempty"`
+	AlreadyLinked bool   `json:"alreadyLinked,omitempty"`
+	Step          string `json:"step"`
+	QRSVG         string `json:"qrSvg,omitempty"`
+	PairCode      string `json:"pairCode,omitempty"`
+	Phone         string `json:"phone,omitempty"`
+	Account       string `json:"account,omitempty"`
+	Syncing       bool   `json:"syncing"`
+	Messages      int64  `json:"messages"`
+	SyncErr       string `json:"syncError,omitempty"`
+	Mode          string `json:"mode,omitempty"`
+	ModeSet       bool   `json:"modeSet"`
+	Error         string `json:"error,omitempty"`
 }
 
 // Session is a running page.
@@ -167,11 +169,24 @@ func Start(parent context.Context, opts Options) (*Session, error) {
 	if opts.CurrentMode != nil {
 		s.state.Mode = string(opts.CurrentMode())
 	}
+	if opts.LinkedAccount != "" {
+		s.state.Step = StepMode
+		s.state.Account = opts.LinkedAccount
+		s.state.AlreadyLinked = true
+		s.emit(Event{Event: "already_logged_in", Account: opts.LinkedAccount})
+		s.mu.Lock()
+		s.armModeTimer()
+		s.mu.Unlock()
+	}
 	srv := &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
 	sess := &Session{URL: s.origin + s.base, Done: s.done, Shown: s.shown, srv: srv, cancel: cancel}
 	s.emit(Event{Event: "url", URL: sess.URL})
-	s.emit(Event{Event: "waiting_method"})
+	if opts.LinkedAccount != "" {
+		s.emit(Event{Event: "waiting_mode"})
+	} else {
+		s.emit(Event{Event: "waiting_method"})
+	}
 	return sess, nil
 }
 
@@ -204,7 +219,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		switch route {
 		case "":
-			html, csp := page()
+			html, csp := page(runtime.GOOS == "darwin")
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Content-Security-Policy", csp)
@@ -251,7 +266,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleStart(w http.ResponseWriter, body map[string]any) {
 	s.mu.Lock()
-	if s.method != nil {
+	if s.state.Step != StepMethod || s.method != nil {
 		s.mu.Unlock()
 		writeJSON(w, http.StatusConflict, errBody("already_started"))
 		return
@@ -319,13 +334,10 @@ func (s *server) handleMode(w http.ResponseWriter, body map[string]any) {
 	s.applying = false
 	if setErr != nil {
 		code := "store_failed"
-		var ge *guard.Error
-		if errors.As(setErr, &ge) && ge.Reason == "not_confirmed" {
-			code = "not_confirmed"
-		}
 		s.state.Error = code
 		s.armModeTimer()
 		s.mu.Unlock()
+		s.emit(Event{Event: "mode_error", Mode: modeText, Message: code})
 		writeJSON(w, http.StatusConflict, map[string]string{"error": code, "pick": modeText})
 		return
 	}
@@ -474,12 +486,16 @@ func (e Event) String() string {
 		return "Scan the QR code on the page with WhatsApp (Settings → Linked devices)."
 	case "waiting_code":
 		return "Enter the pairing code shown on the page in WhatsApp on your phone."
+	case "already_logged_in":
+		return "WhatsApp is already linked. Choose the write mode on the page."
 	case "linked":
 		return "Linked as +" + e.Account + ". Loading recent history…"
 	case "waiting_mode":
 		return "Choose the write mode on the page."
 	case "mode":
 		return "Write mode: " + e.Mode
+	case "mode_error":
+		return "Could not save write mode " + e.Mode + ": " + e.Message
 	case "synced":
 		if e.Message != "" {
 			return "History sync stopped: " + e.Message

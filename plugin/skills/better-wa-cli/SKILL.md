@@ -38,8 +38,7 @@ Outbound actions (send, react, edit, delete, forward, mark-read, group admin, pr
 `sync --webhook`) pass a write gate; reads and plain syncing never do.
 
 1. Check the mode: `wacli --json write-access` → `.data.mode`.
-   - `off`: stop and tell the user. Only they turn it on (`wacli write-access ask` asks them in a
-     dialog). Never change the mode yourself.
+   - `off`: stop and tell the user. Offer to open the setup page so they can choose their mode. Never change the mode yourself.
    - `ask`: each action opens a dialog on the user's Mac with the recipient and full text.
    - `on`: the first call already sends, no dialog: agree on the exact text and recipient first.
 2. Write only what the user asked for. Recipient = the JID from a read (`…@s.whatsapp.net`,

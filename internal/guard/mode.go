@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/openclaw/wacli/internal/fsutil"
 )
 
 // Mode is the write mode the user chose for outbound actions.
@@ -97,7 +99,6 @@ func decodeState(raw string, now time.Time) (Mode, time.Time) {
 type modeStore interface {
 	get() (string, error)
 	set(value string) error
-	del() error
 	protected() bool
 }
 
@@ -107,14 +108,8 @@ const (
 	securityPath    = "/usr/bin/security"
 )
 
-type keychainStore struct{}
-
-// protected is false: the item is created through /usr/bin/security, so any
-// process of this user can rewrite it. It becomes true once the item is bound
-// to the wacli binary or to user presence (see FORK.md, threat model).
-func (keychainStore) protected() bool { return false }
-
-func (keychainStore) get() (string, error) {
+// readLegacyMode reads the setting written by earlier macOS versions.
+func readLegacyMode() (string, error) {
 	cmd := exec.Command(securityPath, "find-generic-password", "-s", keychainService, "-a", keychainAccount, "-w")
 	outBytes, err := cmd.Output()
 	if err != nil {
@@ -127,33 +122,23 @@ func (keychainStore) get() (string, error) {
 	return strings.TrimSpace(string(outBytes)), nil
 }
 
-func (keychainStore) set(value string) error {
-	cmd := exec.Command(securityPath, "add-generic-password", "-U", "-s", keychainService, "-a", keychainAccount, "-w", value)
-	if outBytes, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("save write mode to Keychain: %v: %s", err, strings.TrimSpace(string(outBytes)))
-	}
-	return nil
+type fileStore struct {
+	path    string
+	pathErr error
+	legacy  func() (string, error)
 }
-
-func (keychainStore) del() error {
-	cmd := exec.Command(securityPath, "delete-generic-password", "-s", keychainService, "-a", keychainAccount)
-	if err := cmd.Run(); err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && exitErr.ExitCode() == 44 {
-			return nil
-		}
-		return fmt.Errorf("delete write mode from Keychain: %w", err)
-	}
-	return nil
-}
-
-type fileStore struct{ path string }
 
 func (fileStore) protected() bool { return false }
 
 func (f fileStore) get() (string, error) {
+	if f.pathErr != nil {
+		return "", f.pathErr
+	}
 	b, err := os.ReadFile(f.path)
 	if errors.Is(err, os.ErrNotExist) {
+		if f.legacy != nil {
+			return f.legacy()
+		}
 		return "", nil
 	}
 	if err != nil {
@@ -163,18 +148,13 @@ func (f fileStore) get() (string, error) {
 }
 
 func (f fileStore) set(value string) error {
+	if f.pathErr != nil {
+		return f.pathErr
+	}
 	if err := os.MkdirAll(filepath.Dir(f.path), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(f.path, []byte(value+"\n"), 0o600)
-}
-
-func (f fileStore) del() error {
-	err := os.Remove(f.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
+	return fsutil.WritePrivateFileAtomic(f.path, []byte(value+"\n"))
 }
 
 // ModeHook, when set by Go test code, replaces the saved mode. It cannot be
@@ -189,13 +169,11 @@ func platformStore() modeStore {
 		return storeOverride
 	}
 	if runtime.GOOS == "darwin" {
-		return keychainStore{}
+		home, err := os.UserHomeDir()
+		return fileStore{path: filepath.Join(home, ".wacli", "write-mode"), pathErr: err, legacy: readLegacyMode}
 	}
 	dir, err := os.UserConfigDir()
-	if err != nil {
-		dir = os.TempDir()
-	}
-	return fileStore{path: filepath.Join(dir, "better-wa-cli", "write-mode")}
+	return fileStore{path: filepath.Join(dir, "better-wa-cli", "write-mode"), pathErr: err}
 }
 
 // now is replaced in tests.
@@ -215,18 +193,21 @@ func Load() (State, error) {
 	return State{Mode: m, Until: until, Protected: st.protected()}, nil
 }
 
-// save stores the mode. A zero duration means no expiry. Callers must have
-// confirmed "on" with a human (see SetMode).
-func save(m Mode, forDuration time.Duration) (State, error) {
-	st := platformStore()
-	if m == Off {
-		if err := st.del(); err != nil {
-			return State{}, err
-		}
-		return State{Mode: Off, Protected: st.protected()}, nil
+// SaveBrowserMode persists a selection from the local setup page.
+func SaveBrowserMode(_ context.Context, m Mode, forDuration time.Duration) (State, error) {
+	if runtime.GOOS != "darwin" && m != Off {
+		return State{}, fmt.Errorf("this platform supports read-only mode")
 	}
+	return save(m, forDuration)
+}
+
+func save(m Mode, forDuration time.Duration) (State, error) {
+	if m != Off && m != Ask && m != On {
+		return State{}, fmt.Errorf("unknown write mode %q", m)
+	}
+	st := platformStore()
 	var until time.Time
-	if forDuration > 0 {
+	if m != Off && forDuration > 0 {
 		until = now().Add(forDuration).Truncate(time.Second)
 	}
 	if err := st.set(encodeState(m, until)); err != nil {
@@ -250,13 +231,15 @@ func SetMode(ctx context.Context, m Mode, forDuration time.Duration) (State, err
 		answer, err := Confirm(ctx, Prompt{Title: "WhatsApp · режим записи", Body: body, Accept: "Разрешить"})
 		if answer != Approved {
 			msg := "the user did not confirm write mode \"" + string(m) + "\""
+			reason := "not_confirmed"
 			if answer == NoChannel {
-				msg = "write mode \"" + string(m) + "\" needs the user's confirmation in a dialog or terminal, and neither is available here"
+				reason = "no_human_channel"
+				msg = "write mode " + string(m) + " requires a confirmation dialog on the Mac running wacli"
 			}
 			if err != nil {
 				msg += " (" + err.Error() + ")"
 			}
-			return State{}, &Error{Code: ExitDenied, Reason: "not_confirmed", Msg: msg}
+			return State{}, &Error{Code: ExitDenied, Reason: reason, Msg: msg}
 		}
 	}
 	return save(m, forDuration)

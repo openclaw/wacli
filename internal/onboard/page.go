@@ -3,13 +3,14 @@ package onboard
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"strconv"
 	"strings"
 )
 
 // page returns the onboarding HTML and its Content-Security-Policy. Scripts
 // and styles run only with this response's nonce; the page talks only to its
 // own origin.
-func page() (string, string) {
+func page(canPrompt bool) (string, string) {
 	nonceBytes := make([]byte, 18)
 	_, _ = rand.Read(nonceBytes)
 	nonce := base64.RawStdEncoding.EncodeToString(nonceBytes)
@@ -23,7 +24,7 @@ func page() (string, string) {
 		"form-action 'none'",
 		"frame-ancestors 'none'",
 	}, "; ")
-	return strings.ReplaceAll(pageHTML, "{{NONCE}}", nonce), csp
+	return strings.NewReplacer("{{NONCE}}", nonce, "{{CAN_PROMPT}}", strconv.FormatBool(canPrompt)).Replace(pageHTML), csp
 }
 
 const pageHTML = `<!doctype html><html><head><meta charset="utf-8">
@@ -88,11 +89,11 @@ select{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:
 <section id="mode" hidden>
   <h2 data-t="modeH"></h2>
   <p class="sync" id="sync"></p>
-  <p data-t="modeNote"></p>
   <label class="opt"><input type="radio" name="mode" value="off"><b data-t="offName"></b><small data-t="offNote"></small></label>
   <label class="opt"><input type="radio" name="mode" value="ask" checked><b data-t="askName"></b><small data-t="askNote"></small></label>
   <label class="opt"><input type="radio" name="mode" value="on"><b data-t="onName"></b><small data-t="onNote"></small></label>
   <p id="forrow"><span data-t="forLabel"></span><select id="for"><option value="" data-t="forAlways"></option><option value="1h" data-t="for1h"></option><option value="1d" data-t="for1d"></option><option value="1w" data-t="for1w"></option></select></p>
+  <p id="promptnote"></p>
   <button id="modego" data-t="save"></button>
   <p id="modewait" hidden></p>
 </section>
@@ -118,22 +119,25 @@ const S = {
   scanNote: "On your phone: WhatsApp → Settings → Linked devices → Link a device. The code refreshes by itself.",
   codeH: "Step 2. Enter this code on your phone",
   codeNote: "On your phone: WhatsApp → Settings → Linked devices → Link a device → Link with phone number instead.",
+  modeSaved: "WhatsApp {account} is linked. Write mode: {mode}.",
+  linkedText: "WhatsApp {account} is linked.",
   modeH: "Step 3. What may the agent do?",
-  modeNote: "Reading and searching always work. You can change this later with wacli write-access off, ask or on.",
   offName: "Read only",
   offNote: "Reads and searches; refuses to send, edit or delete anything.",
   askName: "Ask me each time (recommended)",
   askNote: "Every message or action opens a window on this Mac with the recipient and the full text. It goes out only when you press Send.",
   onName: "Write freely",
-  onNote: "Sends, edits and deletes without asking. Only for an agent you trust: a message it reads could talk it into writing as you. A window on this Mac confirms this choice.",
+  onNote: "Sends, edits and deletes without asking. Only for an agent you trust: a message it reads could talk it into writing as you.",
   forLabel: "For",
   forAlways: "until I change it",
   for1h: "1 hour", for1d: "1 day", for1w: "1 week",
+  readOnlyNote: "This computer supports read-only mode. Write access requires a macOS dialog.",
+  unknownMode: "unavailable",
   save: "Save",
   syncing: "Linked as {account}. Loading recent history from your phone…",
   synced: "Linked as {account}. History loaded: {n} messages.",
   syncFailed: "Linked as {account}. History sync stopped: {err}. The agent can run wacli sync later.",
-  modeWait: "Saved. Finishing the history sync, keep the phone online…",
+  modeWait: "Finishing the history sync, keep the phone online…",
   doneH: "Done!",
   doneText: "WhatsApp {account} is linked, {n} messages loaded. Write mode: {mode}. You can close this tab and go back to your agent.",
   errorH: "Could not link",
@@ -151,8 +155,7 @@ const S = {
    nothing_to_retry: "There is nothing to retry right now. Wait for the page to update.",
    not_waiting_for_mode: "The write mode can't be changed right now: it was saved already, or a confirmation window is still open (answer it).",
    bad_mode: "Pick one of the options, then press Save.",
-   not_confirmed: "Not confirmed in the window. Choose again.",
-   store_failed: "Couldn't save the write mode in the Keychain. Choose again, or run wacli write-access in a terminal."
+   store_failed: "Could not save the mode in this computer’s settings. WhatsApp is still linked."
   }
  },
  ru: {
@@ -170,22 +173,25 @@ const S = {
   scanNote: "На телефоне: WhatsApp → Настройки → Связанные устройства → Привязка устройства. Код обновляется сам.",
   codeH: "Шаг 2. Введите этот код на телефоне",
   codeNote: "На телефоне: WhatsApp → Настройки → Связанные устройства → Привязка устройства → Привязать по номеру телефона.",
+  modeSaved: "WhatsApp {account} подключён. Режим записи: {mode}.",
+  linkedText: "WhatsApp {account} подключён.",
   modeH: "Шаг 3. Что можно агенту?",
-  modeNote: "Читать и искать можно всегда. Поменять потом: wacli write-access off, ask или on.",
   offName: "Только чтение",
   offNote: "Читает и ищет, ничего не отправляет, не правит и не удаляет.",
   askName: "Спрашивать каждый раз (рекомендуем)",
   askNote: "На каждое сообщение или действие на этом Mac откроется окно с получателем и полным текстом. Уйдёт только после кнопки «Отправить».",
   onName: "Писать без вопросов",
-  onNote: "Отправляет, правит и удаляет, не спрашивая. Только для агента, которому вы доверяете: прочитанное сообщение может уговорить его написать от вашего имени. Этот выбор подтверждается в окне на Mac.",
+  onNote: "Отправляет, правит и удаляет, не спрашивая. Только для агента, которому вы доверяете: прочитанное сообщение может уговорить его написать от вашего имени.",
   forLabel: "На",
   forAlways: "пока не поменяю",
   for1h: "1 час", for1d: "1 день", for1w: "1 неделю",
+  readOnlyNote: "На этом компьютере доступно только чтение. Для включения записи нужен системный диалог macOS.",
+  unknownMode: "не удалось проверить",
   save: "Сохранить",
   syncing: "Подключено: {account}. Загружаем недавнюю историю с телефона…",
   synced: "Подключено: {account}. История загружена: {n} сообщений.",
   syncFailed: "Подключено: {account}. Загрузка истории остановилась: {err}. Агент может запустить wacli sync позже.",
-  modeWait: "Сохранено. Догружаем историю, не выключайте телефон…",
+  modeWait: "Догружаем историю, не выключайте телефон…",
   doneH: "Готово!",
   doneText: "WhatsApp {account} подключён, загружено сообщений: {n}. Режим записи: {mode}. Вкладку можно закрыть и вернуться к агенту.",
   errorH: "Не получилось подключить",
@@ -203,8 +209,7 @@ const S = {
    nothing_to_retry: "Сейчас нечего повторять. Дождитесь, пока страница обновится.",
    not_waiting_for_mode: "Режим сейчас не поменять: он уже сохранён или открыто окно подтверждения (ответьте в нём).",
    bad_mode: "Выберите вариант и нажмите «Сохранить».",
-   not_confirmed: "Не подтверждено в окне. Выберите ещё раз.",
-   store_failed: "Не удалось сохранить режим в Keychain. Выберите ещё раз или выполните wacli write-access в терминале."
+   store_failed: "Не удалось сохранить режим в настройках компьютера. WhatsApp уже подключён."
   }
  },
  fr: {
@@ -222,22 +227,25 @@ const S = {
   scanNote: "Sur votre téléphone : WhatsApp → Paramètres → Appareils connectés → Connecter un appareil. Le code se renouvelle tout seul.",
   codeH: "Étape 2. Saisissez ce code sur votre téléphone",
   codeNote: "Sur votre téléphone : WhatsApp → Paramètres → Appareils connectés → Connecter un appareil → Connecter avec le numéro de téléphone.",
+  modeSaved: "WhatsApp {account} est associé. Mode d’écriture : {mode}.",
+  linkedText: "WhatsApp {account} est associé.",
   modeH: "Étape 3. Que peut faire l'agent ?",
-  modeNote: "Lire et chercher fonctionne toujours. Vous pourrez changer cela avec wacli write-access off, ask ou on.",
   offName: "Lecture seule",
   offNote: "Lit et cherche ; refuse d'envoyer, de modifier ou de supprimer quoi que ce soit.",
   askName: "Me demander à chaque fois (recommandé)",
   askNote: "Chaque message ou action ouvre une fenêtre sur ce Mac avec le destinataire et le texte complet. Rien ne part tant que vous n'avez pas appuyé sur le bouton d'envoi.",
   onName: "Écrire librement",
-  onNote: "Envoie, modifie et supprime sans demander. Seulement pour un agent de confiance : un message qu'il lit pourrait le pousser à écrire en votre nom. Une fenêtre sur ce Mac confirme ce choix.",
+  onNote: "Envoie, modifie et supprime sans demander. Seulement pour un agent de confiance : un message qu'il lit pourrait le pousser à écrire en votre nom.",
   forLabel: "Pour",
   forAlways: "jusqu'à ce que je change",
   for1h: "1 heure", for1d: "1 jour", for1w: "1 semaine",
+  readOnlyNote: "Seule la lecture est disponible ici. L’écriture nécessite une confirmation sous macOS.",
+  unknownMode: "indisponible",
   save: "Enregistrer",
   syncing: "Associé : {account}. Chargement de l'historique récent depuis votre téléphone…",
   synced: "Associé : {account}. Historique chargé : {n} messages.",
   syncFailed: "Associé : {account}. La synchronisation de l'historique s'est arrêtée : {err}. L'agent pourra lancer wacli sync plus tard.",
-  modeWait: "Enregistré. Fin de la synchronisation de l'historique, gardez le téléphone en ligne…",
+  modeWait: "Fin de la synchronisation de l'historique, gardez le téléphone en ligne…",
   doneH: "C'est fait !",
   doneText: "WhatsApp {account} est associé, {n} messages chargés. Mode d'écriture : {mode}. Vous pouvez fermer cet onglet et revenir à votre agent.",
   errorH: "Association impossible",
@@ -255,8 +263,7 @@ const S = {
    nothing_to_retry: "Il n'y a rien à réessayer pour l'instant. Attendez que la page se mette à jour.",
    not_waiting_for_mode: "Le mode d'écriture ne peut pas être changé maintenant : il est déjà enregistré, ou une fenêtre de confirmation est encore ouverte (répondez-y).",
    bad_mode: "Choisissez une option, puis appuyez sur Enregistrer.",
-   not_confirmed: "Non confirmé dans la fenêtre. Choisissez à nouveau.",
-   store_failed: "Impossible d'enregistrer le mode d'écriture dans le Trousseau. Choisissez à nouveau, ou lancez wacli write-access dans un terminal."
+   store_failed: "Impossible d’enregistrer le mode sur cet ordinateur. WhatsApp reste associé."
   }
  },
  es: {
@@ -274,22 +281,26 @@ const S = {
   scanNote: "En el teléfono: WhatsApp → Ajustes → Dispositivos vinculados → Vincular un dispositivo. El código se renueva solo.",
   codeH: "Paso 2. Escribe este código en el teléfono",
   codeNote: "En el teléfono: WhatsApp → Ajustes → Dispositivos vinculados → Vincular un dispositivo → Vincular con el número de teléfono.",
+  modeSaved: "WhatsApp {account} est associé. Mode d’écriture : {mode}.",
+  modeSaved: "WhatsApp {account} está vinculado. Modo de escritura: {mode}.",
+  linkedText: "WhatsApp {account} está vinculado.",
   modeH: "Paso 3. ¿Qué puede hacer el agente?",
-  modeNote: "Leer y buscar siempre funciona. Puedes cambiarlo luego con wacli write-access off, ask u on.",
   offName: "Solo lectura",
   offNote: "Lee y busca; se niega a enviar, editar o borrar nada.",
   askName: "Preguntarme cada vez (recomendado)",
   askNote: "Cada mensaje o acción abre una ventana en este Mac con el destinatario y el texto completo. Solo se envía cuando pulsas el botón de enviar.",
   onName: "Escribir libremente",
-  onNote: "Envía, edita y borra sin preguntar. Solo para un agente de confianza: un mensaje que lea podría convencerlo de escribir en tu nombre. Una ventana en este Mac confirma esta elección.",
+  onNote: "Envía, edita y borra sin preguntar. Solo para un agente de confianza: un mensaje que lea podría convencerlo de escribir en tu nombre.",
   forLabel: "Durante",
   forAlways: "hasta que lo cambie",
   for1h: "1 hora", for1d: "1 día", for1w: "1 semana",
+  readOnlyNote: "Aquí solo está disponible la lectura. La escritura requiere un diálogo de macOS.",
+  unknownMode: "sin verificar",
   save: "Guardar",
   syncing: "Vinculado: {account}. Cargando el historial reciente desde tu teléfono…",
   synced: "Vinculado: {account}. Historial cargado: {n} mensajes.",
   syncFailed: "Vinculado: {account}. La sincronización del historial se detuvo: {err}. El agente puede ejecutar wacli sync más tarde.",
-  modeWait: "Guardado. Terminando de sincronizar el historial, mantén el teléfono en línea…",
+  modeWait: "Terminando de sincronizar el historial, mantén el teléfono en línea…",
   doneH: "¡Listo!",
   doneText: "WhatsApp {account} está vinculado, {n} mensajes cargados. Modo de escritura: {mode}. Puedes cerrar esta pestaña y volver a tu agente.",
   errorH: "No se pudo vincular",
@@ -307,8 +318,7 @@ const S = {
    nothing_to_retry: "Ahora no hay nada que reintentar. Espera a que la página se actualice.",
    not_waiting_for_mode: "El modo de escritura no se puede cambiar ahora: ya está guardado o hay una ventana de confirmación abierta (respóndela).",
    bad_mode: "Elige una opción y pulsa Guardar.",
-   not_confirmed: "No se confirmó en la ventana. Vuelve a elegir.",
-   store_failed: "No se pudo guardar el modo de escritura en el Llavero. Vuelve a elegir o ejecuta wacli write-access en una terminal."
+   store_failed: "No se pudo guardar el modo en este equipo. WhatsApp sigue vinculado."
   }
  }
 };
@@ -341,8 +351,19 @@ $('qrgo').onclick = () => post('start', {}, $('qrgo'));
 $('phonego').onclick = () => post('start', { phone: $('phone').value }, $('phonego'));
 $('phone').onkeydown = e => { if (e.key === 'Enter') $('phonego').click(); };
 $('retry').onclick = () => post('retry', {}, $('retry'));
+const canPrompt = {{CAN_PROMPT}};
+const modes = document.querySelectorAll('input[name=mode]');
+if (!canPrompt) {
+  for (const radio of modes) {
+    radio.disabled = radio.value !== 'off';
+    radio.checked = radio.value === 'off';
+  }
+}
 const picked = () => document.querySelector('input[name=mode]:checked').value;
-for (const r of document.querySelectorAll('input[name=mode]')) r.onchange = () => { $('forrow').hidden = picked() === 'off'; };
+function updateChoice() {
+  $('forrow').hidden = picked() === 'off';
+}
+for (const r of modes) r.onchange = updateChoice;
 $('modego').onclick = () => post('mode', { mode: picked(), for: picked() === 'off' ? '' : $('for').value }, $('modego'));
 
 let lastQr = '', timer, seeded = false;
@@ -357,18 +378,23 @@ async function poll() {
   if (s.step === 'scan' && s.qrSvg !== lastQr) { $('qr').innerHTML = s.qrSvg; lastQr = s.qrSvg; }
   if (s.step === 'code') $('paircode').textContent = s.pairCode || '';
   if (s.step === 'mode') {
-    if (!seeded && (s.mode === 'off' || s.mode === 'ask' || s.mode === 'on')) {
-      const r = document.querySelector('input[name=mode][value="' + (s.mode === 'off' ? 'ask' : s.mode) + '"]'); if (r) r.checked = true; seeded = true;
+    if (canPrompt && !seeded && (s.mode === 'off' || s.mode === 'ask' || s.mode === 'on')) {
+      const r = document.querySelector('input[name=mode][value="' + (s.mode === 'off' && !s.alreadyLinked ? 'ask' : s.mode) + '"]'); if (r) r.checked = true; seeded = true;
       $('forrow').hidden = picked() === 'off';
     }
-    $('sync').textContent = s.syncing ? fmt(L.syncing, { account: acct(s) }) : s.syncError ? fmt(L.syncFailed, { account: acct(s), err: s.syncError }) : fmt(L.synced, { account: acct(s), n: s.messages });
+    updateChoice();
+    $('promptnote').textContent = L.readOnlyNote;
+    $('promptnote').hidden = s.modeSet || canPrompt;
+    $('sync').textContent = s.alreadyLinked ? fmt(L.linkedText, { account: acct(s) }) : s.syncing ? fmt(L.syncing, { account: acct(s) }) : s.syncError ? fmt(L.syncFailed, { account: acct(s), err: s.syncError }) : fmt(L.synced, { account: acct(s), n: s.messages });
     $('modego').hidden = !!s.modeSet; for (const el of document.querySelectorAll('#mode .opt, #forrow')) el.hidden = !!s.modeSet || (el.id === 'forrow' && picked() === 'off');
     $('modewait').hidden = !s.modeSet; $('modewait').textContent = L.modeWait;
     if (s.error) msg(explain(s.error));
   }
   if (s.step === 'error') $('errtext').textContent = s.error || '';
   if (s.step === 'done') {
-    $('donetext').textContent = fmt(L.doneText, { account: acct(s), n: s.messages, mode: L.modes[s.mode] || s.mode });
+    msg('');
+    const summary = s.alreadyLinked ? L.modeSaved : L.doneText;
+    $('donetext').textContent = fmt(summary, { account: acct(s), n: s.messages, mode: L.modes[s.mode] || L.unknownMode });
     clearInterval(timer); timer = undefined;
   }
 }
