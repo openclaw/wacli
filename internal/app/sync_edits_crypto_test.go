@@ -81,7 +81,7 @@ func TestSecretEditWithSDKCrypto(t *testing.T) {
 		if history {
 			mode = "history"
 		}
-		for _, name := range []string{"group", "dm", "outgoing", "device-sent", "ephemeral", "sender-relative", "lid-alias", "other-author", "forged-from-me", "forged-participant", "bad-ciphertext", "missing-secret", "redirected-chat", "nested-revoke", "target-mismatch", "empty", "context-only"} {
+		for _, name := range []string{"group", "dm", "dm-incoming", "dm-incoming-lid", "dm-other-recipient", "outgoing", "device-sent", "ephemeral", "sender-relative", "lid-alias", "other-author", "forged-from-me", "forged-participant", "bad-ciphertext", "missing-secret", "redirected-chat", "nested-revoke", "target-mismatch", "empty", "context-only"} {
 			t.Run(mode+"/"+name, func(t *testing.T) {
 				ctx := t.Context()
 				a := newTestApp(t)
@@ -91,7 +91,7 @@ func TestSecretEditWithSDKCrypto(t *testing.T) {
 				owner := types.JID{User: "15550000001", Server: types.DefaultUserServer}
 				editor := owner
 				fromMe := false
-				if name == "dm" {
+				if name == "dm" || strings.HasPrefix(name, "dm-") {
 					chat = owner
 				}
 				if name == "outgoing" || name == "device-sent" {
@@ -116,6 +116,21 @@ func TestSecretEditWithSDKCrypto(t *testing.T) {
 				target := evt.Message.SecretEncryptedMessage.TargetMessageKey
 				if name == "sender-relative" || name == "forged-from-me" || name == "lid-alias" || name == "outgoing" || name == "device-sent" {
 					target.FromMe = proto.Bool(true)
+				}
+				if strings.HasPrefix(name, "dm-") {
+					// A contact's phone writes the key of its own message from its side
+					// of the chat: fromMe, with this account as the remote JID.
+					recipient := f.LinkedJID()
+					switch name {
+					case "dm-incoming-lid":
+						f.linkedLID = "100000@lid"
+						recipient = f.linkedLID
+					case "dm-other-recipient":
+						recipient = "15550000003@s.whatsapp.net"
+					}
+					target.FromMe = proto.Bool(true)
+					target.RemoteJID = proto.String(recipient)
+					target.Participant = nil
 				}
 				if name == "forged-participant" {
 					target.Participant = proto.String(editor.String())
@@ -157,7 +172,7 @@ func TestSecretEditWithSDKCrypto(t *testing.T) {
 				if (decryptErr != nil) != wantDecryptFailure {
 					t.Fatalf("SDK decrypt error = %v, want failure %t", decryptErr, wantDecryptFailure)
 				}
-				accepted := name == "device-sent" || name == "ephemeral" || name == "group" || name == "dm" || name == "outgoing" || name == "sender-relative" || name == "lid-alias"
+				accepted := name == "device-sent" || name == "ephemeral" || name == "group" || name == "dm" || name == "dm-incoming" || name == "dm-incoming-lid" || name == "outgoing" || name == "sender-relative" || name == "lid-alias"
 				if name == "device-sent" {
 					evt.Message = &waE2E.Message{DeviceSentMessage: &waE2E.DeviceSentMessage{DestinationJID: proto.String(chat.String()), Message: evt.Message}}
 				} else if name == "ephemeral" {

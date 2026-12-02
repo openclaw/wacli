@@ -519,7 +519,7 @@ func (a *App) handleLiveCallEvent(ctx context.Context, evt any) error {
 	self := a.linkedLiveCallIdentity()
 	var alternateSelf []types.JID
 	if _, ok := evt.(*events.AppState); ok {
-		identities := a.linkedCallIdentities()
+		identities := a.linkedIdentities()
 		if len(identities) > 0 {
 			self = identities[0]
 			alternateSelf = identities[1:]
@@ -555,7 +555,7 @@ func (a *App) handleLiveCallEvent(ctx context.Context, evt any) error {
 	return nil
 }
 
-func (a *App) linkedCallIdentities() []types.JID {
+func (a *App) linkedIdentities() []types.JID {
 	identities := make([]types.JID, 0, 2)
 	if linked := strings.TrimSpace(a.wa.LinkedLID()); linked != "" {
 		if jid, err := types.ParseJID(linked); err == nil {
@@ -833,7 +833,7 @@ func (a *App) storeHistoryCallLogRecords(ctx context.Context, v *events.HistoryS
 	if v == nil || v.Data == nil {
 		return
 	}
-	identities := a.linkedCallIdentities()
+	identities := a.linkedIdentities()
 	self := types.JID{}
 	var alternateSelf []types.JID
 	if len(identities) > 0 {
