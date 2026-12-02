@@ -12,6 +12,7 @@ import (
 	"time"
 
 	appPkg "github.com/openclaw/wacli/internal/app"
+	"github.com/openclaw/wacli/internal/config"
 	"github.com/openclaw/wacli/internal/guard"
 	"github.com/openclaw/wacli/internal/onboard"
 	"github.com/openclaw/wacli/internal/out"
@@ -78,7 +79,8 @@ func newOnboardCmd(flags *rootFlags) *cobra.Command {
 		Short: "Guided setup in the browser: link WhatsApp (QR or phone code) and pick the write mode",
 		Long: "Opens a one-time page on 127.0.0.1 where the user links this device (QR code or a pairing\n" +
 			"code for their number), waits for the first history sync and picks the write mode. The agent\n" +
-			"that runs this never sees the QR or the code. With --json, progress is JSON lines on stdout:\n" +
+			"that runs this never sees the QR or the code. Use --account NAME to link or reopen a named account.\n" +
+			"With --json, progress is JSON lines on stdout:\n" +
 			"already_logged_in, url, waiting_method, waiting_scan, waiting_code, linked, waiting_mode, mode,\n" +
 			"synced, mode_error, done, error (the page offers a retry; keep waiting), timeout.",
 		Args: cobra.NoArgs,
@@ -103,7 +105,16 @@ func newOnboardCmd(flags *rootFlags) *cobra.Command {
 				fmt.Fprintln(os.Stderr, out.SanitizeHuman(e.String()))
 			}
 
-			storeDir, err := resolveStoreDir(flags)
+			target := *flags
+			if flags.account != "" && flags.storeDir == "" {
+				account, err := registerAccount(config.DefaultConfigPath(), flags, flags.account, true)
+				if err != nil {
+					return err
+				}
+				target.account = ""
+				target.storeDir = account.StoreDir
+			}
+			storeDir, err := resolveStoreDir(&target)
 			if err != nil {
 				return err
 			}
@@ -116,7 +127,8 @@ func newOnboardCmd(flags *rootFlags) *cobra.Command {
 			defer stop()
 
 			sess, err := onboard.Start(ctx, onboard.Options{
-				Driver:        waLoginDriver{flags: flags},
+				Driver:        waLoginDriver{flags: &target},
+				Profile:       flags.account,
 				SetMode:       guard.SaveBrowserMode,
 				LinkedAccount: linkedAccount,
 				CurrentMode: func() guard.Mode {

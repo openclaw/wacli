@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/openclaw/wacli/internal/config"
@@ -95,31 +96,8 @@ func newAccountsAddCmd(flags *rootFlags) *cobra.Command {
 				}
 			}
 			path := config.DefaultConfigPath()
-			var added config.Account
-			if err := withAccountsConfigLock(path, flags, func() error {
-				cfg, _, err := config.LoadAccountsConfigIfExists(path)
-				if err != nil {
-					return err
-				}
-				if _, ok := cfg.Accounts[name]; ok {
-					return fmt.Errorf("account %q already exists", name)
-				}
-				cfg.Accounts[name] = config.AccountEntry{Store: config.DefaultAccountStore(name)}
-				if cfg.DefaultAccount == "" {
-					cfg.DefaultAccount = name
-				}
-				storeDir := config.ListAccounts(path, cfg)
-				for _, account := range storeDir {
-					if account.Name == name {
-						added = account
-						break
-					}
-				}
-				if err := fsutil.EnsurePrivateDir(added.StoreDir); err != nil {
-					return fmt.Errorf("create account store: %w", err)
-				}
-				return config.SaveAccountsConfig(path, cfg)
-			}); err != nil {
+			added, err := registerAccount(path, flags, name, false)
+			if err != nil {
 				return err
 			}
 			if noAuth {
@@ -163,6 +141,61 @@ func newAccountsAddCmd(flags *rootFlags) *cobra.Command {
 	addAuthFlags(cmd, &opts)
 	cmd.Flags().BoolVar(&noAuth, "no-auth", false, "create the account without running auth")
 	return cmd
+}
+
+// registerAccount reserves a store before pairing so an interrupted link can be resumed.
+func registerAccount(path string, flags *rootFlags, name string, reuse bool) (config.Account, error) {
+	var account config.Account
+	if err := config.ValidateAccountName(name); err != nil {
+		return account, err
+	}
+	err := withAccountsConfigLock(path, flags, func() error {
+		cfg, _, err := config.LoadAccountsConfigIfExists(path)
+		if err != nil {
+			return err
+		}
+		base := filepath.Dir(path)
+		entry := config.DefaultAccountStore(name)
+		target := filepath.Join(base, entry)
+		for _, existing := range config.ListAccounts(path, cfg) {
+			if existing.Name == name && reuse {
+				account = existing
+				return nil
+			}
+			if strings.EqualFold(existing.Name, name) || filepath.Clean(existing.StoreDir) == target {
+				return fmt.Errorf("account %q already exists at %s", existing.Name, existing.StoreDir)
+			}
+		}
+		if cfg.DefaultAccount == "" {
+			cfg.DefaultAccount = name
+		}
+		if len(cfg.Accounts) == 0 {
+			// Keep the original single-store account addressable without moving its databases.
+			for _, dbName := range []string{"session.db", "wacli.db"} {
+				_, err := os.Stat(filepath.Join(base, dbName))
+				if os.IsNotExist(err) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				original := "primary"
+				if strings.EqualFold(name, original) {
+					original = "primary-2"
+				}
+				cfg.Accounts[original] = config.AccountEntry{Store: "."}
+				cfg.DefaultAccount = original
+				break
+			}
+		}
+		if err := fsutil.EnsurePrivateDir(target); err != nil {
+			return fmt.Errorf("create account store: %w", err)
+		}
+		cfg.Accounts[name] = config.AccountEntry{Store: entry}
+		account = config.Account{Name: name, StoreDir: target, ConfiguredStore: entry, Default: cfg.DefaultAccount == name}
+		return config.SaveAccountsConfig(path, cfg)
+	})
+	return account, err
 }
 
 func newAccountsUseCmd(flags *rootFlags) *cobra.Command {
@@ -277,7 +310,7 @@ func withAccountsConfigLock(path string, flags *rootFlags, fn func() error) erro
 	if flags != nil {
 		wait = flags.lockWait
 	}
-	lk, err := lock.AcquireWithTimeout(context.Background(), filepath.Dir(path), wait)
+	lk, err := lock.AcquireWithTimeout(context.Background(), filepath.Join(filepath.Dir(path), ".account-registry"), wait)
 	if err != nil {
 		return fmt.Errorf("lock account config: %w", err)
 	}

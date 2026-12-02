@@ -6,8 +6,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/openclaw/wacli/internal/config"
+	"github.com/openclaw/wacli/internal/lock"
+	"github.com/openclaw/wacli/internal/store"
 )
 
 func TestAccountsAddNoAuthCreatesConfig(t *testing.T) {
@@ -148,5 +151,63 @@ func TestAccountsListJSON(t *testing.T) {
 	}
 	if payload.Data.Accounts[0].Name != "personal" || payload.Data.Accounts[1].Name != "work" || !payload.Data.Accounts[1].Default {
 		t.Fatalf("accounts = %+v, want sorted personal/work with work default", payload.Data.Accounts)
+	}
+}
+
+func TestNamedBrowserSetupKeepsOriginalInbox(t *testing.T) {
+	isolateAccountConfigHome(t)
+	base := config.DefaultBaseDir()
+	seed := func(dir, marker string) {
+		t.Helper()
+		db, err := store.Open(filepath.Join(dir, "wacli.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		now := time.Now()
+		const chat = "123@g.us"
+		if err := db.UpsertChat(chat, "group", marker, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.UpsertMessage(store.UpsertMessageParams{ChatJID: chat, MsgID: "same-id", Timestamp: now, Text: marker}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.SetChatUnreadCount(chat, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed(base, "personal-only")
+	runningSync, err := lock.Acquire(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runningSync.Release()
+	for range 2 {
+		var runErr error
+		var events string
+		captureRootStderr(t, func() {
+			events = captureRootStdout(t, func() {
+				runErr = execute([]string{"--account", "work", "--json", "onboard", "--no-open", "--wait", "20ms"})
+			})
+		})
+		if runErr == nil || !strings.Contains(events, `"event":"waiting_method"`) || !strings.Contains(events, `"event":"timeout"`) {
+			t.Fatalf("expected browser pairing: %s (%v)", events, runErr)
+		}
+	}
+	cfg, err := config.LoadAccountsConfig(config.DefaultConfigPath())
+	if err != nil || cfg.DefaultAccount != "primary" || cfg.Accounts["primary"].Store != "." || cfg.Accounts["work"].Store != "accounts/work" {
+		t.Fatalf("accounts: %+v (%v)", cfg, err)
+	}
+	seed(filepath.Join(base, "accounts", "work"), "work-only")
+	for _, tc := range []struct{ name, want, other string }{{"work", "work-only", "personal-only"}, {"primary", "personal-only", "work-only"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var runErr error
+			got := captureRootStdout(t, func() {
+				runErr = execute([]string{"--account", tc.name, "--read-only", "--json", "--compact", "inbox"})
+			})
+			if runErr != nil || !strings.Contains(got, tc.want) || strings.Contains(got, tc.other) || !strings.Contains(got, `"account":"`+tc.name+`"`) {
+				t.Fatalf("inbox %s: %s (%v)", tc.name, got, runErr)
+			}
+		})
 	}
 }

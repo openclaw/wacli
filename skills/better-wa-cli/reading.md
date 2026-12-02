@@ -1,6 +1,6 @@
 # Reading WhatsApp
 
-All commands here: `wacli --read-only --json …`. Data is the local mirror (see SKILL.md, freshness).
+For a named profile, prefix each command with `wacli --account NAME --read-only --json`. For the default store, use `wacli --read-only --json`. Data is the local mirror (see SKILL.md, freshness).
 
 ## JSON shapes
 
@@ -8,7 +8,7 @@ Use `--compact` (with `--json`): every message becomes a short object, empty fie
 
 | Field | Meaning |
 |---|---|
-| `id`, `chat`, `chat_name` | message ID and its chat JID: always carry `chat` + `id` together |
+| `id`, `chat`, `chat_name` | message ID and its chat JID: carry the account, `chat` and `id` together |
 | `me` | `true` when the user sent it (then no `from`) |
 | `from`, `from_name` | sender JID and the local contact name, when known |
 | `ts`, `text` | time (UTC) and text; `--max-text N` cuts it and appends `… [+K chars]` |

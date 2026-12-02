@@ -38,15 +38,16 @@ type Confirmer func(ctx context.Context, p Prompt) (Answer, error)
 // ConfirmHook, when set by Go test code, answers confirmations instead of a human.
 var ConfirmHook Confirmer
 
-// Confirm asks the human in a macOS dialog. There is no terminal fallback: a
-// terminal may belong to the agent that runs wacli, so elsewhere it reports
-// NoChannel and the action is refused (fail closed).
+// Confirm opens the desktop approval UI. A missing UI never grants permission.
 func Confirm(ctx context.Context, p Prompt) (Answer, error) {
 	if ConfirmHook != nil {
 		return ConfirmHook(ctx, p)
 	}
 	if runtime.GOOS == "darwin" {
 		return confirmDarwin(ctx, p)
+	}
+	if browserWritesSupported() {
+		return confirmBrowser(ctx, p, openApprovalBrowser)
 	}
 	return NoChannel, nil
 }

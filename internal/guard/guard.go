@@ -130,7 +130,7 @@ func askHuman(ctx context.Context, a Action) error {
 	case Approved:
 		return nil
 	case NoChannel:
-		msg := "this action needs the user's yes, but there is no dialog or terminal to ask in; the user runs the command in their own terminal"
+		msg := "this action needs the user's yes, but the approval window could not open on the computer running wacli"
 		if err != nil {
 			msg += " (" + err.Error() + ")"
 		}

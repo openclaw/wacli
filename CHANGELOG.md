@@ -1,5 +1,10 @@
 # Changelog
 
+## better-wa-cli 0.2.0 - 2026-12-02
+
+- Link named accounts in the browser and keep inboxes and replies scoped to the selected account.
+- Add Windows x64 release archives and desktop browser approvals on Linux and Windows.
+
 ## Unreleased
 
 - Use the shared Crabbox skill for maintainer proof instead of a vendored workflow copy; document installation and preserve repository approval rules.

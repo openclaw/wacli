@@ -15,6 +15,8 @@ wacli --version                                    # better-wa-cli X.Y.Z (wacli 
 If `wacli --version` shows a plain version, upstream wacli comes first in PATH: tell the user
 (`brew uninstall wacli` removes Homebrew's). Existing stores in `~/.wacli` keep working.
 
+On Windows x64, download the matching `windows_amd64.zip` and `SHA256SUMS` from the same [release](https://github.com/TheVilfer/better-wa-cli/releases/latest). Verify the ZIP with `Get-FileHash -Algorithm SHA256`, extract it to a per-user folder, and run `wacli.exe --version` by its full path. Use that executable for onboarding and later commands.
+
 Then link the account (below).
 
 ## Link the account
@@ -23,7 +25,7 @@ Then link the account (below).
 Offer the user the three ways and let them pick. A QR code or pairing code links only this
 computer, so passing it through the chat is fine; it does not give anyone else access.
 
-**A. Browser page** (default when the user is at this Mac): run `wacli onboard --json` (it waits up
+**A. Browser page** (default when the user is at this computer): run `wacli onboard --json` (it waits up
 to 15 min: run it in the background if your tool times out sooner). It opens a page on 127.0.0.1
 where the user picks QR or a pairing code, links the device, waits for the first history sync and
 chooses the write mode. Relay the `url` event if no browser opened. JSON lines on stdout: `url`,
@@ -55,6 +57,7 @@ The phone must come online at least every ~14 days or WhatsApp unlinks the devic
 
 ## Keeping the mirror fresh
 
+- For a named account, carry its `--account NAME` flag into each sync command.
 - One-off: `wacli sync --once --presence-mode quiet` before reading.
 - Always-on: run `wacli sync --follow --presence-mode quiet --send-spacing 2s-6s` in a visible,
   long-lived terminal tab (Rex/tmux), not as a hidden background job. While it runs, reads work
@@ -64,7 +67,7 @@ The phone must come online at least every ~14 days or WhatsApp unlinks the devic
 
 ## JSON envelope
 
-With `--json` every outcome is one line on stdout: `{"success":true,"data":…,"error":null}` or
+For single-result commands, `--json` returns one line on stdout: `{"success":true,"data":…,"error":null}` or
 `{"success":false,"data":null,"error":"…","error_code":"…","hint":"…","candidates":[…]}`.
 `error_code` is stable: `usage`, `ambiguous_recipient`, `writes_off`, `read_only`, `denied`,
 `no_human_channel`, `not_logged_in`, `logged_out`, `store_locked`, `not_found`, `timeout`, `error`.
@@ -83,6 +86,12 @@ With `--json` every outcome is one line on stdout: `{"success":true,"data":…,"
 
 ## Several accounts
 
-`wacli accounts add work` links a second number (QR in the terminal): the user runs it in their
-own terminal, never the agent. Then pass `--account work` on every call. Stores are isolated
-under `~/.wacli/accounts/<name>`, but the write mode is one for all accounts.
+Start `wacli --account work --json onboard` to link a work number. Use a short name such as
+`personal` or `work` to identify each account. The same command resumes an interrupted setup
+or opens an already linked account. Give the user the URL and wait while they link their phone.
+Each named account has its own WhatsApp session, mirror and media. The write mode is shared.
+
+Use `wacli --read-only --json accounts list` to find the stored names. When adding the first
+named account to an existing single-account installation, the original base store is listed as
+`primary` (or `primary-2` if the new account is named `primary`) and stays the default.
+For the work inbox, run `wacli --account work --read-only --json --compact inbox`.

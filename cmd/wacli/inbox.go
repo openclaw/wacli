@@ -23,6 +23,7 @@ type inboxChat struct {
 }
 
 type inboxResult struct {
+	Account string              `json:"account,omitempty"`
 	Chats   []inboxChat         `json:"chats"`
 	HasMore bool                `json:"has_more"`
 	Source  store.ArchiveSource `json:"source"`
@@ -68,7 +69,7 @@ func newInboxCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			res := inboxResult{Chats: []inboxChat{}}
+			res := inboxResult{Account: flags.account, Chats: []inboxChat{}}
 			if len(chats) > limit {
 				res.HasMore = true
 				chats = chats[:limit]

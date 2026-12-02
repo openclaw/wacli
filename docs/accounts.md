@@ -21,6 +21,18 @@ wacli --account work chats list
 wacli --account personal send text --to 1234567890 --message "hi"
 ```
 
+## Browser pairing
+
+Run `wacli --account work onboard` to create or reopen a named profile. An agent can pass
+`--json` and relay the local URL to the person who will link the phone. Repeat for each
+number. The profile name appears on the page. A cancelled link can be resumed with the
+same command. New profiles use separate stores and share the computer’s write mode.
+When a linked single-store installation adds its first named profile, the original
+account stays the default under `primary` (or `primary-2` if the new name is `primary`).
+
+Read just one inbox with `wacli --account work --read-only --json --compact inbox`.
+The JSON result includes the explicitly selected account in `data.account`.
+
 ## Config
 
 The default config path is `<base>/config.yaml`, where `<base>` is the default store root (`~/.wacli` on macOS and existing legacy Linux installs, otherwise `~/.local/state/wacli` on Linux).
