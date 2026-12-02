@@ -3,7 +3,7 @@
 The [better-wa-cli](https://github.com/TheVilfer/better-wa-cli) agent skill, packaged for Claude Code,
 Codex and Cursor. It teaches the agent to read, search and send WhatsApp messages on your own account
 with the `wacli` CLI: reads go through `--read-only --json --compact`, every send goes to a JID and,
-in mode `ask`, waits for your yes in a macOS dialog.
+in mode `ask`, waits for your yes in a desktop confirmation window.
 
 Install it:
 

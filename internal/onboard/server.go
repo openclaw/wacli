@@ -17,7 +17,7 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"runtime"
+
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -72,6 +72,7 @@ type ModeSetter func(ctx context.Context, m guard.Mode, d time.Duration) (guard.
 
 // Options configure a session.
 type Options struct {
+	Profile        string
 	LinkedAccount  string
 	Driver         Driver
 	SetMode        ModeSetter
@@ -219,7 +220,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		switch route {
 		case "":
-			html, csp := page(runtime.GOOS == "darwin")
+			html, csp := page(guard.SupportsBrowserModes(), s.opts.Profile)
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Content-Security-Policy", csp)

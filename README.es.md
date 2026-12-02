@@ -5,7 +5,7 @@
     <img src="assets/banner-light.png" alt="Better-WA-CLI"/>
   </picture>
 
-[![version](https://img.shields.io/badge/version-0.1.1-000000?style=flat&colorA=000000&colorB=000000)](FORK.md)
+[![version](https://img.shields.io/badge/version-0.2.0-000000?style=flat&colorA=000000&colorB=000000)](FORK.md)
 [![based on wacli](https://img.shields.io/badge/based%20on-openclaw%2Fwacli-000000?style=flat&colorA=000000&colorB=000000)](https://github.com/openclaw/wacli)
 [![agent skill](https://img.shields.io/badge/agent-skill-000000?style=flat&colorA=000000&colorB=000000)](skills/better-wa-cli/SKILL.md)
 [![platform](https://img.shields.io/badge/macOS-000000?style=flat&colorA=000000&colorB=000000&logo=apple)](#instalación)
@@ -55,7 +55,7 @@ Hecho para agentes:
 - **Tú apruebas cada envío.** Cada comando tiene una clase: lectura, local o saliente. Las acciones
   salientes (enviar, reaccionar, editar, borrar, reenviar, marcar como leído, administrar grupos,
   perfil, cerrar sesión, `sync --webhook`) siguen un modo de escritura guardado en el equipo: `off` las rechaza, `ask` muestra la acción exacta, el destinatario y el texto completo en
-  una ventana de macOS y la ejecuta solo tras tu sí, `on` las ejecuta. Elige el modo en la página de configuración y pulsa Guardar.
+  una ventana de confirmación y la ejecuta solo tras tu sí, `on` las ejecuta. Elige el modo en la página de configuración y pulsa Guardar.
 - **Sin adivinar el destinatario.** El destinatario es siempre un JID o un número de teléfono. Un
   nombre de contacto se rechaza (con los candidatos que coinciden, si el nombre se encuentra), así
   que «Mamá» nunca acaba en el chat equivocado.
@@ -78,7 +78,7 @@ Hecho para agentes:
 
 |                          | Better-WA-CLI                                         | [openclaw/wacli](https://github.com/openclaw/wacli) |
 | ------------------------ | ----------------------------------------------------- | --------------------------------------------------- |
-| Envío por un agente      | off / ask (ventana de macOS por acción) / on          | siempre permitido salvo `--read-only`               |
+| Envío por un agente      | off / ask (ventana de confirmación por acción) / on          | siempre permitido salvo `--read-only`               |
 | Destinatario             | solo JID o número                                     | número, JID o nombre aproximado de contacto o chat  |
 | Inicio de sesión         | página en el navegador en 127.0.0.1, o `wacli auth`   | QR en la terminal (`wacli auth`)                    |
 | Errores en JSON          | un sobre en stdout, `error_code`, códigos de salida   | JSON en stderr, código 1                            |
@@ -99,8 +99,8 @@ brew install thevilfer/tap/better-wa-cli
 ```
 
 Sin Homebrew ni sudo: `curl -fsSL https://github.com/TheVilfer/better-wa-cli/releases/latest/download/install.sh | sh` deja `wacli` en `~/.local/bin` tras comprobar su SHA-256
-(`BWA_VERSION=0.1.1` fija una versión, `BWA_INSTALL_DIR` elige otra carpeta). Luego ejecuta
-`wacli --version`: debe mostrar `better-wa-cli 0.1.1 (wacli 0.26.1)`.
+(`BWA_VERSION=0.2.0` fija una versión, `BWA_INSTALL_DIR` elige otra carpeta). Luego ejecuta
+`wacli --version`: debe mostrar `better-wa-cli 0.2.0 (wacli 0.26.1)`.
 
 Si tenías wacli original de Homebrew, desinstálalo primero (`brew uninstall wacli`): no tiene
 bloqueo de escritura, y el skill comprueba que `wacli --version` empieza por `better-wa-cli`. Tu
@@ -212,7 +212,7 @@ wacli write-access off
 
 - **off** (por defecto): cualquier acción saliente termina con código 4. Lectura, sincronización y
   limpieza local siguen funcionando.
-- **ask**: el comando del agente abre una ventana de macOS con la acción, el destinatario (nombre y
+- **ask**: el comando del agente abre una ventana de confirmación con la acción, el destinatario (nombre y
   JID) y el texto completo; se ejecuta solo si pulsas el botón, y se rinde a los 90 segundos. Los
   textos de más de 1500 caracteres se rechazan: nadie los lee en una ventana. Por ahora las ventanas
   están en ruso.
@@ -237,7 +237,7 @@ Ninguna de las dos cosas. Es un dispositivo vinculado a tu teléfono, como Whats
 mismo que tú.
 
 **¿Puede un agente enviar mensajes por su cuenta?**
-No en `off` ni en `ask`: en `ask`, cada acción espera tu clic en una ventana de macOS que el agente
+No en `off` ni en `ask`: en `ask`, cada acción espera tu clic en una ventana de confirmación que el agente
 no puede responder desde su shell, y el skill le prohíbe pulsarla con herramientas de interfaz.
 Quien controle la página de configuración puede activar `on`. En `on`, el agente envía sin preguntar
 hasta que se acabe el tiempo que elegiste.
@@ -251,12 +251,10 @@ Un `wacli sync` normal te muestra en línea, y entonces WhatsApp silencia el tel
 `--presence-mode quiet`.
 
 **¿Puedo usar varias cuentas?**
-Sí: `wacli accounts add work` crea un almacén aparte, y luego `wacli --account work …`.
+Vincula el número del trabajo en el navegador con `wacli --account work onboard`. Consulta sus chats sin leer con `wacli --account work inbox`.
 
 **¿Funciona en Linux o Windows?**
-La lectura y la sincronización, sí. La ventana de aprobación solo existe en macOS, y a propósito no
-hay alternativa en la terminal (la terminal puede ser del agente), así que ahí la escritura sigue
-apagada por ahora.
+Linux x64/arm64 y Windows x64 admiten la vinculación por navegador, cuentas separadas y los tres modos. En modo `ask`, cada acción abre una página de confirmación en el navegador local. Sin aprobación, caduca. En Windows, extrae `wacli.exe` del ZIP de la [versión publicada](https://github.com/TheVilfer/better-wa-cli/releases/latest).
 
 **¿Cómo actualizo?**
 `brew upgrade better-wa-cli`, o vuelve a ejecutar la línea de `install.sh`. Actualiza el plugin desde el menú

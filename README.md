@@ -5,7 +5,7 @@
     <img src="assets/banner-light.png" alt="Better-WA-CLI"/>
   </picture>
 
-[![version](https://img.shields.io/badge/version-0.1.1-000000?style=flat&colorA=000000&colorB=000000)](FORK.md)
+[![version](https://img.shields.io/badge/version-0.2.0-000000?style=flat&colorA=000000&colorB=000000)](FORK.md)
 [![based on wacli](https://img.shields.io/badge/based%20on-openclaw%2Fwacli-000000?style=flat&colorA=000000&colorB=000000)](https://github.com/openclaw/wacli)
 [![agent skill](https://img.shields.io/badge/agent-skill-000000?style=flat&colorA=000000&colorB=000000)](skills/better-wa-cli/SKILL.md)
 [![platform](https://img.shields.io/badge/macOS-000000?style=flat&colorA=000000&colorB=000000&logo=apple)](#install)
@@ -54,7 +54,7 @@ Made for agents:
 - **You approve every send.** Every command has a class: read, local or outbound. Outbound actions
   (send, react, edit, delete, forward, mark read, group admin, profile, logout, `sync --webhook`)
   follow your saved write mode: `off` refuses them, `ask` shows the exact action,
-  recipient and full text in a macOS dialog and runs it only on your yes, `on` runs them. Choose the mode on the local setup page and click Save.
+  recipient and full text in a confirmation window and runs it only on your yes, `on` runs them. Choose the mode on the local setup page and click Save.
 - **No guessing who gets the message.** Recipients must be a JID or a phone number in every mode;
   a contact name is refused (with the matching candidates, when it resolves), so "Mom" never goes to the wrong chat.
 - **A login the agent never sees.** `wacli onboard` opens a one-time page on 127.0.0.1 where you
@@ -74,7 +74,7 @@ Made for agents:
 
 |                         | Better-WA-CLI                                    | [openclaw/wacli](https://github.com/openclaw/wacli) |
 | ----------------------- | ------------------------------------------------ | --------------------------------------------------- |
-| Sending by an agent     | off / ask (macOS dialog per action) / on         | always allowed unless `--read-only`                 |
+| Sending by an agent     | off / ask (confirmation per action) / on         | always allowed unless `--read-only`                 |
 | Recipient               | JID or phone number only                         | number, JID or a fuzzy contact/chat name            |
 | Login                   | browser page on 127.0.0.1, or `wacli auth`       | QR in the terminal (`wacli auth`)                   |
 | JSON errors             | one envelope on stdout, `error_code`, exit codes | JSON on stderr, exit 1                              |
@@ -94,8 +94,8 @@ brew install thevilfer/tap/better-wa-cli
 ```
 
 No Homebrew or sudo: `curl -fsSL https://github.com/TheVilfer/better-wa-cli/releases/latest/download/install.sh | sh` puts `wacli` into `~/.local/bin` after checking its SHA-256
-(`BWA_VERSION=0.1.1` pins a version, `BWA_INSTALL_DIR` picks another folder). Then run
-`wacli --version`: it should print `better-wa-cli 0.1.1 (wacli 0.26.1)`.
+(`BWA_VERSION=0.2.0` pins a version, `BWA_INSTALL_DIR` picks another folder). Then run
+`wacli --version`: it should print `better-wa-cli 0.2.0 (wacli 0.26.1)`.
 
 If you had upstream wacli from Homebrew, remove it first (`brew uninstall wacli`): it has no write
 gate, and the skill checks that `wacli --version` says `better-wa-cli`. Your existing store in
@@ -205,7 +205,7 @@ wacli write-access off
 
 - **off** (the default): every outbound action exits with code 4. Reads, sync and local cleanup
   still work.
-- **ask**: the agent's command opens a macOS dialog with the action, the recipient (name and JID)
+- **ask**: the agent's command opens a confirmation window with the action, the recipient (name and JID)
   and the full text; it runs only when you press the button, and gives up after 90 seconds. Texts
   over 1500 characters are refused, since nobody reads those in a dialog. The dialogs are in
   Russian for now.
@@ -228,7 +228,7 @@ The skill tells agents never to bulk-send, loop over recipients or auto-retry.
 Neither. It is a linked device of your own phone, like WhatsApp Web, and sees what you see.
 
 **Can an agent send messages on its own?**
-Not with writes `off` or `ask`: in `ask`, every action waits for your click in a macOS dialog that
+Not with writes `off` or `ask`: in `ask`, every action waits for your click in a confirmation window that
 the agent can't answer from its shell, and the skill forbids it from clicking it with GUI tools.
 The person controlling the setup page can enable `on`. With `on`, the agent sends without asking
 until the time you set runs out.
@@ -242,11 +242,11 @@ A plain `wacli sync` shows you as online, and WhatsApp then mutes the phone. Alw
 `--presence-mode quiet`.
 
 **Can I use several accounts?**
-Yes: `wacli accounts add work` creates a separate store, then `wacli --account work …`.
+Run `wacli --account work onboard` to link the work number in your browser.
+Use `wacli --account work inbox` to read its unread chats.
 
 **Does it work on Linux or Windows?**
-Reading and syncing do. The approval dialog is macOS-only, and there is deliberately no terminal
-fallback (the terminal may belong to the agent), so writes stay off there for now.
+Linux x64/arm64 and Windows x64 support browser pairing, separate account inboxes, and all three write modes. In `ask`, each action opens a private approval page in the desktop browser on the machine running wacli. Without approval the action expires. Windows users can download the ZIP from [Releases](https://github.com/TheVilfer/better-wa-cli/releases/latest) and extract `wacli.exe`.
 
 **How do I update?**
 `brew upgrade better-wa-cli`, or run the `install.sh` line again. Update the plugin from your agent's

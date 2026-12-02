@@ -3,7 +3,7 @@
 A fork of [openclaw/wacli](https://github.com/openclaw/wacli) for AI agents working on the user's
 own WhatsApp. The binary is still `wacli` and the module path is unchanged, so upstream merges
 stay cheap; the fork has its own semver (`forkVersion` in `cmd/wacli/fork_version.go`, tags `bwa-vX.Y.Z`;
-plain `v` tags are upstream's), and `wacli --version` prints `better-wa-cli 0.1.1 (wacli 0.26.1)`.
+plain `v` tags are upstream's), and `wacli --version` prints `better-wa-cli 0.2.0 (wacli 0.26.1)`.
 
 ## What the fork adds
 
@@ -11,7 +11,7 @@ plain `v` tags are upstream's), and `wacli --version` prints `better-wa-cli 0.1.
   command has a class in `internal/guard/classify.go`: `read`, `local` (mirror, own phone) or
   `outbound` (visible to others or changes the account). Outbound commands obey the write mode:
   - `off` (default): refused, exit 4.
-  - `ask`: a macOS dialog shows the exact action, the recipient's
+  - `ask`: a confirmation window shows the exact action, the recipient's
     local name and the full text; only "Отправить"/"Разрешить" runs it. Cancel, timeout (120 s) or
     no GUI → exit 3. Names and `--pick` are refused as recipients (exit 2); values over 1500
     characters are refused as too long to review.
@@ -40,7 +40,7 @@ plain `v` tags are upstream's), and `wacli --version` prints `better-wa-cli 0.1.
 - Agent skill in `skills/better-wa-cli/`.
 - **Releases** (`.github/workflows/bwa-release.yml`, `install.sh`, `scripts/bwa-*`, `plugin/`,
   `.claude-plugin/`, `.agents/plugins/`, `.cursor-plugin/`): a `bwa-vX.Y.Z` tag that matches
-  `forkVersion` builds macOS and Linux binaries on native runners, publishes them with
+  `forkVersion` builds macOS, Linux and Windows binaries on native runners, publishes them with
   `SHA256SUMS` and `install.sh`, and updates `Formula/better-wa-cli.rb` in TheVilfer/homebrew-tap
   (deploy key in the `BWA_TAP_DEPLOY_KEY` secret). To release: bump `forkVersion` and the three
   `plugin/*/plugin.json` versions (a test checks them), merge, then
@@ -55,9 +55,7 @@ through this CLI. It does not stop a process that deliberately bypasses it: `ses
 plaintext SQLite file, the `sync --follow` socket (`.send.sock`) takes requests from any process
 of the same user, and the mode file is writable by its owner. A running `sync --follow`
 re-checks the mode for every request on its socket and refuses outbound ones when writes are off,
-but in `ask` it trusts that the CLI asked. Anyone controlling the one-time setup page can select the write mode for all accounts. Individual actions in `ask` require a macOS dialog: there is no
-terminal fallback (a terminal may belong to the agent), so on Linux and Windows `ask` and `on`
-cannot be enabled yet. Moving the session key to the Keychain and signing approvals for the
+but in `ask` it trusts that the CLI asked. Anyone controlling the one-time setup page can select the write mode for all accounts. Individual actions in `ask` use a native dialog on macOS or a one-time local browser page on Linux and Windows. Moving the session key to the Keychain and signing approvals for the
 socket are planned together.
 
 ## Working on the fork

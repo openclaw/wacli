@@ -193,9 +193,11 @@ func Load() (State, error) {
 	return State{Mode: m, Until: until, Protected: st.protected()}, nil
 }
 
+func SupportsBrowserModes() bool { return runtime.GOOS == "darwin" || browserWritesSupported() }
+
 // SaveBrowserMode persists a selection from the local setup page.
 func SaveBrowserMode(_ context.Context, m Mode, forDuration time.Duration) (State, error) {
-	if runtime.GOOS != "darwin" && m != Off {
+	if !SupportsBrowserModes() && m != Off {
 		return State{}, fmt.Errorf("this platform supports read-only mode")
 	}
 	return save(m, forDuration)
@@ -234,7 +236,7 @@ func SetMode(ctx context.Context, m Mode, forDuration time.Duration) (State, err
 			reason := "not_confirmed"
 			if answer == NoChannel {
 				reason = "no_human_channel"
-				msg = "write mode " + string(m) + " requires a confirmation dialog on the Mac running wacli"
+				msg = "write mode " + string(m) + " requires a confirmation dialog on the computer running wacli"
 			}
 			if err != nil {
 				msg += " (" + err.Error() + ")"

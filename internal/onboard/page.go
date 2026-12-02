@@ -3,6 +3,7 @@ package onboard
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"html"
 	"strconv"
 	"strings"
 )
@@ -10,7 +11,7 @@ import (
 // page returns the onboarding HTML and its Content-Security-Policy. Scripts
 // and styles run only with this response's nonce; the page talks only to its
 // own origin.
-func page(canPrompt bool) (string, string) {
+func page(canPrompt bool, profile string) (string, string) {
 	nonceBytes := make([]byte, 18)
 	_, _ = rand.Read(nonceBytes)
 	nonce := base64.RawStdEncoding.EncodeToString(nonceBytes)
@@ -24,7 +25,7 @@ func page(canPrompt bool) (string, string) {
 		"form-action 'none'",
 		"frame-ancestors 'none'",
 	}, "; ")
-	return strings.NewReplacer("{{NONCE}}", nonce, "{{CAN_PROMPT}}", strconv.FormatBool(canPrompt)).Replace(pageHTML), csp
+	return strings.NewReplacer("{{PROFILE}}", html.EscapeString(profile), "{{NONCE}}", nonce, "{{CAN_PROMPT}}", strconv.FormatBool(canPrompt)).Replace(pageHTML), csp
 }
 
 const pageHTML = `<!doctype html><html><head><meta charset="utf-8">
@@ -62,6 +63,7 @@ select{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:
 </style></head><body><main>
 <div class="brand">BETTER-WA-CLI<i>.</i></div>
 <h1 data-t="title"></h1>
+<p id="profile" hidden><span data-t="profileLabel"></span> <strong>{{PROFILE}}</strong></p>
 <p data-t="lead"></p>
 
 <section id="method" hidden>
@@ -93,6 +95,7 @@ select{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:
   <label class="opt"><input type="radio" name="mode" value="ask" checked><b data-t="askName"></b><small data-t="askNote"></small></label>
   <label class="opt"><input type="radio" name="mode" value="on"><b data-t="onName"></b><small data-t="onNote"></small></label>
   <p id="forrow"><span data-t="forLabel"></span><select id="for"><option value="" data-t="forAlways"></option><option value="1h" data-t="for1h"></option><option value="1d" data-t="for1d"></option><option value="1w" data-t="for1w"></option></select></p>
+  <p id="sharedmode" hidden data-t="sharedMode"></p>
   <p id="promptnote"></p>
   <button id="modego" data-t="save"></button>
   <p id="modewait" hidden></p>
@@ -105,6 +108,8 @@ select{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:
 <script nonce="{{NONCE}}">
 const S = {
  en: {
+  profileLabel: "Account",
+  sharedMode: "The write mode applies to all accounts on this computer.",
   title: "Link WhatsApp to Better-WA-CLI",
   lead: "Your agent opened this page. What happens here stays on this computer: the agent never sees the QR code or the pairing code.",
   methodH: "Step 1. How do you want to link?",
@@ -125,13 +130,13 @@ const S = {
   offName: "Read only",
   offNote: "Reads and searches; refuses to send, edit or delete anything.",
   askName: "Ask me each time (recommended)",
-  askNote: "Every message or action opens a window on this Mac with the recipient and the full text. It goes out only when you press Send.",
+  askNote: "Every message or action opens a window on this computer with the recipient and the full text. It goes out only when you press Send.",
   onName: "Write freely",
   onNote: "Sends, edits and deletes without asking. Only for an agent you trust: a message it reads could talk it into writing as you.",
   forLabel: "For",
   forAlways: "until I change it",
   for1h: "1 hour", for1d: "1 day", for1w: "1 week",
-  readOnlyNote: "This computer supports read-only mode. Write access requires a macOS dialog.",
+  readOnlyNote: "This computer supports read-only mode.",
   unknownMode: "unavailable",
   save: "Save",
   syncing: "Linked as {account}. Loading recent history from your phone…",
@@ -159,6 +164,8 @@ const S = {
   }
  },
  ru: {
+  profileLabel: "Аккаунт",
+  sharedMode: "Режим записи применяется ко всем аккаунтам на этом компьютере.",
   title: "Подключение WhatsApp к Better-WA-CLI",
   lead: "Эту страницу открыл ваш агент. Всё, что здесь происходит, остаётся на этом компьютере: агент не видит ни QR, ни код привязки.",
   methodH: "Шаг 1. Как подключить?",
@@ -179,13 +186,13 @@ const S = {
   offName: "Только чтение",
   offNote: "Читает и ищет, ничего не отправляет, не правит и не удаляет.",
   askName: "Спрашивать каждый раз (рекомендуем)",
-  askNote: "На каждое сообщение или действие на этом Mac откроется окно с получателем и полным текстом. Уйдёт только после кнопки «Отправить».",
+  askNote: "На каждое сообщение или действие на этом компьютере откроется окно с получателем и полным текстом. Уйдёт только после кнопки «Отправить».",
   onName: "Писать без вопросов",
   onNote: "Отправляет, правит и удаляет, не спрашивая. Только для агента, которому вы доверяете: прочитанное сообщение может уговорить его написать от вашего имени.",
   forLabel: "На",
   forAlways: "пока не поменяю",
   for1h: "1 час", for1d: "1 день", for1w: "1 неделю",
-  readOnlyNote: "На этом компьютере доступно только чтение. Для включения записи нужен системный диалог macOS.",
+  readOnlyNote: "На этом компьютере доступно только чтение.",
   unknownMode: "не удалось проверить",
   save: "Сохранить",
   syncing: "Подключено: {account}. Загружаем недавнюю историю с телефона…",
@@ -213,6 +220,8 @@ const S = {
   }
  },
  fr: {
+  profileLabel: "Compte",
+  sharedMode: "Le mode d’écriture s’applique à tous les comptes de cet ordinateur.",
   title: "Associer WhatsApp à Better-WA-CLI",
   lead: "Votre agent a ouvert cette page. Ce qui se passe ici reste sur cet ordinateur : l'agent ne voit jamais le QR code ni le code d'association.",
   methodH: "Étape 1. Comment associer ?",
@@ -233,13 +242,13 @@ const S = {
   offName: "Lecture seule",
   offNote: "Lit et cherche ; refuse d'envoyer, de modifier ou de supprimer quoi que ce soit.",
   askName: "Me demander à chaque fois (recommandé)",
-  askNote: "Chaque message ou action ouvre une fenêtre sur ce Mac avec le destinataire et le texte complet. Rien ne part tant que vous n'avez pas appuyé sur le bouton d'envoi.",
+  askNote: "Chaque message ou action ouvre une fenêtre sur cet ordinateur avec le destinataire et le texte complet. Rien ne part tant que vous n'avez pas appuyé sur le bouton d'envoi.",
   onName: "Écrire librement",
   onNote: "Envoie, modifie et supprime sans demander. Seulement pour un agent de confiance : un message qu'il lit pourrait le pousser à écrire en votre nom.",
   forLabel: "Pour",
   forAlways: "jusqu'à ce que je change",
   for1h: "1 heure", for1d: "1 jour", for1w: "1 semaine",
-  readOnlyNote: "Seule la lecture est disponible ici. L’écriture nécessite une confirmation sous macOS.",
+  readOnlyNote: "Seule la lecture est disponible ici.",
   unknownMode: "indisponible",
   save: "Enregistrer",
   syncing: "Associé : {account}. Chargement de l'historique récent depuis votre téléphone…",
@@ -267,6 +276,8 @@ const S = {
   }
  },
  es: {
+  profileLabel: "Cuenta",
+  sharedMode: "El modo de escritura se aplica a todas las cuentas de este equipo.",
   title: "Vincular WhatsApp con Better-WA-CLI",
   lead: "Tu agente abrió esta página. Lo que pasa aquí se queda en este ordenador: el agente nunca ve el código QR ni el código de vinculación.",
   methodH: "Paso 1. ¿Cómo quieres vincular?",
@@ -288,13 +299,13 @@ const S = {
   offName: "Solo lectura",
   offNote: "Lee y busca; se niega a enviar, editar o borrar nada.",
   askName: "Preguntarme cada vez (recomendado)",
-  askNote: "Cada mensaje o acción abre una ventana en este Mac con el destinatario y el texto completo. Solo se envía cuando pulsas el botón de enviar.",
+  askNote: "Cada mensaje o acción abre una ventana en este equipo con el destinatario y el texto completo. Solo se envía cuando pulsas el botón de enviar.",
   onName: "Escribir libremente",
   onNote: "Envía, edita y borra sin preguntar. Solo para un agente de confianza: un mensaje que lea podría convencerlo de escribir en tu nombre.",
   forLabel: "Durante",
   forAlways: "hasta que lo cambie",
   for1h: "1 hora", for1d: "1 día", for1w: "1 semana",
-  readOnlyNote: "Aquí solo está disponible la lectura. La escritura requiere un diálogo de macOS.",
+  readOnlyNote: "Aquí solo está disponible la lectura.",
   unknownMode: "sin verificar",
   save: "Guardar",
   syncing: "Vinculado: {account}. Cargando el historial reciente desde tu teléfono…",
@@ -325,7 +336,8 @@ const S = {
 const LANG = (navigator.languages || [navigator.language || '']).map(l => l.toLowerCase().split('-')[0]).find(l => l in S) || 'en';
 const L = S[LANG];
 document.documentElement.lang = LANG;
-document.title = L.title;
+const profile = document.querySelector('#profile strong').textContent;
+document.title = profile ? profile + ' · ' + L.title : L.title;
 for (const el of document.querySelectorAll('[data-t]')) el.textContent = L[el.dataset.t];
 for (const el of document.querySelectorAll('[data-ph]')) el.placeholder = L[el.dataset.ph];
 const $ = id => document.getElementById(id);
@@ -359,6 +371,8 @@ if (!canPrompt) {
     radio.checked = radio.value === 'off';
   }
 }
+$('profile').hidden = !profile;
+$('sharedmode').hidden = !profile;
 const picked = () => document.querySelector('input[name=mode]:checked').value;
 function updateChoice() {
   $('forrow').hidden = picked() === 'off';

@@ -249,7 +249,7 @@ func TestBrowserModePersistsWithoutDialog(t *testing.T) {
 	withAnswer(t, NoChannel)
 	for _, m := range []Mode{Ask, On, Off} {
 		saved, err := SaveBrowserMode(context.Background(), m, time.Hour)
-		if runtime.GOOS != "darwin" && m != Off {
+		if !SupportsBrowserModes() && m != Off {
 			if err == nil {
 				t.Fatalf("enabled %s on %s", m, runtime.GOOS)
 			}
