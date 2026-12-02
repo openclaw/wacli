@@ -83,6 +83,21 @@ func TestResolveStoredChatsMergesMappedDuplicates(t *testing.T) {
 	}
 }
 
+func TestResolveStoredChatsKeepsPinnedFirst(t *testing.T) {
+	lid := mustParseJID(t, "900000001@lid")
+	pn := mustParseJID(t, "12025550101@s.whatsapp.net")
+	resolver := fakeChatResolver{lidToPN: map[types.JID]types.JID{lid: pn}}
+	const pinned = "120363000000001@g.us"
+
+	got := resolveStoredChatsWith(context.Background(), resolver, []store.Chat{
+		{JID: pinned, Pinned: true, LastMessageTS: time.Unix(10, 0)},
+		{JID: lid.String(), LastMessageTS: time.Unix(20, 0)},
+	})
+	if len(got) != 2 || got[0].JID != pinned || got[1].JID != pn.String() {
+		t.Fatalf("want pinned chat first, then resolved chat; got %+v", got)
+	}
+}
+
 func TestChatFlagsString(t *testing.T) {
 	got := chatFlagsString(store.Chat{Pinned: true, Archived: true, MutedUntil: -1, Unread: true})
 	if got != "pinned,archived,muted,unread" {
