@@ -189,7 +189,9 @@ jobs:
       - name: Upload to the release
         run: |
           if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "better-wa-cli $VERSION" --notes-from-tag
+            git fetch --depth=1 origin "refs/tags/$TAG:refs/tags/$TAG"
+            git for-each-ref --format='%(contents)' "refs/tags/$TAG" > "$RUNNER_TEMP/release-notes.md"
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "better-wa-cli $VERSION" --notes-file "$RUNNER_TEMP/release-notes.md"
           fi
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber dist/*
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
