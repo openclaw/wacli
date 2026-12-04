@@ -149,7 +149,7 @@ Messages you sent carry `DeliveredTo` and `ReadBy`: how many recipients reported
 
 Malformed receipt entries are skipped while valid entries in the same batch are retained. A `message_receipt_invalid` warning, for a receipt whose chat or recipient cannot be read, keeps that sync incomplete: retry sync and report repeated warnings. This does not recover skipped receipts or certify freshness; genuine storage failures also keep freshness unchanged.
 
-Some group receipts arrive without naming the message they report on. They are skipped with a single `message_receipt_unattributed` warning per sync and do not hold back freshness: nothing could be stored for them, and WhatsApp does not send them again, so a retry would not help.
+Some group receipts arrive without naming the message they report on. They are skipped with a single `message_receipt_unattributed` warning per sync and do not hold back freshness: no message can be identified from those entries. Malformed chat or sender identities and storage errors still suppress freshness.
 
 `messages show` reports the same two counts, and an identity migration from a `@lid` chat to its phone number carries the reports with their messages, counting a recipient that reported under both identities once.
 

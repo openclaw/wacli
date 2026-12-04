@@ -15,8 +15,8 @@ import (
 
 // whatsmeow names a grouped group receipt's message from the participants
 // node's key or message_id attribute and leaves the ID blank when WhatsApp
-// sends neither. Such entries cannot be matched to a message, and WhatsApp
-// does not resend them, so they must not hold back follow-mode freshness.
+// sends neither. Such entries cannot be matched to a message, so they must
+// not hold back follow-mode freshness.
 func TestFollowSyncRecordsFreshnessDespiteUnattributedGroupReceipts(t *testing.T) {
 	a := newTestApp(t)
 	f := newFakeWA()
