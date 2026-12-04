@@ -12,6 +12,7 @@
 - Send: read link-preview metadata from the first 1 MiB of large pages instead of discarding the preview. Thanks @DarackNanto (#592).
 - Sync: keep outgoing messages from naming chats after this account’s own push name, and preserve stored chat names when metadata is unavailable. Thanks @nicolasbiondic (#574).
 - Messages: retain the original timestamp and conversation order when an identical received message is redelivered, while preserving content-freshness checks. Thanks @nicolasbiondic (#573).
+- Sync: skip unattributed delivery receipts without permanently suppressing successful-sync freshness, and warn once per sync. Thanks @lnv-louis (#593).
 
 ## 0.26.1 - 2026-11-15
 
