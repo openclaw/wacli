@@ -112,7 +112,7 @@ func newSendVoiceCmd(flags *rootFlags) *cobra.Command {
 	cmd.Flags().StringVar(&filePath, "file", "", "path to OGG/Opus audio file")
 	cmd.Flags().StringVar(&mimeOverride, "mime", "", "override detected mime type")
 	cmd.Flags().StringVar(&replyTo, "reply-to", "", "message ID to quote/reply to")
-	cmd.Flags().StringVar(&replyToSender, "reply-to-sender", "", "sender JID of the quoted message (required for unsynced group replies)")
+	cmd.Flags().StringVar(&replyToSender, "reply-to-sender", "", "sender JID of the quoted message (required when it is not in the local store)")
 	cmd.Flags().DurationVar(&postSendWait, "post-send-wait", postSendRetryReceiptWait, "keep the connection alive after send so retry receipts can be handled (0 disables)")
 	return cmd
 }

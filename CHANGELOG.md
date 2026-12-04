@@ -10,6 +10,7 @@
 - Dependencies: refresh eligible WhatsApp, networking and SQL tooling modules, pnpm, GoReleaser and pinned CI actions after the 48-hour cooldown; retain Go 1.27.0 and Node 24 minimums.
 - Send: delegate text and media status broadcasts to a running sync process, preserving styling and captions while keeping the original command timeout (#584).
 - Sync: keep outgoing messages from naming chats after this account’s own push name, and preserve stored chat names when metadata is unavailable. Thanks @nicolasbiondic (#574).
+- Send: `--reply-to` with `--reply-to-sender` now quotes a message that is missing from the local store in direct chats as well as groups, and sends an empty quoted body so WhatsApp shows the quote from its own copy instead of dropping it.
 - Messages: retain the original timestamp and conversation order when an identical received message is redelivered, while preserving content-freshness checks. Thanks @nicolasbiondic (#573).
 
 ## 0.26.1 - 2026-11-15

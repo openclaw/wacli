@@ -77,6 +77,7 @@ func TestSendAttachmentReplyQuotesLikeText(t *testing.T) {
 			{name: "incoming stored under chat alias", to: lid, storedChat: pn, sender: pn.String(), wantWireSender: pn.String(), wantQuotedText: "Original"},
 			{name: "own message in LID chat", to: lid, storedChat: pn, own: true, wantWireSender: selfLID.String(), wantQuotedText: "Original"},
 			{name: "unsynced group with explicit sender", to: group, unsynced: true, override: "15550000001", wantWireSender: pn.String()},
+			{name: "unsynced direct with explicit sender", to: lid, unsynced: true, override: lid.String(), wantWireSender: lid.String()},
 		} {
 			t.Run(kind+"/"+tc.name, func(t *testing.T) {
 				db := openSendTestDB(t)
@@ -108,8 +109,8 @@ func TestSendAttachmentReplyQuotesLikeText(t *testing.T) {
 				if got := wire.GetQuotedMessage().GetConversation(); got != tc.wantQuotedText {
 					t.Fatalf("quoted content = %q, want %q", got, tc.wantQuotedText)
 				}
-				if tc.unsynced && wire.GetQuotedMessage() != nil {
-					t.Fatalf("quoted message = %v, want nil without stored content", wire.GetQuotedMessage())
+				if tc.unsynced && wire.GetQuotedMessage() == nil {
+					t.Fatal("quoted message = nil, want empty content for an unsynced quote")
 				}
 			})
 		}
@@ -198,19 +199,5 @@ func TestSendAttachmentReplyPreservesMediaQuotePayload(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestSendAttachmentReplySenderDoesNotBypassMissingDirectQuote(t *testing.T) {
-	chat := types.NewJID("15550000001", types.DefaultUserServer)
-	for _, kind := range []string{"file", "sticker"} {
-		t.Run(kind, func(t *testing.T) {
-			sender := &recordingTextSender{linkedJID: "15550000009@s.whatsapp.net"}
-			transport := &quotingUploadWA{historyTextWA: &historyTextWA{sender: sender}}
-			_, err := sendAttachmentReply(t, kind, &fakeSendFileApp{wa: transport, db: openSendTestDB(t)}, chat, "MISSING", chat.String())
-			if err == nil || !strings.Contains(err.Error(), "not found in local store") || transport.uploads != 0 || sender.protoCalls != 0 {
-				t.Fatalf("err=%v uploads=%d sends=%d", err, transport.uploads, sender.protoCalls)
-			}
-		})
 	}
 }
