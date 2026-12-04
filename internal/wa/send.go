@@ -119,19 +119,30 @@ func buildDeleteForMePatch(info types.MessageInfo, deleteMedia bool) appstate.Pa
 	}
 }
 
-func (c *Client) EditMessage(ctx context.Context, chat types.JID, targetID types.MessageID, text string) (types.MessageID, error) {
+func (c *Client) EditMessage(ctx context.Context, chat types.JID, targetID types.MessageID, text string, mentionedJIDs []string) (types.MessageID, error) {
 	c.mu.Lock()
 	cli := c.client
 	c.mu.Unlock()
 	if cli == nil || !cli.IsConnected() {
 		return "", fmt.Errorf("not connected")
 	}
-	msg := &waE2E.Message{Conversation: proto.String(text)}
-	resp, err := cli.SendMessage(ctx, chat, cli.BuildEdit(chat, targetID, msg))
+	resp, err := cli.SendMessage(ctx, chat, cli.BuildEdit(chat, targetID, editedText(text, mentionedJIDs)))
 	if err != nil {
 		return "", err
 	}
 	return resp.ID, nil
+}
+
+// editedText is the new content of an edited text message. WhatsApp replaces the
+// whole message, so mentions must be sent again or they show as plain numbers.
+func editedText(text string, mentionedJIDs []string) *waE2E.Message {
+	if len(mentionedJIDs) == 0 {
+		return &waE2E.Message{Conversation: proto.String(text)}
+	}
+	return &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text:        proto.String(text),
+		ContextInfo: &waE2E.ContextInfo{MentionedJID: append([]string(nil), mentionedJIDs...)},
+	}}
 }
 
 func (c *Client) Upload(ctx context.Context, data []byte, mediaType whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
