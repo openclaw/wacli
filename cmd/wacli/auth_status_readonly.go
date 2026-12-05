@@ -73,3 +73,34 @@ func sqliteSessionSidecarsExist(path string) bool {
 	}
 	return false
 }
+
+// readOnlyLinkedLID returns the account's own LID from the session store
+// without opening it for writing, or "" when the session has none.
+func readOnlyLinkedLID(storeDir string) (string, error) {
+	sessionPath := filepath.Join(storeDir, "session.db")
+	if strings.ContainsAny(sessionPath, "?#") {
+		return "", fmt.Errorf("session path must not contain '?' or '#'")
+	}
+	db, err := sql.Open("sqlite3", readOnlySessionSQLiteURI(sessionPath))
+	if err != nil {
+		return "", fmt.Errorf("open session db: %w", err)
+	}
+	defer db.Close()
+	var lid string
+	err = db.QueryRow("SELECT COALESCE(lid, '') FROM whatsmeow_device LIMIT 1").Scan(&lid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read account LID: %w", err)
+	}
+	lid = strings.TrimSpace(lid)
+	if lid == "" {
+		return "", nil
+	}
+	parsed, err := types.ParseJID(lid)
+	if err != nil {
+		return "", fmt.Errorf("parse account LID: %w", err)
+	}
+	return parsed.ToNonAD().String(), nil
+}

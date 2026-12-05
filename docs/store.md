@@ -9,6 +9,7 @@ Read when: inspecting local SQLite size/counts or pruning old local chat/group r
 ```bash
 wacli store stats
 wacli store cleanup [--days N] [--dry-run] [--confirm]
+wacli store repair-direction [--dry-run=false]
 ```
 
 Related cleanup commands:
@@ -25,6 +26,7 @@ wacli groups prune [--days N] [--left-only=false|--include-active] [--dry-run] [
 - What recipients report about your own messages is persisted in `message_receipts`, one row per recipient. The rows follow their chat through the SQLite cascade, so `store cleanup` and `chats cleanup` remove them with it.
 - Location pins are persisted in `message_locations`. Coordinates follow the same lifecycle as the rest of a message's local payload: `messages purge` removes them with the retained payload, `store cleanup` and `chats cleanup` remove them with their chat, and a LID-to-phone identity migration moves them with the message rather than leaving them under the old identity.
 - `store cleanup` removes chats whose known local activity is older than `--days` and deletes their messages through the SQLite chat/message cascade.
+- `store repair-direction` marks group messages incoming again when they are marked as yours but were sent by another member, limited to messages a revoke or edit touched. A member's own revoke or edit carries a key written from their side (`fromMe=true`), and ingestion copied that flag onto the stored message (#558). Your phone number and LID both count as you, so your own messages stay outgoing. Only the direction changes. It lists the matches by default and also runs with `--read-only`; pass `--dry-run=false` to apply.
 - `chats cleanup --jid JID` removes one local chat row and its local messages.
 - `groups prune` removes local group metadata plus the matching local chat/messages for pruned group JIDs.
 - `groups prune` defaults to groups you have left. `--days N` limits that to groups left more than `N` days ago.
@@ -40,6 +42,7 @@ wacli groups prune [--days N] [--left-only=false|--include-active] [--dry-run] [
 ```bash
 wacli store stats
 wacli store cleanup --days 365 --dry-run
+wacli store repair-direction --json
 wacli chats cleanup --jid 1234567890@s.whatsapp.net --dry-run
 wacli groups prune --dry-run
 wacli groups prune --days 180 --dry-run

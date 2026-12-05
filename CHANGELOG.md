@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Store: add `store repair-direction` to mark group messages incoming again when a member's own revoke or edit had stored them as yours (#558).
+
 ## 0.27.0 - 2026-12-05
 
 **Highlights:** send status broadcasts through a running sync, preserve incoming edits and message order, and keep chat names and link previews intact.

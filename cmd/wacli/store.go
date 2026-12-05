@@ -8,6 +8,7 @@ func newStoreCmd(flags *rootFlags) *cobra.Command {
 		Short: "Manage local data store",
 	}
 	cmd.AddCommand(newStoreCleanupCmd(flags))
+	cmd.AddCommand(newStoreRepairDirectionCmd(flags))
 	cmd.AddCommand(newStoreStatsCmd(flags))
 	return cmd
 }

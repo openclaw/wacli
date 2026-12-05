@@ -375,3 +375,28 @@ func TestPhoneFromLinkedJID(t *testing.T) {
 		t.Fatalf("phoneFromLinkedJID invalid = %q", got)
 	}
 }
+
+func TestReadOnlyLinkedLID(t *testing.T) {
+	storeDir := t.TempDir()
+	db, err := sql.Open("sqlite3", filepath.Join(storeDir, "session.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if _, err := db.Exec(`CREATE TABLE whatsmeow_device (jid TEXT, lid TEXT)`); err != nil {
+		t.Fatalf("Create table: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO whatsmeow_device (jid, lid) VALUES (?, ?)`, "15551234567:23@s.whatsapp.net", "200000000000001:23@lid"); err != nil {
+		t.Fatalf("Insert: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	lid, err := readOnlyLinkedLID(storeDir)
+	if err != nil {
+		t.Fatalf("readOnlyLinkedLID: %v", err)
+	}
+	if lid != "200000000000001@lid" {
+		t.Fatalf("lid = %q, want the normalized account LID", lid)
+	}
+	assertNoAuthSQLiteSidecars(t, filepath.Join(storeDir, "session.db"))
+}
