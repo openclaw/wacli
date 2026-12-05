@@ -329,6 +329,159 @@ func TestSendFileDelegatesMediaAsThroughSendSocketWhenStoreLocked(t *testing.T) 
 	}
 }
 
+func TestSendDelegateRequestDecodesVoiceMetadata(t *testing.T) {
+	levels := make([]string, voiceWaveformSamples)
+	for i := range levels {
+		levels[i] = fmt.Sprint(i)
+	}
+	// The shape a socket client sends: waveform is a JSON
+	// array of numbers, not base64.
+	raw := `{"version":1,"kind":"voice","to":"15550000001@s.whatsapp.net","file":"/tmp/voice-note.ogg",` +
+		`"filename":"voice-note.ogg","mime":"audio/ogg; codecs=opus","seconds":24,` +
+		`"waveform":[` + strings.Join(levels, ",") + `],"timeout_ms":120000,"post_send_wait_ms":2000}`
+	var req sendDelegateRequest
+	if err := json.Unmarshal([]byte(raw), &req); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	opts, err := delegatedSendFileOptions(req)
+	if err != nil {
+		t.Fatalf("delegatedSendFileOptions: %v", err)
+	}
+	if !opts.ptt || opts.voice.seconds != 24 || len(opts.voice.waveform) != voiceWaveformSamples || opts.voice.waveform[63] != 63 {
+		t.Fatalf("options = %+v", opts)
+	}
+
+	var bare sendDelegateRequest
+	if err := json.Unmarshal([]byte(`{"version":1,"kind":"voice","file":"/x.ogg"}`), &bare); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if bare.Seconds != nil || bare.Waveform != nil {
+		t.Fatalf("absent fields decoded as %v and %v", bare.Seconds, bare.Waveform)
+	}
+	encoded, err := json.Marshal(bare)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if strings.Contains(string(encoded), "seconds") || strings.Contains(string(encoded), "waveform") {
+		t.Fatalf("absent fields encoded: %s", encoded)
+	}
+}
+
+func TestDelegatedSendFileOptionsRefusesMalformedVoiceMetadata(t *testing.T) {
+	seconds := int64(0)
+	for _, tc := range []struct {
+		name string
+		req  sendDelegateRequest
+		want string
+	}{
+		{name: "zero seconds", req: sendDelegateRequest{Kind: "voice", Seconds: &seconds}, want: "seconds must be a whole number from 1"},
+		{name: "short waveform", req: sendDelegateRequest{Kind: "file", PTT: true, Waveform: []int{50}}, want: "waveform must have exactly 64 levels, got 1"},
+		{name: "plain file", req: sendDelegateRequest{Kind: "file", Waveform: testVoiceWaveform()}, want: "waveform only apply to a voice note"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := delegatedSendFileOptions(tc.req); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestExecuteDelegatedSendRefusesMalformedVoiceMetadataBeforeAppUse(t *testing.T) {
+	// A nil app panics on use: an answer proves the refusal came first.
+	_, err := executeDelegatedSend(context.Background(), nil, sendDelegateRequest{
+		Version:  sendDelegateVersion,
+		Kind:     "voice",
+		To:       "15551234567",
+		File:     "/tmp/voice.ogg",
+		Waveform: append(testVoiceWaveform()[:10], 101),
+	})
+	if err == nil || !strings.Contains(err.Error(), "waveform must have exactly 64 levels, got 11") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestSendVoiceDelegatesVoiceMetadataThroughSendSocketWhenStoreLocked(t *testing.T) {
+	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
+	storeDir := shortPresenceDelegateStoreDir(t)
+	lk, err := lock.Acquire(storeDir)
+	if err != nil {
+		t.Fatalf("lock store: %v", err)
+	}
+	defer lk.Release()
+
+	server := startPresenceDelegateTestSocket(t, storeDir, func(req sendDelegateRequest) sendDelegateResponse {
+		return sendDelegateResponse{
+			OK: true, Sent: true, To: "123@s.whatsapp.net", ID: "sent-id",
+			VoiceWarning: "voice note waveform not measured: ffmpeg is not installed",
+		}
+	})
+	defer server.stop()
+
+	levels := make([]string, voiceWaveformSamples)
+	for i, level := range testVoiceWaveform() {
+		levels[i] = fmt.Sprint(level)
+	}
+	stdout, stderr, err := runPresenceDelegateHelper(t, []string{
+		"--store", storeDir, "--timeout", "750ms",
+		"send", "voice", "--to", "123@s.whatsapp.net", "--file", "voice.ogg",
+		"--seconds", "24", "--waveform", strings.Join(levels, ","), "--post-send-wait", "25ms",
+	})
+	if err != nil {
+		t.Fatalf("send voice failed: %v stdout=%q stderr=%q", err, stdout, stderr)
+	}
+
+	req := server.nextRequest(t)
+	if req.Kind != "voice" || req.Seconds == nil || *req.Seconds != 24 {
+		t.Fatalf("delegate kind/seconds = %q/%v", req.Kind, req.Seconds)
+	}
+	if fmt.Sprint(req.Waveform) != fmt.Sprint(testVoiceWaveform()) {
+		t.Fatalf("delegate waveform = %v", req.Waveform)
+	}
+	if !strings.Contains(stdout, "Sent voice note to 123@s.whatsapp.net (id sent-id)") {
+		t.Fatalf("stdout = %q", stdout)
+	}
+	if !strings.Contains(stderr, "warning: voice note waveform not measured: ffmpeg is not installed") {
+		t.Fatalf("stderr %q does not pass on the daemon's voice warning", stderr)
+	}
+}
+
+// A sync process drops request fields it does not know instead of refusing
+// them, at the same protocol version. That is how a process from before
+// `seconds` and `waveform` treats them, and why docs/send.md says to restart
+// it after upgrading.
+func TestSendDelegateDropsRequestFieldsItDoesNotKnow(t *testing.T) {
+	if sendDelegateVersion != 1 {
+		t.Fatalf("sendDelegateVersion = %d; docs/send.md says the voice fields kept version 1", sendDelegateVersion)
+	}
+	serverConn, clientConn := net.Pipe()
+	defer clientConn.Close()
+	if err := clientConn.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatalf("set client deadline: %v", err)
+	}
+	sendSlot := make(chan struct{}, 1)
+	sendSlot <- struct{}{}
+	executed := make(chan sendDelegateRequest, 1)
+	go handleSendDelegateConn(context.Background(), serverConn, func(_ context.Context, req sendDelegateRequest) (sendDelegateResponse, error) {
+		executed <- req
+		return sendDelegateResponse{OK: true, Sent: true, To: req.To, ID: "sent-id"}, nil
+	}, sendSlot, newSendPacer(sendSpacing{}))
+
+	raw := `{"version":1,"kind":"voice","to":"123@s.whatsapp.net","file":"/tmp/voice.ogg","seconds":24,"field_from_a_later_version":[1,2]}` + "\n"
+	if _, err := clientConn.Write([]byte(raw)); err != nil {
+		t.Fatalf("write request: %v", err)
+	}
+	var resp sendDelegateResponse
+	if err := json.NewDecoder(clientConn).Decode(&resp); err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	if !resp.OK || resp.ID != "sent-id" {
+		t.Fatalf("response = %+v, want the send to go ahead", resp)
+	}
+	if got := <-executed; got.Kind != "voice" || got.Seconds == nil || *got.Seconds != 24 {
+		t.Fatalf("executed %+v, want the voice request with its known fields", got)
+	}
+}
+
 func TestExecuteDelegatedSendAcceptsEditKind(t *testing.T) {
 	// Reaching app use proves the daemon dispatcher recognized the edit kind.
 	defer func() { _ = recover() }()
