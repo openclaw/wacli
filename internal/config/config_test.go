@@ -37,6 +37,22 @@ func TestDefaultStoreDir(t *testing.T) {
 	})
 }
 
+func TestDefaultConfigPathOverride(t *testing.T) {
+	want := filepath.Join(t.TempDir(), "settings", "accounts.yaml")
+	t.Setenv("WACLI_CONFIG", want)
+	t.Setenv(EnvStoreDir, filepath.Join(t.TempDir(), "store"))
+	if got := DefaultConfigPath(); got != want {
+		t.Fatalf("DefaultConfigPath() = %q, want %q", got, want)
+	}
+	if got := DefaultStoreDir(); got != os.Getenv(EnvStoreDir) {
+		t.Fatalf("config override changed store override: %q", got)
+	}
+	t.Setenv("WACLI_CONFIG", "")
+	if got, want := DefaultConfigPath(), filepath.Join(DefaultBaseDir(), ConfigFileName); got != want {
+		t.Fatalf("empty override: DefaultConfigPath() = %q, want %q", got, want)
+	}
+}
+
 func TestDefaultStoreDirFor(t *testing.T) {
 	t.Run("uses XDG_STATE_HOME on linux", func(t *testing.T) {
 		got := defaultStoreDirFor("linux", "/home/alice", "/state", func(string) bool { return false })
