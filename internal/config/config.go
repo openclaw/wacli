@@ -20,6 +20,9 @@ import (
 // every invocation.
 const EnvStoreDir = "WACLI_STORE_DIR"
 
+// EnvConfig selects the account config file independently of the store directory.
+const EnvConfig = "WACLI_CONFIG"
+
 const ConfigFileName = "config.yaml"
 
 var accountNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
@@ -68,6 +71,9 @@ func DefaultBaseDir() string {
 }
 
 func DefaultConfigPath() string {
+	if path := os.Getenv(EnvConfig); path != "" {
+		return path
+	}
 	return filepath.Join(DefaultBaseDir(), ConfigFileName)
 }
 

@@ -25,6 +25,16 @@ wacli --account personal send text --to 1234567890 --message "hi"
 
 The default config path is `<base>/config.yaml`, where `<base>` is the default store root (`~/.wacli` on macOS and existing legacy Linux installs, otherwise `~/.local/state/wacli` on Linux).
 
+Set `WACLI_CONFIG` to select a different account config file for every command, including `accounts add`, `list`, and `use`. For example:
+
+```bash
+export WACLI_CONFIG="$HOME/.config/wacli/config.yaml"
+wacli accounts add personal --no-auth
+wacli accounts list
+```
+
+An unset or empty `WACLI_CONFIG` keeps the default path. This override is independent of `--store` and `WACLI_STORE_DIR`; it does not move an existing config or store.
+
 ```yaml
 default_account: personal
 
