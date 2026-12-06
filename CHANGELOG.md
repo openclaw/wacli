@@ -10,6 +10,7 @@
 - History: add `backfill --before MSG_ID` to recover gaps preceding a stored message. Thanks @ThomasMarcelin754 (#477).
 - Send: add native contact cards from validated vCard input or name/phone fields, including delegation through a running sync. Thanks @BrOrlandi (#579, #578).
 - Messages: show quoted authors and media captions while preserving complete quotes in full output and literal audio captions. Thanks @aleixrodriala (#576).
+- Send: accept caller-provided voice-note duration and waveform, report missing probes, and reject metadata sends on older sync processes. Thanks @larskluge (#562).
 
 ## 0.27.0 - 2026-12-05
 
