@@ -4,6 +4,9 @@ import (
 	"testing"
 	"time"
 
+	"go.mau.fi/whatsmeow/proto/waAICommon"
+	"go.mau.fi/whatsmeow/proto/waAICommonDeprecated"
+
 	waProto "go.mau.fi/whatsmeow/binary/proto"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -246,5 +249,26 @@ func TestMarkUnhandledPayloadNamesProtocolType(t *testing.T) {
 				t.Fatalf("UnhandledPayload = %q, want %q", pm.UnhandledPayload, tc.want)
 			}
 		})
+	}
+}
+
+func TestRichResponseTextFromLiveAndHistory(t *testing.T) {
+	const unified = `{"sections":[{"view_model":{"__typename":"GenAIVStackLayoutViewModel","primitives":[{"__typename":"GenAIMarkdownTextUXPrimitive","text":"First"},{"__typename":"GenAIBotThinkingStatusPrimitive","title":"Working"},{"__typename":"FOATextPrimitive","text":"Second"}]}}]}`
+	msg := &waProto.Message{RichResponseMessage: &waE2E.AIRichResponseMessage{
+		UnifiedResponse: &waAICommon.AIRichResponseUnifiedResponse{Data: []byte(unified)},
+		Submessages:     []*waAICommonDeprecated.AIRichResponseSubMessage{{MessageText: proto.String("Fallback")}},
+	}}
+	if got := ParseLiveMessage(liveEvent(msg)).Text; got != "First\n\nSecond" {
+		t.Fatalf("live rich text = %q", got)
+	}
+	msg.RichResponseMessage.UnifiedResponse = nil
+	if got := ParseHistoryMessage("123@bot", &waProto.WebMessageInfo{Message: msg}).Text; got != "Fallback" {
+		t.Fatalf("history rich text = %q", got)
+	}
+	for _, data := range []string{"{", `{"sections":[{"view_model":{"__typename":"UnknownModel"}}]}`, `{"sections":[{"view_model":{"__typename":"GenAISingleLayoutViewModel"}}]}`} {
+		msg.RichResponseMessage.UnifiedResponse = &waAICommon.AIRichResponseUnifiedResponse{Data: []byte(data)}
+		if got := ParseLiveMessage(liveEvent(msg)).Text; got != "Fallback" {
+			t.Fatalf("fallback for %q = %q", data, got)
+		}
 	}
 }
