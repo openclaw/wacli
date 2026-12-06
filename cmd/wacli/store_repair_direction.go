@@ -20,7 +20,8 @@ that flag onto the stored message (openclaw/wacli#558). This finds group message
 yours whose sender is someone else, checked against both your phone number and
 your LID, among messages a revoke or edit touched, and marks them incoming.
 Only the direction changes. Local store only; nothing is sent to WhatsApp.
-Dry-run by default (works with --read-only); pass --dry-run=false to apply.`,
+Dry-run by default: the preview opens the store read-only and takes no lock,
+so it can run while sync holds the store. Pass --dry-run=false to apply.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !dryRun {
 				if err := flags.requireWritable(); err != nil {
@@ -48,7 +49,15 @@ Dry-run by default (works with --read-only); pass --dry-run=false to apply.`,
 
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
-			a, lk, err := newApp(ctx, flags, !dryRun, true)
+			// The preview opens the store read-only, so it neither migrates the
+			// store nor prunes its change journal without holding the lock.
+			appFlags := flags
+			if dryRun {
+				readFlags := *flags
+				readFlags.readOnly = true
+				appFlags = &readFlags
+			}
+			a, lk, err := newApp(ctx, appFlags, !dryRun, true)
 			if err != nil {
 				return err
 			}
