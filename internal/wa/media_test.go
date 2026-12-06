@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -44,19 +45,28 @@ func TestMediaTypeFromString(t *testing.T) {
 	}
 }
 
-func TestMediaDownloadLengthRejectsOversizedMedia(t *testing.T) {
-	_, err := mediaDownloadLength(MaxMediaDownloadSize + 1)
-	if err == nil || !strings.Contains(err.Error(), "media too large") {
-		t.Fatalf("expected media too large error, got %v", err)
-	}
-}
-
-func TestMediaDownloadLength(t *testing.T) {
-	if got, err := mediaDownloadLength(0); err != nil || got != -1 {
-		t.Fatalf("length(0) = %d, %v; want -1, nil", got, err)
-	}
-	if got, err := mediaDownloadLength(123); err != nil || got != 123 {
-		t.Fatalf("length(123) = %d, %v; want 123, nil", got, err)
+func TestCheckMediaDownloadLength(t *testing.T) {
+	for _, tc := range []struct {
+		length  uint64
+		maxSize int64
+		wantErr bool
+	}{
+		{length: 0, maxSize: MaxMediaDownloadSize},
+		{length: 123, maxSize: MaxMediaDownloadSize},
+		{length: MaxMediaDownloadSize, maxSize: MaxMediaDownloadSize},
+		{length: MaxMediaDownloadSize + 1, maxSize: MaxMediaDownloadSize, wantErr: true},
+		{length: MaxMediaDownloadSize + 1, maxSize: 200 * 1024 * 1024},
+		{length: 1 << 40, maxSize: 2048 * 1024 * 1024, wantErr: true},
+	} {
+		err := checkMediaDownloadLength(tc.length, tc.maxSize)
+		if tc.wantErr {
+			want := fmt.Sprintf("media too large (%d bytes); maximum download size is %d bytes", tc.length, tc.maxSize)
+			if err == nil || err.Error() != want {
+				t.Fatalf("check(%d, %d) = %v, want %q", tc.length, tc.maxSize, err, want)
+			}
+		} else if err != nil {
+			t.Fatalf("check(%d, %d) = %v, want nil", tc.length, tc.maxSize, err)
+		}
 	}
 }
 
@@ -119,7 +129,7 @@ func TestDownloadMediaDirectToFile(t *testing.T) {
 			}()
 
 			target := filepath.Join(t.TempDir(), tc.targetName)
-			n, err := DownloadMediaDirectToFile(context.Background(), tc.path, encHash, fileHash, mediaKey, uint64(len(tc.plaintext)), tc.mediaType, target)
+			n, err := DownloadMediaDirectToFile(context.Background(), tc.path, encHash, fileHash, mediaKey, uint64(len(tc.plaintext)), tc.mediaType, target, 0)
 			if err != nil {
 				t.Fatalf("DownloadMediaDirectToFile: %v", err)
 			}
@@ -155,7 +165,7 @@ func encryptedMediaFixture(t *testing.T, plaintext, mediaKey []byte, mediaType w
 
 func TestDownloadMediaDirectToFileRejectsMalformedDirectPath(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "voice.ogg")
-	_, err := DownloadMediaDirectToFile(context.Background(), "not-a-path", nil, nil, bytes.Repeat([]byte{7}, 32), 0, "audio", target)
+	_, err := DownloadMediaDirectToFile(context.Background(), "not-a-path", nil, nil, bytes.Repeat([]byte{7}, 32), 0, "audio", target, 0)
 	if err == nil || !strings.Contains(err.Error(), "does not start with slash") {
 		t.Fatalf("DownloadMediaDirectToFile error = %v, want malformed direct path", err)
 	}
@@ -166,7 +176,7 @@ func TestDownloadMediaDirectToFileRejectsMalformedDirectPath(t *testing.T) {
 
 func TestDownloadMediaDirectToFileRejectsAbsoluteURL(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "voice.ogg")
-	_, err := DownloadMediaDirectToFile(context.Background(), "https://example.com/voice.ogg", nil, nil, bytes.Repeat([]byte{7}, 32), 0, "audio", target)
+	_, err := DownloadMediaDirectToFile(context.Background(), "https://example.com/voice.ogg", nil, nil, bytes.Repeat([]byte{7}, 32), 0, "audio", target, 0)
 	if err == nil || !strings.Contains(err.Error(), "not a URL") {
 		t.Fatalf("DownloadMediaDirectToFile error = %v, want absolute URL rejection", err)
 	}
@@ -264,11 +274,11 @@ func TestDownloadRetriedMediaAuthenticatesReupload(t *testing.T) {
 	defer func() { directMediaBaseURL = oldBase }()
 	staleHash := bytes.Repeat([]byte{99}, 32)
 	target := filepath.Join(t.TempDir(), "media.jpg")
-	if _, err := DownloadMediaDirectToFile(context.Background(), "/reuploaded", staleHash, hash, key, uint64(len(plaintext)), "image", target); !errors.Is(err, whatsmeow.ErrInvalidMediaEncSHA256) {
+	if _, err := DownloadMediaDirectToFile(context.Background(), "/reuploaded", staleHash, hash, key, uint64(len(plaintext)), "image", target, 0); !errors.Is(err, whatsmeow.ErrInvalidMediaEncSHA256) {
 		t.Fatalf("original hash = %v, want ciphertext mismatch", err)
 	}
 	client := &Client{}
-	n, err := client.DownloadRetriedMediaToFile(context.Background(), "/reuploaded", hash, key, uint64(len(plaintext)), "image", target)
+	n, err := client.DownloadRetriedMediaToFile(context.Background(), "/reuploaded", hash, key, uint64(len(plaintext)), "image", target, 0)
 	if err != nil || n != int64(len(plaintext)) {
 		t.Fatalf("retry = %d, %v", n, err)
 	}
@@ -297,7 +307,7 @@ func TestDownloadRetriedMediaAuthenticatesReupload(t *testing.T) {
 			if tc.mutate != nil {
 				tc.mutate()
 			}
-			_, err := client.DownloadRetriedMediaToFile(context.Background(), "/reuploaded", tc.fileHash, tc.mediaKey, tc.length, "image", target)
+			_, err := client.DownloadRetriedMediaToFile(context.Background(), "/reuploaded", tc.fileHash, tc.mediaKey, tc.length, "image", target, 0)
 			if err == nil || (tc.want != nil && !errors.Is(err, tc.want)) {
 				t.Fatalf("retry = %v, want rejection %v", err, tc.want)
 			}

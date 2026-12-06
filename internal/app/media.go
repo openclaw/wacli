@@ -247,7 +247,7 @@ func (a *App) downloadMediaJob(ctx context.Context, job mediaJob) (downloaded bo
 		return false, err
 	}
 
-	if _, err := a.wa.DownloadMediaToFile(ctx, info.DirectPath, info.FileEncSHA256, info.FileSHA256, info.MediaKey, info.FileLength, info.MediaType, "", targetPath); err != nil {
+	if _, err := a.wa.DownloadMediaToFile(ctx, info.DirectPath, info.FileEncSHA256, info.FileSHA256, info.MediaKey, info.FileLength, info.MediaType, "", targetPath, 0); err != nil {
 		return false, err
 	}
 
