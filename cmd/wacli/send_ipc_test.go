@@ -255,18 +255,21 @@ func TestMessagesEditDelegatesThroughSendSocketWhenStoreLocked(t *testing.T) {
 	stdout, stderr, err := runPresenceDelegateHelper(t, []string{
 		"--store", storeDir, "--json", "--timeout", "750ms",
 		"messages", "edit", "--chat", "123@s.whatsapp.net", "--id", "ABC",
-		"--message", "edited", "--post-send-wait", "25ms",
+		"--message", "edited @15550000001", "--mention", "+1 555 000 0001", "--post-send-wait", "25ms",
 	})
 	if err != nil {
 		t.Fatalf("messages edit failed: %v stdout=%q stderr=%q", err, stdout, stderr)
 	}
 
 	req := server.nextRequest(t)
-	if req.Version != sendDelegateVersion || req.Kind != "edit" {
+	if req.Version != sendDelegateVersion || req.Kind != editMentionsKind {
 		t.Fatalf("delegate version/kind = %d/%q", req.Version, req.Kind)
 	}
-	if req.To != "123@s.whatsapp.net" || req.ID != "ABC" || req.Message != "edited" {
+	if req.To != "123@s.whatsapp.net" || req.ID != "ABC" || req.Message != "edited @15550000001" {
 		t.Fatalf("delegate mutation target = %+v", req)
+	}
+	if len(req.Mentions) != 1 || req.Mentions[0] != "15550000001@s.whatsapp.net" {
+		t.Fatalf("delegate mentions = %q", req.Mentions)
 	}
 	if req.TimeoutMS != 750 || req.PostSendWaitMS != 25 {
 		t.Fatalf("delegate timeouts = command %dms post-send %dms", req.TimeoutMS, req.PostSendWaitMS)
@@ -329,18 +332,41 @@ func TestSendFileDelegatesMediaAsThroughSendSocketWhenStoreLocked(t *testing.T) 
 	}
 }
 
+func TestEditMentionsUseAKindOlderSyncRejects(t *testing.T) {
+	if got := editDelegateKind(nil); got != "edit" {
+		t.Fatalf("plain edit kind = %q, want edit", got)
+	}
+	if got := editDelegateKind([]string{"15550000001@s.whatsapp.net"}); got != editMentionsKind {
+		t.Fatalf("mention edit kind = %q, want %q", got, editMentionsKind)
+	}
+	// What a sync process from before --mention answers.
+	rejected := fmt.Errorf("unsupported send kind %q", editMentionsKind)
+	if err := explainEditMentionsDelegateError(rejected); !strings.Contains(err.Error(), "restart `wacli sync` after upgrading") {
+		t.Fatalf("old-sync rejection = %v", err)
+	}
+	other := errors.New("message not found")
+	if err := explainEditMentionsDelegateError(other); err != other {
+		t.Fatalf("unrelated error rewritten: %v", err)
+	}
+}
+
 func TestExecuteDelegatedSendAcceptsEditKind(t *testing.T) {
 	// Reaching app use proves the daemon dispatcher recognized the edit kind.
 	defer func() { _ = recover() }()
-	_, err := executeDelegatedSend(context.Background(), nil, sendDelegateRequest{
-		Version: sendDelegateVersion,
-		Kind:    "edit",
-		To:      "123@s.whatsapp.net",
-		ID:      "ABC",
-		Message: "edited",
-	})
-	if err != nil && strings.Contains(err.Error(), "unsupported send kind") {
-		t.Fatalf("edit rejected as unsupported kind: %v", err)
+	for _, kind := range []string{"edit", editMentionsKind} {
+		func() {
+			defer func() { _ = recover() }()
+			_, err := executeDelegatedSend(context.Background(), nil, sendDelegateRequest{
+				Version: sendDelegateVersion,
+				Kind:    kind,
+				To:      "123@s.whatsapp.net",
+				ID:      "ABC",
+				Message: "edited",
+			})
+			if err != nil && strings.Contains(err.Error(), "unsupported send kind") {
+				t.Fatalf("%s rejected as unsupported kind: %v", kind, err)
+			}
+		}()
 	}
 }
 
