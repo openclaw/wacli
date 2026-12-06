@@ -407,7 +407,7 @@ func executeDelegatedSend(parent context.Context, a *app.App, req sendDelegateRe
 		return executeDelegatedPresence(ctx, a, req)
 	case presenceSubscribeKind:
 		return executeDelegatedPresenceSubscribe(ctx, a, req)
-	case "edit":
+	case "edit", editMentionsKind:
 		return executeDelegatedEdit(ctx, a, req)
 	case markReadKind:
 		return executeDelegatedMarkRead(ctx, a, req)
@@ -557,6 +557,10 @@ func executeDelegatedPresenceSubscribe(ctx context.Context, a delegatedPresenceW
 }
 
 func executeDelegatedEdit(ctx context.Context, a *app.App, req sendDelegateRequest) (sendDelegateResponse, error) {
+	mentionedJIDs, err := parseMentionedJIDs(req.Mentions)
+	if err != nil {
+		return sendDelegateResponse{}, err
+	}
 	msg, chatJID, err := loadMessageMutationTarget(ctx, a, req.To, req.ID)
 	if err != nil {
 		return sendDelegateResponse{}, err
@@ -568,7 +572,7 @@ func executeDelegatedEdit(ctx context.Context, a *app.App, req sendDelegateReque
 		return sendDelegateResponse{}, err
 	}
 	sentID, err := runSendOperation(ctx, reconnectForSend(a), func(ctx context.Context) (types.MessageID, error) {
-		return a.WA().EditMessage(ctx, chatJID, types.MessageID(msg.MsgID), req.Message)
+		return a.WA().EditMessage(ctx, chatJID, types.MessageID(msg.MsgID), req.Message, mentionedJIDs)
 	})
 	if err != nil {
 		return sendDelegateResponse{}, err
