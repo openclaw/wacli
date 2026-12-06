@@ -9,6 +9,7 @@
 - Profile: delegate picture lookups through a running sync outside the send queue, preserving the original command timeout. Thanks @nicolasbiondic and @agents-nils (#527, #596).
 - History: add `backfill --before MSG_ID` to recover gaps preceding a stored message. Thanks @ThomasMarcelin754 (#477).
 - Send: add native contact cards from validated vCard input or name/phone fields, including delegation through a running sync. Thanks @BrOrlandi (#579, #578).
+- Messages: show quoted authors and media captions while preserving complete quotes in full output and literal audio captions. Thanks @aleixrodriala (#576).
 
 ## 0.27.0 - 2026-12-05
 
