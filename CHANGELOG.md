@@ -8,6 +8,7 @@
 - Groups: delegate creation and invite-link get/reset through a running sync, preserving caller deadlines and rejecting non-group targets. Thanks @carlosrve and @rautility (#583, #551).
 - Profile: delegate picture lookups through a running sync outside the send queue, preserving the original command timeout. Thanks @nicolasbiondic and @agents-nils (#527, #596).
 - History: add `backfill --before MSG_ID` to recover gaps preceding a stored message. Thanks @ThomasMarcelin754 (#477).
+- Send: add native contact cards from validated vCard input or name/phone fields, including delegation through a running sync. Thanks @BrOrlandi (#579, #578).
 
 ## 0.27.0 - 2026-12-05
 
