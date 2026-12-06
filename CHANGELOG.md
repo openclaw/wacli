@@ -5,6 +5,7 @@
 - Messages: preserve explicit mentions in edits with `messages edit --mention`, including delegation to a running sync; older sync processes reject mention edits with an upgrade hint. Thanks @brandon-julio-t (#603, #604).
 - Accounts: support `WACLI_CONFIG` to relocate the account config independently of store overrides, preserving relative store paths. Thanks @repoles (#426).
 - Messages: extract searchable text from rich responses in live and history sync, including Meta AI replies. Thanks @ImLukeF and @greenido (#582, #591).
+- Groups: delegate creation and invite-link get/reset through a running sync, preserving caller deadlines and rejecting non-group targets. Thanks @carlosrve and @rautility (#583, #551).
 
 ## 0.27.0 - 2026-12-05
 
