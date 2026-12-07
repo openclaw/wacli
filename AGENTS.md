@@ -48,6 +48,7 @@
 - Keep commits focused; avoid bundling unrelated changes.
 - PRs should state: what changed, why, how it was tested, and any new flags or env vars.
 - Run the full gate locally before opening a PR; CI runs the same commands.
+- In PR evidence, distinguish fake/disposable-store tests from checks with a live WhatsApp account, and do not include private messages, contact details, session data, or credentials.
 - New contributors: add `Co-authored-by:` trailers when building on their work.
 
 ## Agent Notes
