@@ -100,7 +100,6 @@ type fakeWA struct {
 	onReadReceipt           func(int) (types.ReceiptType, error)
 	readReceiptErr          error
 	readReceiptType         types.ReceiptType
-	manualHistorySyncCalls  []bool
 	appStateRecoveries      []string
 	appStateFetches         []fakeAppStateFetch
 	hasLocalAppState        bool
@@ -804,12 +803,6 @@ func (f *fakeWA) DecryptReaction(ctx context.Context, reaction *events.Message) 
 		return f.decryptedReaction, nil
 	}
 	return nil, fmt.Errorf("not supported")
-}
-
-func (f *fakeWA) SetManualHistorySyncDownload(enabled bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.manualHistorySyncCalls = append(f.manualHistorySyncCalls, enabled)
 }
 
 func (f *fakeWA) DownloadHistorySync(ctx context.Context, notif *waE2E.HistorySyncNotification) (*waHistorySync.HistorySync, error) {

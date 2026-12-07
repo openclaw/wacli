@@ -13,6 +13,7 @@
 - Send: accept caller-provided voice-note duration and waveform, report missing probes, and reject metadata sends on older sync processes. Thanks @larskluge (#562).
 - Groups: add pictures, join-approval and member-add controls, and community group listing/linking. Thanks @muriloprataviera (#479).
 - Media: stream direct downloads with bounded memory and allow an explicit download cap up to 2 GiB, including delegated and phone-retry downloads. Thanks @GabrielRiosZ7 (#597).
+- Sync: store messages, history, receipts, calls and chat state that WhatsApp delivers while `send` or another one-shot command is connected, instead of acknowledging and dropping them. Thanks @ViaxCo.
 
 ## 0.27.0 - 2026-12-05
 

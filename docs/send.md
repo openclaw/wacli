@@ -6,6 +6,8 @@ Read when: sending text, files, stickers, locations, contact cards, polls, statu
 
 When `sync --follow` is already running for the same store, send commands delegate the send to that running process instead of opening a second WhatsApp session. This keeps scripts usable while continuous sync owns the store lock.
 
+Without a running sync, `send` opens its own connection, as other connected commands do. Messages, history, receipts, calls and chat state that WhatsApp delivers on that connection are stored in `wacli.db`. Media downloads, webhooks and the sync storage limits apply only to `sync`.
+
 Generic connection errors do not automatically start a fresh send: a disconnect can happen after a message frame was submitted but before its acknowledgement arrived. The outcome can therefore be uncertain. Inspect history before deciding whether to send again. Known preparation/lookup failures can still retry once; an ordinary message-acknowledgement timeout also does not trigger a fresh outer send. This policy does not establish recipient delivery or guarantee server-side deduplication.
 
 ## Commands

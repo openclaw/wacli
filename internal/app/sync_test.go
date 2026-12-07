@@ -868,9 +868,9 @@ func TestChatStatePersistenceHandlerCoversOtherCollectionDuringWrite(t *testing.
 		Action: &waSyncAction.MuteAction{Muted: proto.Bool(true), MuteEndTimestamp: proto.Int64(-1)},
 	}}
 
-	removeHandler, err := a.AddChatStatePersistenceHandler(context.Background())
+	removeHandler, err := openWithEventStorage(a)
 	if err != nil {
-		t.Fatalf("AddChatStatePersistenceHandler: %v", err)
+		t.Fatalf("openWithEventStorage: %v", err)
 	}
 	if err := a.Connect(context.Background(), false, nil); err != nil {
 		t.Fatalf("Connect: %v", err)
@@ -2843,9 +2843,6 @@ func TestSyncDownloadsHistoryNotificationBeforeProcessing(t *testing.T) {
 	}
 	if got := f.deleteHistoryCalls; len(got) != 1 || got[0] != notif {
 		t.Fatalf("delete history calls = %v, want notification %p", got, notif)
-	}
-	if got := f.manualHistorySyncCalls; len(got) != 2 || !got[0] || got[1] {
-		t.Fatalf("manual history calls = %v", got)
 	}
 }
 

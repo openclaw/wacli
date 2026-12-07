@@ -89,17 +89,6 @@ func runContactsSave(flags *rootFlags, target types.JID, name, firstName string,
 	if err := a.EnsureAuthed(ctx); err != nil {
 		return err
 	}
-	// Capture contact edits throughout this one-shot connection.
-	removePersistenceHandler, err := a.AddChatStatePersistenceHandler(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		// Keep the handler active until the socket is closed, then let App.Close
-		// drain every persistence task before it closes the local database.
-		a.WA().Disconnect()
-		removePersistenceHandler()
-	}()
 	if err := a.Connect(ctx, false, nil); err != nil {
 		return err
 	}

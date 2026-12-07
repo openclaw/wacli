@@ -96,7 +96,6 @@ type WAClient interface {
 	SubscribePresence(ctx context.Context, jid types.JID) error
 	ParseWebMessage(chatJID types.JID, webMsg *waWeb.WebMessageInfo) (*events.Message, error)
 	DecryptReaction(ctx context.Context, reaction *events.Message) (*waProto.ReactionMessage, error)
-	SetManualHistorySyncDownload(enabled bool)
 	DownloadHistorySync(ctx context.Context, notif *waE2E.HistorySyncNotification) (*waHistorySync.HistorySync, error)
 	DeleteHistorySyncMedia(ctx context.Context, notif *waE2E.HistorySyncNotification) error
 	RequestHistorySyncOnDemand(ctx context.Context, lastKnown types.MessageInfo, count int) (types.MessageID, error)
@@ -132,6 +131,9 @@ type App struct {
 	wa                      WAClient
 	sessionState            *sessionObservation
 	sessionHandler          uint32
+	eventOwnerMu            sync.RWMutex
+	eventOwner              func(any)
+	historyTransferMu       sync.Mutex
 	connectGate             chan struct{}
 	sessionResolver         *readOnlySessionResolver
 	db                      *store.DB
@@ -218,7 +220,10 @@ func (a *App) OpenWA() error {
 	if a.sessionState == nil {
 		state := newSessionObservation(a.opts.StoreDir)
 		a.sessionState = state
-		a.sessionHandler = a.wa.AddEventHandler(func(evt any) { a.observeSessionState(state, evt) })
+		a.sessionHandler = a.wa.AddEventHandler(func(evt any) {
+			a.observeSessionState(state, evt)
+			a.storeEvent(evt)
+		})
 		a.connectGate = make(chan struct{}, 1)
 		a.connectGate <- struct{}{}
 	}
@@ -239,6 +244,7 @@ func (a *App) Close() {
 	sessionState, sessionHandler := a.sessionState, a.sessionHandler
 	a.waMu.Unlock()
 	if waClient != nil {
+		a.waitForHistoryTransfer()
 		waClient.Disconnect()
 		if sessionState != nil {
 			waClient.RemoveEventHandler(sessionHandler)

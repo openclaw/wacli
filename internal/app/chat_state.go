@@ -33,32 +33,6 @@ const (
 	backgroundAppStateRecoveryInterval = 6 * time.Hour
 )
 
-// AddChatStatePersistenceHandler captures app-state events that arrive while a
-// one-shot chat-state command is connected. Remove it only after closing the
-// connection so whatsmeow cannot advance another collection without persisting it.
-func (a *App) AddChatStatePersistenceHandler(ctx context.Context) (func(), error) {
-	if err := a.OpenWA(); err != nil {
-		return nil, err
-	}
-	waClient := a.WA()
-	handlerID := waClient.AddEventHandler(func(evt any) {
-		switch v := evt.(type) {
-		case *events.AppState, *events.Star, *events.DeleteForMe,
-			*events.Archive, *events.UnarchiveChatsSetting, *events.Pin, *events.Mute, *events.MarkChatAsRead,
-			*events.Contact:
-			a.handleAppStatePersistenceEvent(ctx, evt, nil)
-		case *wa.AppStateKeyUnavailable:
-			a.warnEmptyAppStateKey(v)
-		}
-	})
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			waClient.RemoveEventHandler(handlerID)
-		})
-	}, nil
-}
-
 func (a *App) ArchiveChat(ctx context.Context, jid types.JID, archive bool) error {
 	release, err := a.beginChatStateWrite(ctx, appstate.WAPatchRegularLow)
 	if err != nil {

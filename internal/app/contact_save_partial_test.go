@@ -106,7 +106,7 @@ func TestSaveContactFailedSendAfterPartialDecodeKeepsDebt(t *testing.T) {
 		t.Run(failure, func(t *testing.T) {
 			a, f := newContactSaveTestApp(t)
 			f.hasLocalAppState = true
-			remove, err := a.AddChatStatePersistenceHandler(t.Context())
+			remove, err := openWithEventStorage(a)
 			if err != nil {
 				t.Fatal(err)
 			}

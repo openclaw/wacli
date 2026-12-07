@@ -398,14 +398,6 @@ func (c *Client) ParseWebMessage(chatJID types.JID, webMsg *waWeb.WebMessageInfo
 	return cli.ParseWebMessage(chatJID, webMsg)
 }
 
-func (c *Client) SetManualHistorySyncDownload(enabled bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.client != nil {
-		c.client.ManualHistorySyncDownload = enabled
-	}
-}
-
 func (c *Client) DownloadHistorySync(ctx context.Context, notif *waE2E.HistorySyncNotification) (*waHistorySync.HistorySync, error) {
 	c.mu.Lock()
 	cli := c.client

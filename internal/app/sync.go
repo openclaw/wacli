@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -79,6 +80,7 @@ type SyncOptions struct {
 	WebhookAllowPrivate bool
 	WebhookEvents       SyncWebhookEventSet // nil = messages only
 	afterHistorySync    func(*events.HistorySync)
+	outsideSync         bool
 }
 
 type SyncResult struct {
@@ -133,8 +135,6 @@ func (a *App) Sync(ctx context.Context, opts SyncOptions) (SyncResult, error) {
 			}
 		}()
 	}
-	a.wa.SetManualHistorySyncDownload(true)
-	defer a.wa.SetManualHistorySyncDownload(false)
 
 	var messagesStored atomic.Int64
 	lastEvent := atomic.Int64{}
@@ -177,8 +177,10 @@ func (a *App) Sync(ctx context.Context, opts SyncOptions) (SyncResult, error) {
 	}
 
 	ps := &syncPresence{}
-	handlerID, appStateRecoveries := a.addSyncEventHandler(syncCtx, opts, &messagesStored, &lastEvent, disconnected, loggedOut, staleReconnect, enqueueMedia, enqueueWebhook, limits, ps, mediaQ)
-	defer a.wa.RemoveEventHandler(handlerID)
+	handler, appStateRecoveries := a.newSyncEventHandler(syncCtx, opts, &messagesStored, &lastEvent, disconnected, loggedOut, staleReconnect, enqueueMedia, enqueueWebhook, limits, ps, mediaQ)
+	a.claimEvents(handler)
+	releaseEvents := sync.OnceFunc(func() { a.releaseEvents(limits) })
+	defer releaseEvents()
 
 	connectionEpoch.Store(nowUTC().UnixNano())
 	if err := a.connectForSync(syncCtx, opts); err != nil {
@@ -192,7 +194,7 @@ func (a *App) Sync(ctx context.Context, opts SyncOptions) (SyncResult, error) {
 		ps.mu.Lock()
 		ps.cleanupStarted = true
 		ps.mu.Unlock()
-		a.wa.RemoveEventHandler(handlerID)
+		releaseEvents()
 		// No presence subscription goes out after this device leaves.
 		a.presenceWatch.stopRenewal()
 		a.sendPresenceBounded(types.PresenceUnavailable)

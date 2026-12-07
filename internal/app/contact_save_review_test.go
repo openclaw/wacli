@@ -26,7 +26,7 @@ func TestReview500ContactEchoThroughProductionHandlers(t *testing.T) {
 				if handler == "sync-follow" {
 					installBoundaryReplayHandler(t, a, f)
 				} else {
-					remove, err := a.AddChatStatePersistenceHandler(t.Context())
+					remove, err := openWithEventStorage(a)
 					if err != nil {
 						t.Fatal(err)
 					}

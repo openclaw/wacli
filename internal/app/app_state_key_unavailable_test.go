@@ -38,7 +38,7 @@ func TestKnownEmptyKeyRecoversOneShotWithoutGlobalSignal(t *testing.T) {
 	if err := a.db.UpsertChat(jid.String(), "dm", "Synthetic", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	remove, err := a.AddChatStatePersistenceHandler(t.Context())
+	remove, err := openWithEventStorage(a)
 	if err != nil {
 		t.Fatal(err)
 	}

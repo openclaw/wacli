@@ -54,7 +54,7 @@ func TestSaveContactSameBatchRenameWinsOverOptimisticMirror(t *testing.T) {
 			if handler == "sync-follow" {
 				installBoundaryReplayHandler(t, a, f)
 			} else {
-				remove, err := a.AddChatStatePersistenceHandler(t.Context())
+				remove, err := openWithEventStorage(a)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -124,7 +124,7 @@ func TestSaveContactMixedIndexBatchesFollowApplicationOrder(t *testing.T) {
 	t.Run("one-shot same batch PN echo then LID rename", func(t *testing.T) {
 		a, f := newContactSaveTestApp(t)
 		f.hasLocalAppState = true
-		remove, err := a.AddChatStatePersistenceHandler(t.Context())
+		remove, err := openWithEventStorage(a)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -161,7 +161,7 @@ func TestConsumedClearNameIsMirrored(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			a, f := newContactSaveTestApp(t)
 			f.hasLocalAppState = true
-			remove, err := a.AddChatStatePersistenceHandler(t.Context())
+			remove, err := openWithEventStorage(a)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -231,7 +231,7 @@ func TestSaveContactDoesNotResurrectAClearedAlias(t *testing.T) {
 func TestSaveContactMirrorsAnAliasRenameConsumedWithTheSave(t *testing.T) {
 	a, f := newContactSaveTestApp(t)
 	f.hasLocalAppState = true
-	remove, err := a.AddChatStatePersistenceHandler(t.Context())
+	remove, err := openWithEventStorage(a)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +340,7 @@ func TestSaveContactOneShotMirrorsThePostSendBatchBeforeExit(t *testing.T) {
 				}
 				dispatch = f.applyContactBatch(evts...)
 			}
-			remove, err := a.AddChatStatePersistenceHandler(t.Context())
+			remove, err := openWithEventStorage(a)
 			if err != nil {
 				t.Fatal(err)
 			}

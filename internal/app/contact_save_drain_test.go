@@ -81,7 +81,7 @@ func TestSaveContactEarlierEventDrainWithSDKDispatch(t *testing.T) {
 	}
 	w := &beforeBoundaryWA{fakeWA: f}
 	a.wa = w
-	remove, err := a.AddChatStatePersistenceHandler(t.Context())
+	remove, err := openWithEventStorage(a)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +197,7 @@ func TestSaveContactFailedSendSettlesItsOwnDebt(t *testing.T) {
 func TestSaveContactFailedSendMirrorsTheBatchItConsumed(t *testing.T) {
 	a, f := newContactSaveTestApp(t)
 	f.hasLocalAppState = true
-	remove, err := a.AddChatStatePersistenceHandler(t.Context())
+	remove, err := openWithEventStorage(a)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +239,7 @@ func TestSaveContactDrainFailureKeepsDebtUntilALaterDrainCoversIt(t *testing.T) 
 	if _, err := raw.Exec(`DROP TRIGGER test_fail_target`); err != nil {
 		t.Fatal(err)
 	}
-	remove, err := a.AddChatStatePersistenceHandler(t.Context())
+	remove, err := openWithEventStorage(a)
 	if err != nil {
 		t.Fatal(err)
 	}

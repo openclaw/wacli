@@ -54,6 +54,7 @@ func (c *Client) init() (err error) {
 	// FetchAppStateEvents fails closed without this: recovery snapshots must
 	// return every mutation so wacli can rebuild its own database.
 	c.client.EmitAppStateEventsOnFullSync = true
+	c.client.ManualHistorySyncDownload = true
 	// Persist recently-sent messages so whatsmeow can answer retry-receipts
 	// across process restarts. Without this, recipients whose Signal session
 	// has not been freshly bootstrapped (typically other linked devices) see

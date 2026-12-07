@@ -71,8 +71,6 @@ func (a *App) BackfillHistory(ctx context.Context, opts BackfillOptions) (Backfi
 	if err := a.OpenWA(); err != nil {
 		return BackfillResult{}, err
 	}
-	a.wa.SetManualHistorySyncDownload(true)
-	defer a.wa.SetManualHistorySyncDownload(false)
 
 	beforeCount, _ := a.db.CountMessages()
 

@@ -193,7 +193,7 @@ func TestSaveContactKeepsDebtWhenTheSendWindowIsNotCovered(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a, f := newContactSaveTestApp(t)
 			f.hasLocalAppState = true
-			remove, err := a.AddChatStatePersistenceHandler(t.Context())
+			remove, err := openWithEventStorage(a)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -260,7 +260,7 @@ func TestSaveContactSettlesWhenOnlyItsOwnPatchWasConsumed(t *testing.T) {
 		t.Run(tc, func(t *testing.T) {
 			a, f := newContactSaveTestApp(t)
 			f.hasLocalAppState = true
-			remove, err := a.AddChatStatePersistenceHandler(t.Context())
+			remove, err := openWithEventStorage(a)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -43,11 +43,9 @@ func TestSDKContactMutationsAreMirroredInApplicationOrder(t *testing.T) {
 	if err := cli.Store.LIDs.PutLIDMapping(ctx, lid, pn); err != nil {
 		t.Fatal(err)
 	}
-	remove, err := a.AddChatStatePersistenceHandler(ctx)
-	if err != nil {
+	if err := a.OpenWA(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(remove)
 	apply := func(ctx context.Context, jid types.JID, full, first string) *events.Contact {
 		t.Helper()
 		evt := cli.DangerousInternals().DispatchAppState(ctx, appstate.WAPatchCriticalUnblockLow, appstate.Mutation{
@@ -149,11 +147,9 @@ func TestSDKConcurrentFallbackDrainsKeepApplicationOrder(t *testing.T) {
 	}
 	paused := &pausingLIDStore{LIDStore: cli.Store.LIDs, entered: make(chan struct{}), release: make(chan struct{})}
 	cli.Store.LIDs = paused
-	remove, err := a.AddChatStatePersistenceHandler(t.Context())
-	if err != nil {
+	if err := a.OpenWA(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(remove)
 	raw, err := sql.Open("sqlite3", filepath.Join(dir, "wacli.db"))
 	if err != nil {
 		t.Fatal(err)

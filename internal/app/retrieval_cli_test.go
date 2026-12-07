@@ -524,6 +524,7 @@ func retrievalSyncEvents(t *testing.T, a *App, eventsIn ...any) {
 	f := newFakeWA()
 	f.connectEvents = eventsIn
 	a.wa = f
+	a.sessionState = nil
 	if _, err := a.Sync(context.Background(), SyncOptions{Mode: SyncModeOnce, IdleExit: time.Millisecond}); err != nil {
 		t.Fatal(err)
 	}

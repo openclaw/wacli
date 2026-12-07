@@ -52,7 +52,7 @@ type syncPresence struct {
 	cleanupStarted bool
 }
 
-func (a *App) addSyncEventHandler(ctx context.Context, opts SyncOptions, messagesStored, lastEvent *atomic.Int64, disconnected chan<- struct{}, loggedOut chan<- struct{}, staleReconnect chan<- staleReconnectRequest, enqueueMedia func(string, string), enqueueWebhook func(syncWebhookEvent), limits *syncStorageLimits, ps *syncPresence, mediaQ *mediaQueue) (uint32, *sync.Map) {
+func (a *App) newSyncEventHandler(ctx context.Context, opts SyncOptions, messagesStored, lastEvent *atomic.Int64, disconnected chan<- struct{}, loggedOut chan<- struct{}, staleReconnect chan<- staleReconnectRequest, enqueueMedia func(string, string), enqueueWebhook func(syncWebhookEvent), limits *syncStorageLimits, ps *syncPresence, mediaQ *mediaQueue) (func(any), *sync.Map) {
 	var panicCount atomic.Int64
 	var appStateRecoveries sync.Map
 	var unattributedReceiptsReported atomic.Bool
@@ -63,9 +63,12 @@ func (a *App) addSyncEventHandler(ctx context.Context, opts SyncOptions, message
 	if !opts.WebhookEvents.Enabled(SyncWebhookEventMessage) {
 		enqueueWebhookMessage = func(wa.ParsedMessage) {}
 	}
-	handlerID := a.wa.AddEventHandler(func(evt any) {
+	handler := func(evt any) {
 		if mediaQ != nil {
 			if !mediaQ.beginProducer() {
+				if limits.Err() == nil {
+					a.storeEventOutsideSync(evt)
+				}
 				return
 			}
 			defer mediaQ.endProducer()
@@ -265,8 +268,8 @@ func (a *App) addSyncEventHandler(ctx context.Context, opts SyncOptions, message
 			default:
 			}
 		}
-	})
-	return handlerID, &appStateRecoveries
+	}
+	return handler, &appStateRecoveries
 }
 
 func (a *App) handleKeepAliveTimeout(opts SyncOptions, evt *events.KeepAliveTimeout, staleReconnect chan<- staleReconnectRequest) {
@@ -658,12 +661,18 @@ func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *ev
 			}()
 		}
 	}
-	if err := a.storeParsedMessageForSync(ctx, pm, storeOptions, limits...); err == nil {
+	storedPM := pm
+	if opts.outsideSync {
+		storedPM.UnhandledPayload = ""
+	}
+	if err := a.storeParsedMessageForSync(ctx, storedPM, storeOptions, limits...); err == nil {
 		stored = true
 		if incrementUnread {
 			a.incrementLiveUnread(ctx, pm)
 		}
-		a.emitSyncProgress(messagesStored.Add(1))
+		if total := messagesStored.Add(1); !opts.outsideSync {
+			a.emitSyncProgress(total)
+		}
 		if enqueueWebhook != nil {
 			enqueueWebhook(pm)
 		}
@@ -679,7 +688,14 @@ func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *ev
 }
 
 func (a *App) downloadAndHandleHistorySync(ctx context.Context, opts SyncOptions, notif *waE2E.HistorySyncNotification, messagesStored, lastEvent *atomic.Int64, enqueueMedia func(string, string), limits ...*syncStorageLimits) {
-	data, err := a.wa.DownloadHistorySync(ctx, notif)
+	transferCtx, download := ctx, a.wa.DownloadHistorySync
+	if opts.outsideSync {
+		download = a.downloadHistoryOutsideSync
+		var cancel context.CancelFunc
+		transferCtx, cancel = context.WithTimeout(ctx, historyOutsideSyncTimeout)
+		defer cancel()
+	}
+	data, err := download(transferCtx, notif)
 	if err != nil {
 		a.emitWarning(
 			"history_download_failed",
@@ -689,7 +705,7 @@ func (a *App) downloadAndHandleHistorySync(ctx context.Context, opts SyncOptions
 		return
 	}
 	a.handleHistorySync(ctx, opts, &events.HistorySync{Data: data}, messagesStored, lastEvent, enqueueMedia, limits...)
-	if err := a.wa.DeleteHistorySyncMedia(ctx, notif); err != nil {
+	if err := a.wa.DeleteHistorySyncMedia(transferCtx, notif); err != nil && !opts.outsideSync {
 		a.emitWarning(
 			"history_delete_failed",
 			fmt.Sprintf("warning: failed to delete history sync media: %v", err),
@@ -754,7 +770,9 @@ func (w *historyUnhandledPayloadWarnings) flush(a *App) {
 func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events.HistorySync, messagesStored, lastEvent *atomic.Int64, enqueueMedia func(string, string), limits ...*syncStorageLimits) {
 	var unhandledWarnings historyUnhandledPayloadWarnings
 	defer unhandledWarnings.flush(a)
-	a.emitOrPrint("history_sync", map[string]any{"conversations": len(v.Data.Conversations)}, "\nProcessing history sync (%d conversations)...\n", len(v.Data.Conversations))
+	if !opts.outsideSync {
+		a.emitOrPrint("history_sync", map[string]any{"conversations": len(v.Data.Conversations)}, "\nProcessing history sync (%d conversations)...\n", len(v.Data.Conversations))
+	}
 	a.storeHistoryCallLogRecords(ctx, v, lastEvent)
 	for _, conv := range v.Data.Conversations {
 		lastEvent.Store(nowUTC().UnixNano())
@@ -810,8 +828,12 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 			storedPM := pm
 			storedPM.UnhandledPayload = ""
 			if err := a.storeParsedMessageForSync(ctx, storedPM, messageStoreOptions{skipOwnReadMark: true}, limits...); err == nil {
-				unhandledWarnings.observe(a, pm)
-				a.emitSyncProgress(messagesStored.Add(1))
+				if !opts.outsideSync {
+					unhandledWarnings.observe(a, pm)
+				}
+				if total := messagesStored.Add(1); !opts.outsideSync {
+					a.emitSyncProgress(total)
+				}
 				if pm.Poll != nil || pm.PollAdd != nil || pm.PollVote != nil {
 					pendingPolls = append(pendingPolls, historyPollSideEffect{pm: pm, evt: pollEvt, hist: m.Message})
 				}
@@ -829,7 +851,7 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 		}
 		a.handleHistoryPollSideEffectsBatch(flushCtx, pendingPolls)
 	}
-	if !a.eventsEnabled() {
+	if !opts.outsideSync && !a.eventsEnabled() {
 		a.emitOrPrint("progress", map[string]any{"messages_synced": messagesStored.Load()}, "\rSynced %d messages...", messagesStored.Load())
 	}
 }

@@ -233,16 +233,6 @@ func runChatState(flags *rootFlags, opts chatStateOptions, action string, delega
 	if err := a.EnsureAuthed(ctx); err != nil {
 		return err
 	}
-	removePersistenceHandler, err := a.AddChatStatePersistenceHandler(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		// Keep the handler active until the socket is closed, then let App.Close
-		// drain every persistence task before it closes the local database.
-		a.WA().Disconnect()
-		removePersistenceHandler()
-	}()
 	if err := a.Connect(ctx, false, nil); err != nil {
 		return err
 	}
