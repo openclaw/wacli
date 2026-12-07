@@ -77,9 +77,10 @@ func (c *Client) Close() {
 // Disconnect stops the socket while retaining the session store for reconnects.
 func (c *Client) Disconnect() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.client != nil {
-		c.client.Disconnect()
+	cli := c.client
+	c.mu.Unlock()
+	if cli != nil {
+		cli.Disconnect()
 	}
 }
 
@@ -381,8 +382,8 @@ func (c *Client) DecryptReaction(ctx context.Context, reaction *events.Message) 
 	c.mu.Lock()
 	cli := c.client
 	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
-		return nil, fmt.Errorf("not connected")
+	if cli == nil {
+		return nil, fmt.Errorf("whatsapp client is not initialized")
 	}
 	return cli.DecryptReaction(ctx, reaction)
 }
