@@ -28,7 +28,7 @@ func TestPageUsesHostDialogSupport(t *testing.T) {
 
 func TestPageOffersEveryHistoryChoice(t *testing.T) {
 	html, _ := page(true, "")
-	for _, h := range []string{HistoryRecent, History1Year, History3Years} {
+	for _, h := range []string{HistoryRecent, History1Year, History3Years, HistoryAll} {
 		if !strings.Contains(html, `name="history" value="`+h+`"`) {
 			t.Errorf("page has no %q history option", h)
 		}

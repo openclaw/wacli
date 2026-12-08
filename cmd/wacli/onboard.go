@@ -22,10 +22,13 @@ import (
 
 // waLoginDriver links the device through the same sync path as `wacli auth`,
 // with quiet presence so the phone keeps its notifications.
-type waLoginDriver struct{ flags *rootFlags }
+type waLoginDriver struct {
+	flags  *rootFlags
+	sizeMB uint32 // how much a full history sync may carry
+}
 
 func (d waLoginDriver) Login(ctx context.Context, m onboard.Method, h onboard.Hooks) (int64, error) {
-	limits, idleExit := onboardHistory(m.History)
+	limits, idleExit := onboardHistory(m.History, d.sizeMB)
 	// Pairing carries these limits, so they must be set before the handshake.
 	wa.SetHistorySyncLimits(limits)
 	a, lk, err := newApp(ctx, d.flags, true, true)
@@ -61,12 +64,19 @@ func (d waLoginDriver) Login(ctx context.Context, m onboard.Method, h onboard.Ho
 // in chunks the phone prepares one by one, so it gets a longer quiet spell than
 // the recent window. Every full choice sets a size: without one a personal
 // account was seen stopping at about 50 MB.
-func onboardHistory(choice string) (wa.HistorySyncLimits, time.Duration) {
+// onboardHistorySizeMB is the default size bound of a full sync. A history
+// sync carries text and media references, not the media itself, so 10 GB is
+// far more than years of chats need; it is a ceiling, not a request.
+const onboardHistorySizeMB = 10240
+
+func onboardHistory(choice string, sizeMB uint32) (wa.HistorySyncLimits, time.Duration) {
 	switch choice {
 	case onboard.History1Year:
-		return wa.HistorySyncLimits{Full: true, Days: 365, SizeMB: 2048}, 3 * time.Minute
+		return wa.HistorySyncLimits{Full: true, Days: 365, SizeMB: sizeMB}, 3 * time.Minute
 	case onboard.History3Years:
-		return wa.HistorySyncLimits{Full: true, Days: 3 * 365, SizeMB: 2048}, 3 * time.Minute
+		return wa.HistorySyncLimits{Full: true, Days: 3 * 365, SizeMB: sizeMB}, 3 * time.Minute
+	case onboard.HistoryAll:
+		return wa.HistorySyncLimits{Full: true, SizeMB: sizeMB}, 3 * time.Minute
 	}
 	return wa.HistorySyncLimits{}, 30 * time.Second
 }
@@ -93,6 +103,7 @@ func newOnboardCmd(flags *rootFlags) *cobra.Command {
 		noOpen  bool
 		timeout time.Duration
 		history string
+		sizeMB  int
 	)
 	cmd := &cobra.Command{
 		Use:   "onboard",
@@ -111,7 +122,11 @@ func newOnboardCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 			if !onboard.ValidHistory(history) {
-				return fmt.Errorf("invalid argument %q for \"--history\" flag: want recent, 1y or 3y", history)
+				return fmt.Errorf("invalid argument %q for \"--history\" flag: want recent, 1y, 3y or all", history)
+			}
+			size, err := historyLimitValue("--history-size-mb", sizeMB)
+			if err != nil {
+				return fmt.Errorf("invalid argument %d for \"--history-size-mb\" flag: %w", sizeMB, err)
 			}
 			var mu sync.Mutex
 			waitTimer := time.NewTimer(timeout)
@@ -152,7 +167,7 @@ func newOnboardCmd(flags *rootFlags) *cobra.Command {
 			defer stop()
 
 			sess, err := onboard.Start(ctx, onboard.Options{
-				Driver:        waLoginDriver{flags: &target},
+				Driver:        waLoginDriver{flags: &target, sizeMB: size},
 				Profile:       flags.account,
 				SetMode:       guard.SaveBrowserMode,
 				LinkedAccount: linkedAccount,
@@ -195,7 +210,8 @@ func newOnboardCmd(flags *rootFlags) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&noOpen, "no-open", false, "don't open the browser, just print the link")
-	cmd.Flags().StringVar(&history, "history", onboard.HistoryRecent, "history to preselect on the page: recent (about 3 months), 1y or 3y (the phone decides what it sends)")
+	cmd.Flags().StringVar(&history, "history", onboard.HistoryRecent, "history to preselect on the page: recent (about 3 months), 1y, 3y or all (the phone decides what it sends)")
+	cmd.Flags().IntVar(&sizeMB, "history-size-mb", onboardHistorySizeMB, "megabytes the phone may put into a full history sync (1y, 3y, all); 0 leaves it to the phone, which was seen stopping at about 50 MB")
 	cmd.Flags().DurationVar(&timeout, "wait", 15*time.Minute, "give up if the device is not linked after this long (the history sync after linking is not cut short)")
 	return cmd
 }

@@ -420,7 +420,7 @@ func TestPreselectedHistoryIsUsedWhenThePageSendsNone(t *testing.T) {
 }
 
 func TestUnknownPreselectedHistoryIsRefused(t *testing.T) {
-	if _, err := Start(context.Background(), Options{History: "all"}); err == nil {
+	if _, err := Start(context.Background(), Options{History: "forever"}); err == nil {
 		t.Fatal("Start accepted an unknown history choice")
 	}
 }

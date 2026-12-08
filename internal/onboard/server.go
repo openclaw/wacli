@@ -57,12 +57,13 @@ const (
 	HistoryRecent = "recent" // the phone's recent window, about three months
 	History1Year  = "1y"
 	History3Years = "3y"
+	HistoryAll    = "all" // a full sync with no day bound: whatever the phone sends
 )
 
 // ValidHistory reports whether h is one of the history choices.
 func ValidHistory(h string) bool {
 	switch h {
-	case HistoryRecent, History1Year, History3Years:
+	case HistoryRecent, History1Year, History3Years, HistoryAll:
 		return true
 	}
 	return false
@@ -531,6 +532,8 @@ func (e Event) String() string {
 			return "Linked as +" + e.Account + ". Loading up to a year of history; this can take a while…"
 		case History3Years:
 			return "Linked as +" + e.Account + ". Loading up to three years of history; this can take a while…"
+		case HistoryAll:
+			return "Linked as +" + e.Account + ". Loading all the history the phone sends; this can take a while…"
 		}
 		return "Linked as +" + e.Account + ". Loading recent history…"
 	case "history_ignored":

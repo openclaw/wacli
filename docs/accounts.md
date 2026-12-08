@@ -26,8 +26,8 @@ wacli --account personal send text --to 1234567890 --message "hi"
 Run `wacli --account work onboard` to create or reopen a named profile. An agent can pass
 `--json` and relay the local URL to the person who will link the phone. Repeat for each
 number. The profile name appears on the page, together with a choice of how much history
-to load: about the last 3 months (the default), up to a year or up to 3 years. `--history
-1y` or `--history 3y` preselects it. The choice travels in the pairing handshake like
+to load: about the last 3 months (the default), up to a year, up to 3 years, or all the phone
+sends. `--history 1y`, `3y` or `all` preselects it. The choice travels in the pairing handshake like
 `auth --full-history`, so it does nothing for a profile that is already linked. A cancelled link can be resumed with the
 same command. New profiles use separate stores and share the computer’s write mode.
 When a linked single-store installation adds its first named profile, the original

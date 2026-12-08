@@ -59,7 +59,7 @@ Made for agents:
   a contact name is refused (with the matching candidates, when it resolves), so "Mom" never goes to the wrong chat.
 - **A login the agent never sees.** `wacli onboard` opens a one-time page on 127.0.0.1 where you
   scan the QR code (rendered locally) or type a pairing code, choose how much history to load
-  (about 3 months, up to a year or up to 3 years), wait for the history sync and pick the write mode. The agent only gets JSON events: never the QR, the code or your messages.
+  (about 3 months, up to a year, up to 3 years, or all of it), wait for the history sync and pick the write mode. The agent only gets JSON events: never the QR, the code or your messages.
 - **One JSON contract.** With `--json` every outcome is one envelope on stdout, success or
   failure, with a stable `error_code`, a `hint` for the next step and `candidates` when a name is
   ambiguous. Exit codes tell usage (2), denied (3), writes off (4) and not linked (5) apart.

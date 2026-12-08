@@ -28,14 +28,14 @@ computer, so passing it through the chat is fine; it does not give anyone else a
 **A. Browser page** (default when the user is at this computer): run `wacli onboard --json` (it waits up
 to 15 min: run it in the background if your tool times out sooner). It opens a page on 127.0.0.1
 where the user picks QR or a pairing code and how much history to load (about 3 months, up to a
-year or up to 3 years), links the device, waits for the first history sync and chooses the write
-mode. If the user needs old messages (a year or more back), pass `--history 1y` or `--history 3y` to
+year, up to 3 years, or all the phone sends), links the device, waits for the first history sync and chooses the write
+mode. If the user needs old messages (a year or more back), pass `--history 1y`, `3y` or `all` to
 preselect it; the page still lets them change it. The choice only works while linking: on an
 already linked device onboard emits `history_ignored`, and getting more history means `wacli auth
 logout` and onboarding again, or `history backfill` per chat. A deep sync arrives in chunks and the
 phone may pause it: `done` does not mean all of it came. Keep `wacli sync --follow` running afterwards
 (or run `wacli sync --once` later) and the rest arrives without linking again. Without a browser,
-routes B and C take `--full-history --history-days 1095 --history-size-mb 2048` and a longer
+routes B and C take `--full-history --history-days 1095 --history-size-mb 10240` and a longer
 `--idle-exit` (e.g. `3m`). Relay the `url` event if no browser opened. JSON lines on stdout: `url`,
 `waiting_method`, `waiting_scan` / `waiting_code`, `linked` (`account`, `history`), `waiting_mode`, `mode`,
 `synced` (`messages`), then `done` (exit 0); `timeout` (exit 1). `error` while the process runs means

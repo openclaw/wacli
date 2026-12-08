@@ -73,6 +73,7 @@ select{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:
   <label class="opt"><input type="radio" name="history" value="recent" checked><b data-t="histRecentName"></b><small data-t="histRecentNote"></small></label>
   <label class="opt"><input type="radio" name="history" value="1y"><b data-t="hist1yName"></b><small data-t="hist1yNote"></small></label>
   <label class="opt"><input type="radio" name="history" value="3y"><b data-t="hist3yName"></b><small data-t="hist3yNote"></small></label>
+  <label class="opt"><input type="radio" name="history" value="all"><b data-t="histAllName"></b><small data-t="histAllNote"></small></label>
   <p data-t="historyNote"></p>
   <button id="qrgo" data-t="useQr"></button>
   <details><summary data-t="usePhone"></summary><div>
@@ -130,7 +131,9 @@ const S = {
   hist1yName: "Up to a year",
   hist1yNote: "The phone sends more history; it usually takes longer.",
   hist3yName: "Up to 3 years",
-  hist3yNote: "The most a phone has been seen to send. It can take a long time: keep the phone online. Whatever the phone sends later arrives with the next wacli sync.",
+  hist3yNote: "Usually as far back as a phone goes. It can take a long time: keep the phone online.",
+  histAllName: "All the history the phone sends",
+  histAllNote: "No limit on how far back. Phones have been seen stopping at about 3 years anyway. Whatever the phone sends later arrives with the next wacli sync."
   historyNote: "You can only choose now: to change it later, unlink this device and link it again. The phone decides how much it actually sends.",
   connecting: "Connecting to WhatsApp…",
   scanH: "Step 2. Scan the QR code",
@@ -196,7 +199,9 @@ const S = {
   hist1yName: "До года",
   hist1yNote: "Телефон отправит больше истории, обычно это дольше.",
   hist3yName: "До 3 лет",
-  hist3yNote: "Больше телефон обычно не отдаёт. Может занять много времени: держите телефон онлайн. То, что телефон пришлёт позже, придёт при следующем wacli sync.",
+  hist3yNote: "Обычно глубже телефон не отдаёт. Может занять много времени: держите телефон онлайн.",
+  histAllName: "Вся история, которую отдаст телефон",
+  histAllNote: "Без ограничения по давности. Раньше телефон всё равно останавливался примерно на 3 годах. То, что телефон пришлёт позже, придёт при следующем wacli sync."
   historyNote: "Выбрать можно только сейчас: чтобы поменять потом, устройство придётся отвязать и подключить заново. Сколько отдать на самом деле, решает телефон.",
   connecting: "Подключаемся к WhatsApp…",
   scanH: "Шаг 2. Отсканируйте QR-код",
@@ -262,7 +267,9 @@ const S = {
   hist1yName: "Jusqu'à un an",
   hist1yNote: "Le téléphone envoie plus d'historique ; c'est généralement plus long.",
   hist3yName: "Jusqu'à 3 ans",
-  hist3yNote: "Le maximum qu'un téléphone envoie d'habitude. Cela peut être long : gardez le téléphone en ligne. Ce qu'il enverra plus tard arrivera au prochain wacli sync.",
+  hist3yNote: "Le plus loin qu'un téléphone remonte d'habitude. Cela peut être long : gardez le téléphone en ligne.",
+  histAllName: "Tout l'historique que le téléphone envoie",
+  histAllNote: "Sans limite d'ancienneté. Les téléphones se sont souvent arrêtés vers 3 ans de toute façon. Ce qu'il enverra plus tard arrivera au prochain wacli sync."
   historyNote: "Ce choix se fait maintenant seulement : pour le changer plus tard, déconnectez cet appareil puis associez-le à nouveau. Le téléphone décide de ce qu'il envoie réellement.",
   connecting: "Connexion à WhatsApp…",
   scanH: "Étape 2. Scannez le QR code",
@@ -328,7 +335,9 @@ const S = {
   hist1yName: "Hasta un año",
   hist1yNote: "El teléfono envía más historial; suele tardar más.",
   hist3yName: "Hasta 3 años",
-  hist3yNote: "Lo máximo que suele enviar un teléfono. Puede tardar bastante: mantén el teléfono en línea. Lo que envíe más tarde llegará con el siguiente wacli sync.",
+  hist3yNote: "Lo más atrás que suele llegar un teléfono. Puede tardar bastante: mantén el teléfono en línea.",
+  histAllName: "Todo el historial que envíe el teléfono",
+  histAllNote: "Sin límite de antigüedad. Los teléfonos se han detenido hacia los 3 años de todos modos. Lo que envíe más tarde llegará con el siguiente wacli sync."
   historyNote: "Solo puedes elegirlo ahora: para cambiarlo después, desvincula este dispositivo y vuelve a vincularlo. El teléfono decide cuánto envía en realidad.",
   connecting: "Conectando con WhatsApp…",
   scanH: "Paso 2. Escanea el código QR",
