@@ -64,10 +64,11 @@ func newSendReactCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			chat, senderJID, err := resolveReactionTarget(ctx, a.DB(), a.WA(), to, sender, msgID, os.Stderr)
+			chat, senderJID, ownershipWarning, err := resolveReactionTarget(ctx, a.DB(), a.WA(), to, sender, msgID)
 			if err != nil {
 				return err
 			}
+			warnReactionOwnership(os.Stderr, ownershipWarning)
 			chat = warmupRecipient(ctx, a.WA(), chat, os.Stderr)
 			if err := warnRapidSendIfNeeded(a.StoreDir(), time.Now().UTC(), os.Stderr); err != nil {
 				return err
@@ -138,21 +139,23 @@ func reactionTarget(to, sender string) (types.JID, types.JID, error) {
 // without --sender therefore points at a message that doesn't exist: the server accepts it, the
 // local store records it, and no client shows it. The store keys direct chats by phone number, so
 // a LID --to is resolved before the lookup; own messages keep the "own" key; a target the store
-// doesn't hold warns and keeps the previous behaviour.
-func resolveReactionTarget(ctx context.Context, db reactionMessageGetter, resolver outboundTextResolver, to, sender, msgID string, stderr io.Writer) (types.JID, types.JID, error) {
+// doesn't hold keeps the previous behaviour and returns a warning, which the caller prints; a
+// delegated send returns it through IPC so the invoking CLI prints it.
+func resolveReactionTarget(ctx context.Context, db reactionMessageGetter, resolver outboundTextResolver, to, sender, msgID string) (types.JID, types.JID, string, error) {
 	chat, senderJID, err := reactionTarget(to, sender)
 	if err != nil {
-		return types.JID{}, types.JID{}, err
+		return types.JID{}, types.JID{}, "", err
 	}
-	return chat, directReactionSender(ctx, db, resolver, chat, senderJID, msgID, stderr), nil
+	senderJID, warning := directReactionSender(ctx, db, resolver, chat, senderJID, msgID)
+	return chat, senderJID, warning, nil
 }
 
-func directReactionSender(ctx context.Context, db reactionMessageGetter, resolver outboundTextResolver, chat, sender types.JID, msgID string, stderr io.Writer) types.JID {
+func directReactionSender(ctx context.Context, db reactionMessageGetter, resolver outboundTextResolver, chat, sender types.JID, msgID string) (types.JID, string) {
 	if !sender.IsEmpty() || chat.Server == types.GroupServer || db == nil {
-		return sender
+		return sender, ""
 	}
 	if d, ok := db.(*store.DB); ok && d == nil {
-		return sender
+		return sender, ""
 	}
 	lookup := chat
 	if resolver != nil {
@@ -160,13 +163,19 @@ func directReactionSender(ctx context.Context, db reactionMessageGetter, resolve
 	}
 	msg, err := db.GetMessage(lookup.String(), msgID)
 	if err != nil {
-		fmt.Fprintf(stderr, "warn: reaction target %s is not in the local store; reacting to it as your own message (pass --sender for someone else's)\n", msgID)
-		return sender
+		return sender, fmt.Sprintf("reaction target %s is not in the local store; reacted to it as your own message (pass --sender for someone else's)", msgID)
 	}
 	if msg.FromMe {
-		return sender
+		return sender, ""
 	}
-	return chat
+	return chat, ""
+}
+
+func warnReactionOwnership(w io.Writer, msg string) {
+	if msg == "" {
+		return
+	}
+	fmt.Fprintf(w, "warning: %s\n", out.SanitizeHuman(msg))
 }
 
 type reactionMessageGetter interface {

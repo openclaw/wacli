@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"io"
 	"strings"
 	"testing"
@@ -66,15 +67,16 @@ func TestResolveReactionTargetUsesStoredSender(t *testing.T) {
 		chat.String() + "/THEIRS": {ChatJID: chat.String(), MsgID: "THEIRS", SenderJID: chat.String()},
 		chat.String() + "/MINE":   {ChatJID: chat.String(), MsgID: "MINE", FromMe: true},
 	}
-	resolve := func(to, sender, id string, warn io.Writer) (types.JID, types.JID) {
+	var warn strings.Builder
+	resolve := func(to, sender, id string, _ io.Writer) (types.JID, types.JID) {
 		t.Helper()
-		c, s, err := resolveReactionTarget(ctx, db, resolver, to, sender, id, warn)
+		c, s, w, err := resolveReactionTarget(ctx, db, resolver, to, sender, id)
 		if err != nil {
 			t.Fatalf("resolveReactionTarget(%s, %q, %s): %v", to, sender, id, err)
 		}
+		warn.WriteString(w)
 		return c, s
 	}
-	var warn strings.Builder
 	if _, got := resolve(chat.String(), "", "THEIRS", &warn); got != chat {
 		t.Fatalf("their message: sender = %q, want %q", got, chat)
 	}
@@ -94,7 +96,7 @@ func TestResolveReactionTargetUsesStoredSender(t *testing.T) {
 	if _, got := resolve(chat.String(), "+15550000000", "THEIRS", io.Discard); got.User != "15550000000" {
 		t.Fatalf("explicit sender overridden: %q", got)
 	}
-	if _, _, err := resolveReactionTarget(ctx, db, resolver, "12345@g.us", "", "THEIRS", io.Discard); err == nil {
+	if _, _, _, err := resolveReactionTarget(ctx, db, resolver, "12345@g.us", "", "THEIRS"); err == nil {
 		t.Fatalf("group without --sender: want the existing error")
 	}
 }
@@ -110,7 +112,7 @@ func TestResolvedReactionKeyOwnership(t *testing.T) {
 	own := types.NewJID("15559990000", types.DefaultUserServer)
 	cli := whatsmeow.NewClient(&sqlstore.Device{ID: &own}, nil)
 	for id, wantFromMe := range map[string]bool{"THEIRS": false, "MINE": true} {
-		c, sender, err := resolveReactionTarget(context.Background(), db, nil, chat.String(), "", id, io.Discard)
+		c, sender, _, err := resolveReactionTarget(context.Background(), db, nil, chat.String(), "", id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -118,5 +120,35 @@ func TestResolvedReactionKeyOwnership(t *testing.T) {
 		if key.GetFromMe() != wantFromMe {
 			t.Fatalf("%s: reaction key FromMe = %v, want %v", id, key.GetFromMe(), wantFromMe)
 		}
+	}
+}
+
+// With sync --follow running, the reaction is built in the sync process. A target missing from the
+// store must still warn the person who ran the command, not the sync's log.
+func TestDelegatedReactionOwnershipWarningRendersInCaller(t *testing.T) {
+	_, _, warning, err := resolveReactionTarget(context.Background(), fakeReactionStore{}, nil, "15551234567@s.whatsapp.net", "", "UNKNOWN")
+	if err != nil || warning == "" {
+		t.Fatalf("want a warning for an unknown target, got %q, %v", warning, err)
+	}
+	raw, err := json.Marshal(sendDelegateResponse{OK: true, Sent: true, To: "chat", ID: "id1", Target: "UNKNOWN", Reaction: "✅", ReactWarning: warning})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resp sendDelegateResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.ReactWarning == "" {
+		t.Fatalf("reaction_warning lost across the delegate socket: %s", raw)
+	}
+	stderr := captureRootStderr(t, func() {
+		captureRootStdout(t, func() {
+			if err := writeDelegatedSendOutput(&rootFlags{asJSON: true}, "react", resp); err != nil {
+				t.Errorf("writeDelegatedSendOutput: %v", err)
+			}
+		})
+	})
+	if !strings.Contains(stderr, "warning: reaction target UNKNOWN is not in the local store") || !strings.Contains(stderr, "--sender") {
+		t.Fatalf("caller stderr = %q", stderr)
 	}
 }
