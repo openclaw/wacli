@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"io"
 	"strings"
@@ -56,44 +57,66 @@ func (f fakeReactionStore) GetMessage(chatJID, msgID string) (store.Message, err
 
 // A reaction to the other person's message in a direct chat, sent without --sender, must not be
 // keyed as the reactor's own message: WhatsApp accepts it, but no client can match it.
-func TestDirectReactionSenderUsesStoredSender(t *testing.T) {
+func TestResolveReactionTargetUsesStoredSender(t *testing.T) {
+	ctx := context.Background()
 	chat := types.NewJID("15551234567", types.DefaultUserServer)
+	lid := types.NewJID("987654321", types.HiddenUserServer)
+	resolver := outboundTextResolverStub{lid: lid, pn: chat}
 	db := fakeReactionStore{
 		chat.String() + "/THEIRS": {ChatJID: chat.String(), MsgID: "THEIRS", SenderJID: chat.String()},
 		chat.String() + "/MINE":   {ChatJID: chat.String(), MsgID: "MINE", FromMe: true},
 	}
+	resolve := func(to, sender, id string, warn io.Writer) (types.JID, types.JID) {
+		t.Helper()
+		c, s, err := resolveReactionTarget(ctx, db, resolver, to, sender, id, warn)
+		if err != nil {
+			t.Fatalf("resolveReactionTarget(%s, %q, %s): %v", to, sender, id, err)
+		}
+		return c, s
+	}
 	var warn strings.Builder
-	if got := directReactionSender(db, chat, types.EmptyJID, "THEIRS", &warn); got != chat {
+	if _, got := resolve(chat.String(), "", "THEIRS", &warn); got != chat {
 		t.Fatalf("their message: sender = %q, want %q", got, chat)
 	}
-	if got := directReactionSender(db, chat, types.EmptyJID, "MINE", &warn); !got.IsEmpty() {
+	// The store keys direct chats by phone number; a LID --to still finds the target.
+	if c, got := resolve(lid.String(), "", "THEIRS", &warn); got.IsEmpty() || c != lid {
+		t.Fatalf("their message via LID: chat %q sender %q, want chat %q and a sender", c, got, lid)
+	}
+	if _, got := resolve(chat.String(), "", "MINE", &warn); !got.IsEmpty() {
 		t.Fatalf("own message: sender = %q, want empty", got)
 	}
 	if warn.Len() != 0 {
 		t.Fatalf("unexpected warning: %q", warn.String())
 	}
-	if got := directReactionSender(db, chat, types.EmptyJID, "UNKNOWN", &warn); !got.IsEmpty() || !strings.Contains(warn.String(), "not in the local store") {
+	if _, got := resolve(chat.String(), "", "UNKNOWN", &warn); !got.IsEmpty() || !strings.Contains(warn.String(), "not in the local store") {
 		t.Fatalf("unknown target: sender = %q, warning %q", got, warn.String())
 	}
-	explicit := types.NewJID("15550000000", types.DefaultUserServer)
-	if got := directReactionSender(db, chat, explicit, "THEIRS", &warn); got != explicit {
+	if _, got := resolve(chat.String(), "+15550000000", "THEIRS", io.Discard); got.User != "15550000000" {
 		t.Fatalf("explicit sender overridden: %q", got)
 	}
-	group := types.NewJID("12345", types.GroupServer)
-	if got := directReactionSender(db, group, types.EmptyJID, "THEIRS", &warn); !got.IsEmpty() {
-		t.Fatalf("group: sender = %q, want empty", got)
+	if _, _, err := resolveReactionTarget(ctx, db, resolver, "12345@g.us", "", "THEIRS", io.Discard); err == nil {
+		t.Fatalf("group without --sender: want the existing error")
 	}
 }
 
-// The key whatsmeow builds from that sender marks the target as someone else's.
-func TestDirectReactionKeyIsNotFromMe(t *testing.T) {
+// The key whatsmeow builds from the resolved sender marks the other person's message as theirs and
+// keeps our own message as ours.
+func TestResolvedReactionKeyOwnership(t *testing.T) {
 	chat := types.NewJID("15551234567", types.DefaultUserServer)
-	db := fakeReactionStore{chat.String() + "/THEIRS": {ChatJID: chat.String(), MsgID: "THEIRS", SenderJID: chat.String()}}
-	sender := directReactionSender(db, chat, types.EmptyJID, "THEIRS", io.Discard)
+	db := fakeReactionStore{
+		chat.String() + "/THEIRS": {ChatJID: chat.String(), MsgID: "THEIRS", SenderJID: chat.String()},
+		chat.String() + "/MINE":   {ChatJID: chat.String(), MsgID: "MINE", FromMe: true},
+	}
 	own := types.NewJID("15559990000", types.DefaultUserServer)
 	cli := whatsmeow.NewClient(&sqlstore.Device{ID: &own}, nil)
-	key := cli.BuildReaction(chat, sender, "THEIRS", "✅").GetReactionMessage().GetKey()
-	if key.GetFromMe() {
-		t.Fatalf("reaction key FromMe = true for the other person's message")
+	for id, wantFromMe := range map[string]bool{"THEIRS": false, "MINE": true} {
+		c, sender, err := resolveReactionTarget(context.Background(), db, nil, chat.String(), "", id, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := cli.BuildReaction(c, sender, types.MessageID(id), "✅").GetReactionMessage().GetKey()
+		if key.GetFromMe() != wantFromMe {
+			t.Fatalf("%s: reaction key FromMe = %v, want %v", id, key.GetFromMe(), wantFromMe)
+		}
 	}
 }

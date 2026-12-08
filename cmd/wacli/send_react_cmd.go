@@ -64,11 +64,10 @@ func newSendReactCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			chat, senderJID, err := reactionTarget(to, sender)
+			chat, senderJID, err := resolveReactionTarget(ctx, a.DB(), a.WA(), to, sender, msgID, os.Stderr)
 			if err != nil {
 				return err
 			}
-			senderJID = directReactionSender(a.DB(), chat, senderJID, msgID, os.Stderr)
 			chat = warmupRecipient(ctx, a.WA(), chat, os.Stderr)
 			if err := warnRapidSendIfNeeded(a.StoreDir(), time.Now().UTC(), os.Stderr); err != nil {
 				return err
@@ -130,19 +129,36 @@ func reactionTarget(to, sender string) (types.JID, types.JID, error) {
 	return chat, senderJID, nil
 }
 
-// directReactionSender fills in the sender of a direct-chat reaction target when --sender is
-// omitted. WhatsApp matches a reaction to its message by chat, ID and whether the message is the
-// reactor's own, and whatsmeow treats an empty sender as "own". Reacting to the other person's
-// message without --sender therefore points at a message that doesn't exist: the server accepts it,
-// the local store records it, and no client shows it. The local store knows who sent the target.
-func directReactionSender(db reactionMessageGetter, chat, sender types.JID, msgID string, stderr io.Writer) types.JID {
+// resolveReactionTarget parses --to and --sender and, for a direct chat with no --sender, fills in
+// the target's sender from the local store. Both the one-shot and the delegated (sync --follow)
+// send paths call it.
+//
+// WhatsApp matches a reaction to its message by chat, ID and whether the message is the reactor's
+// own, and whatsmeow treats an empty sender as "own". Reacting to the other person's message
+// without --sender therefore points at a message that doesn't exist: the server accepts it, the
+// local store records it, and no client shows it. The store keys direct chats by phone number, so
+// a LID --to is resolved before the lookup; own messages keep the "own" key; a target the store
+// doesn't hold warns and keeps the previous behaviour.
+func resolveReactionTarget(ctx context.Context, db reactionMessageGetter, resolver outboundTextResolver, to, sender, msgID string, stderr io.Writer) (types.JID, types.JID, error) {
+	chat, senderJID, err := reactionTarget(to, sender)
+	if err != nil {
+		return types.JID{}, types.JID{}, err
+	}
+	return chat, directReactionSender(ctx, db, resolver, chat, senderJID, msgID, stderr), nil
+}
+
+func directReactionSender(ctx context.Context, db reactionMessageGetter, resolver outboundTextResolver, chat, sender types.JID, msgID string, stderr io.Writer) types.JID {
 	if !sender.IsEmpty() || chat.Server == types.GroupServer || db == nil {
 		return sender
 	}
 	if d, ok := db.(*store.DB); ok && d == nil {
 		return sender
 	}
-	msg, err := db.GetMessage(chat.String(), msgID)
+	lookup := chat
+	if resolver != nil {
+		lookup = canonicalOutboundChat(ctx, resolver, chat)
+	}
+	msg, err := db.GetMessage(lookup.String(), msgID)
 	if err != nil {
 		fmt.Fprintf(stderr, "warn: reaction target %s is not in the local store; reacting to it as your own message (pass --sender for someone else's)\n", msgID)
 		return sender
