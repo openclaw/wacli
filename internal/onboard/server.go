@@ -45,13 +45,33 @@ type Event struct {
 	Account  string `json:"account,omitempty"`
 	Mode     string `json:"mode,omitempty"`
 	Until    string `json:"until,omitempty"`
+	History  string `json:"history,omitempty"`
 	Messages *int64 `json:"messages,omitempty"`
 	Message  string `json:"message,omitempty"`
 }
 
+// How much history the phone is asked for while linking. The phone decides
+// what it actually sends; the choice travels in the pairing handshake, so it
+// can only be made before the device is linked.
+const (
+	HistoryRecent = "recent" // the phone's recent window, about three months
+	History1Year  = "1y"
+	History3Years = "3y"
+)
+
+// ValidHistory reports whether h is one of the history choices.
+func ValidHistory(h string) bool {
+	switch h {
+	case HistoryRecent, History1Year, History3Years:
+		return true
+	}
+	return false
+}
+
 // Method is how the person links the device.
 type Method struct {
-	Phone string // digits only; empty means QR
+	Phone   string // digits only; empty means QR
+	History string // one of the History* choices
 }
 
 // Hooks report login progress from the driver.
@@ -74,6 +94,7 @@ type ModeSetter func(ctx context.Context, m guard.Mode, d time.Duration) (guard.
 type Options struct {
 	Profile        string
 	LinkedAccount  string
+	History        string // preselected history choice; default HistoryRecent
 	Driver         Driver
 	SetMode        ModeSetter
 	CurrentMode    func() guard.Mode
@@ -91,6 +112,7 @@ type State struct {
 	PairCode      string `json:"pairCode,omitempty"`
 	Phone         string `json:"phone,omitempty"`
 	Account       string `json:"account,omitempty"`
+	History       string `json:"history,omitempty"`
 	Syncing       bool   `json:"syncing"`
 	Messages      int64  `json:"messages"`
 	SyncErr       string `json:"syncError,omitempty"`
@@ -149,6 +171,12 @@ func Start(parent context.Context, opts Options) (*Session, error) {
 	if opts.Addr == "" {
 		opts.Addr = "127.0.0.1:0"
 	}
+	if opts.History == "" {
+		opts.History = HistoryRecent
+	}
+	if !ValidHistory(opts.History) {
+		return nil, fmt.Errorf("unknown history choice %q", opts.History)
+	}
 	secretBytes := make([]byte, 32)
 	if _, err := rand.Read(secretBytes); err != nil {
 		return nil, err
@@ -163,7 +191,7 @@ func Start(parent context.Context, opts Options) (*Session, error) {
 		ctx:    ctx,
 		origin: "http://" + ln.Addr().String(),
 		base:   "/s/" + base64.RawURLEncoding.EncodeToString(secretBytes) + "/",
-		state:  State{Step: StepMethod},
+		state:  State{Step: StepMethod, History: opts.History},
 		done:   make(chan State, 1),
 		shown:  make(chan struct{}),
 	}
@@ -272,7 +300,15 @@ func (s *server) handleStart(w http.ResponseWriter, body map[string]any) {
 		writeJSON(w, http.StatusConflict, errBody("already_started"))
 		return
 	}
-	m := Method{}
+	m := Method{History: s.opts.History}
+	if h, _ := body["history"].(string); h != "" {
+		if !ValidHistory(h) {
+			s.mu.Unlock()
+			writeJSON(w, http.StatusBadRequest, errBody("bad_history"))
+			return
+		}
+		m.History = h
+	}
 	if phone, _ := body["phone"].(string); strings.TrimSpace(phone) != "" {
 		if s.opts.NormalizePhone == nil {
 			s.mu.Unlock()
@@ -385,7 +421,7 @@ func (s *server) runLogin() {
 	}
 	s.running = true
 	m := *s.method
-	s.state = State{Step: StepConnecting, Phone: m.Phone, Mode: s.state.Mode}
+	s.state = State{Step: StepConnecting, Phone: m.Phone, History: m.History, Mode: s.state.Mode}
 	s.mu.Unlock()
 
 	var linked atomic.Bool
@@ -415,7 +451,7 @@ func (s *server) runLogin() {
 			s.state.Account, s.state.Syncing = account, true
 			s.armModeTimer()
 			s.mu.Unlock()
-			s.emit(Event{Event: "linked", Account: account})
+			s.emit(Event{Event: "linked", Account: account, History: m.History})
 			s.emit(Event{Event: "waiting_mode"})
 		},
 	}
@@ -432,7 +468,7 @@ func (s *server) runLogin() {
 		if err != nil {
 			msg = err.Error()
 		}
-		s.state = State{Step: StepError, Error: msg, Phone: m.Phone, Mode: s.state.Mode}
+		s.state = State{Step: StepError, Error: msg, Phone: m.Phone, History: m.History, Mode: s.state.Mode}
 		s.mu.Unlock()
 		s.emit(Event{Event: "error", Message: msg})
 		return
@@ -490,7 +526,15 @@ func (e Event) String() string {
 	case "already_logged_in":
 		return "WhatsApp is already linked. Choose the write mode on the page."
 	case "linked":
+		switch e.History {
+		case History1Year:
+			return "Linked as +" + e.Account + ". Loading up to a year of history; this can take a while…"
+		case History3Years:
+			return "Linked as +" + e.Account + ". Loading up to three years of history; this can take a while…"
+		}
 		return "Linked as +" + e.Account + ". Loading recent history…"
+	case "history_ignored":
+		return "WhatsApp is already linked, so the history choice does nothing now: " + e.Message
 	case "waiting_mode":
 		return "Choose the write mode on the page."
 	case "mode":

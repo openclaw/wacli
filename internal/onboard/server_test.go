@@ -351,3 +351,76 @@ func TestAlreadyLinkedStartsAtMode(t *testing.T) {
 		t.Fatal(st)
 	}
 }
+
+func TestHistoryChoiceReachesTheDriverAndRetry(t *testing.T) {
+	d := &fakeDriver{run: func(Method, Hooks) (int64, error) {
+		time.Sleep(20 * time.Millisecond)
+		return 0, errors.New("pairing timed out")
+	}}
+	h := start(t, d, nil, time.Minute)
+	if st := h.state(); st.History != HistoryRecent {
+		t.Fatalf("default history on the page: %+v", st)
+	}
+	if code, out := h.post("start", map[string]any{"history": "forever"}); code != http.StatusBadRequest || out["error"] != "bad_history" {
+		t.Fatalf("bad history: %d %v", code, out)
+	}
+	if code, _ := h.post("start", map[string]any{"history": History3Years}); code != http.StatusAccepted {
+		t.Fatalf("start: %d", code)
+	}
+	if st := h.waitStep(StepError); st.History != History3Years {
+		t.Fatalf("error state lost the choice: %+v", st)
+	}
+	if code, _ := h.post("retry", map[string]any{}); code != http.StatusAccepted {
+		t.Fatalf("retry: %d", code)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		d.mu.Lock()
+		calls := append([]Method(nil), d.calls...)
+		d.mu.Unlock()
+		if len(calls) == 2 {
+			for i, m := range calls {
+				if m.History != History3Years {
+					t.Fatalf("call %d history %q", i, m.History)
+				}
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("retry did not call the driver again")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestPreselectedHistoryIsUsedWhenThePageSendsNone(t *testing.T) {
+	d := &fakeDriver{run: func(_ Method, hk Hooks) (int64, error) {
+		hk.OnLinked("1")
+		return 5, nil
+	}}
+	rec := &recorder{}
+	sess, err := Start(context.Background(), Options{Driver: d, History: History1Year, Emit: rec.emit, ModeWait: 20 * time.Millisecond,
+		SetMode: func(context.Context, guard.Mode, time.Duration) (guard.State, error) { return guard.State{}, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	h := &harness{t: t, sess: sess, rec: rec}
+	if st := h.state(); st.History != History1Year {
+		t.Fatalf("preselected history on the page: %+v", st)
+	}
+	h.post("start", map[string]any{})
+	h.done()
+	if d.calls[0].History != History1Year {
+		t.Fatalf("driver got %q", d.calls[0].History)
+	}
+	if !strings.Contains(rec.raw(), `"event":"linked","account":"1","history":"1y"`) {
+		t.Fatalf("linked event without the choice: %s", rec.raw())
+	}
+}
+
+func TestUnknownPreselectedHistoryIsRefused(t *testing.T) {
+	if _, err := Start(context.Background(), Options{History: "all"}); err == nil {
+		t.Fatal("Start accepted an unknown history choice")
+	}
+}

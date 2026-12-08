@@ -1,5 +1,9 @@
 # Changelog
 
+## better-wa-cli Unreleased
+
+- Onboard: choose on the setup page how much history the phone sends while linking: about 3 months, up to a year or up to 3 years. `onboard --history` preselects it.
+
 ## better-wa-cli 0.2.0 - 2026-12-02
 
 - Link named accounts in the browser and keep inboxes and replies scoped to the selected account.

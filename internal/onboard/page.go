@@ -69,6 +69,11 @@ select{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:
 <section id="method" hidden>
   <h2 data-t="methodH"></h2>
   <p data-t="methodNote"></p>
+  <p><b data-t="historyH"></b></p>
+  <label class="opt"><input type="radio" name="history" value="recent" checked><b data-t="histRecentName"></b><small data-t="histRecentNote"></small></label>
+  <label class="opt"><input type="radio" name="history" value="1y"><b data-t="hist1yName"></b><small data-t="hist1yNote"></small></label>
+  <label class="opt"><input type="radio" name="history" value="3y"><b data-t="hist3yName"></b><small data-t="hist3yNote"></small></label>
+  <p data-t="historyNote"></p>
   <button id="qrgo" data-t="useQr"></button>
   <details><summary data-t="usePhone"></summary><div>
     <p data-t="phoneNote"></p>
@@ -119,6 +124,14 @@ const S = {
   phoneNote: "Enter your WhatsApp number in international format. You will get an 8-character code to type on your phone.",
   phonePh: "+7 999 123-45-67",
   getCode: "Get a code",
+  historyH: "How much history to load?",
+  histRecentName: "About the last 3 months",
+  histRecentNote: "Quick. The same as WhatsApp Web gets.",
+  hist1yName: "Up to a year",
+  hist1yNote: "The phone sends more history; it usually takes longer.",
+  hist3yName: "Up to 3 years",
+  hist3yNote: "The most a phone has been seen to send. It can take a long time: keep the phone online. Whatever the phone sends later arrives with the next wacli sync.",
+  historyNote: "You can only choose now: to change it later, unlink this device and link it again. The phone decides how much it actually sends.",
   connecting: "Connecting to WhatsApp…",
   scanH: "Step 2. Scan the QR code",
   scanNote: "On your phone: WhatsApp → Settings → Linked devices → Link a device. The code refreshes by itself.",
@@ -140,6 +153,7 @@ const S = {
   unknownMode: "unavailable",
   save: "Save",
   syncing: "Linked as {account}. Loading recent history from your phone…",
+  syncingFull: "Linked as {account}. Loading history from your phone, this can take a while…",
   synced: "Linked as {account}. History loaded: {n} messages.",
   syncFailed: "Linked as {account}. History sync stopped: {err}. The agent can run wacli sync later.",
   modeWait: "Finishing the history sync, keep the phone online…",
@@ -157,6 +171,7 @@ const S = {
    bad_request: "wacli couldn't read what the page sent. Reload it and try again.",
    already_started: "Linking has already started. Wait for the next step.",
    bad_phone: "Check the number: international format, like +7 999 123-45-67.",
+   bad_history: "Pick how much history to load, then try again.",
    nothing_to_retry: "There is nothing to retry right now. Wait for the page to update.",
    not_waiting_for_mode: "The write mode can't be changed right now: it was saved already, or a confirmation window is still open (answer it).",
    bad_mode: "Pick one of the options, then press Save.",
@@ -175,6 +190,14 @@ const S = {
   phoneNote: "Введите свой номер WhatsApp в международном формате. Появится код из 8 символов, его нужно ввести на телефоне.",
   phonePh: "+7 999 123-45-67",
   getCode: "Получить код",
+  historyH: "Сколько истории загрузить?",
+  histRecentName: "Последние ~3 месяца",
+  histRecentNote: "Быстро. Столько же, сколько получает WhatsApp Web.",
+  hist1yName: "До года",
+  hist1yNote: "Телефон отправит больше истории, обычно это дольше.",
+  hist3yName: "До 3 лет",
+  hist3yNote: "Больше телефон обычно не отдаёт. Может занять много времени: держите телефон онлайн. То, что телефон пришлёт позже, придёт при следующем wacli sync.",
+  historyNote: "Выбрать можно только сейчас: чтобы поменять потом, устройство придётся отвязать и подключить заново. Сколько отдать на самом деле, решает телефон.",
   connecting: "Подключаемся к WhatsApp…",
   scanH: "Шаг 2. Отсканируйте QR-код",
   scanNote: "На телефоне: WhatsApp → Настройки → Связанные устройства → Привязка устройства. Код обновляется сам.",
@@ -196,6 +219,7 @@ const S = {
   unknownMode: "не удалось проверить",
   save: "Сохранить",
   syncing: "Подключено: {account}. Загружаем недавнюю историю с телефона…",
+  syncingFull: "Подключено: {account}. Загружаем историю с телефона, это может занять время…",
   synced: "Подключено: {account}. История загружена: {n} сообщений.",
   syncFailed: "Подключено: {account}. Загрузка истории остановилась: {err}. Агент может запустить wacli sync позже.",
   modeWait: "Догружаем историю, не выключайте телефон…",
@@ -213,6 +237,7 @@ const S = {
    bad_request: "wacli не смог прочитать, что отправила страница. Обновите её и попробуйте ещё раз.",
    already_started: "Подключение уже идёт. Дождитесь следующего шага.",
    bad_phone: "Проверьте номер: международный формат, например +7 999 123-45-67.",
+   bad_history: "Выберите, сколько истории загрузить, и попробуйте ещё раз.",
    nothing_to_retry: "Сейчас нечего повторять. Дождитесь, пока страница обновится.",
    not_waiting_for_mode: "Режим сейчас не поменять: он уже сохранён или открыто окно подтверждения (ответьте в нём).",
    bad_mode: "Выберите вариант и нажмите «Сохранить».",
@@ -231,6 +256,14 @@ const S = {
   phoneNote: "Saisissez votre numéro WhatsApp au format international. Vous recevrez un code de 8 caractères à taper sur votre téléphone.",
   phonePh: "+33 6 12 34 56 78",
   getCode: "Obtenir un code",
+  historyH: "Combien d'historique charger ?",
+  histRecentName: "Environ les 3 derniers mois",
+  histRecentNote: "Rapide. Autant que WhatsApp Web.",
+  hist1yName: "Jusqu'à un an",
+  hist1yNote: "Le téléphone envoie plus d'historique ; c'est généralement plus long.",
+  hist3yName: "Jusqu'à 3 ans",
+  hist3yNote: "Le maximum qu'un téléphone envoie d'habitude. Cela peut être long : gardez le téléphone en ligne. Ce qu'il enverra plus tard arrivera au prochain wacli sync.",
+  historyNote: "Ce choix se fait maintenant seulement : pour le changer plus tard, déconnectez cet appareil puis associez-le à nouveau. Le téléphone décide de ce qu'il envoie réellement.",
   connecting: "Connexion à WhatsApp…",
   scanH: "Étape 2. Scannez le QR code",
   scanNote: "Sur votre téléphone : WhatsApp → Paramètres → Appareils connectés → Connecter un appareil. Le code se renouvelle tout seul.",
@@ -252,6 +285,7 @@ const S = {
   unknownMode: "indisponible",
   save: "Enregistrer",
   syncing: "Associé : {account}. Chargement de l'historique récent depuis votre téléphone…",
+  syncingFull: "Associé : {account}. Chargement de l'historique depuis votre téléphone, cela peut prendre du temps…",
   synced: "Associé : {account}. Historique chargé : {n} messages.",
   syncFailed: "Associé : {account}. La synchronisation de l'historique s'est arrêtée : {err}. L'agent pourra lancer wacli sync plus tard.",
   modeWait: "Fin de la synchronisation de l'historique, gardez le téléphone en ligne…",
@@ -269,6 +303,7 @@ const S = {
    bad_request: "wacli n'a pas pu lire ce que la page a envoyé. Rechargez-la et réessayez.",
    already_started: "L'association est déjà en cours. Attendez l'étape suivante.",
    bad_phone: "Vérifiez le numéro : format international, par exemple +33 6 12 34 56 78.",
+   bad_history: "Choisissez combien d'historique charger, puis réessayez.",
    nothing_to_retry: "Il n'y a rien à réessayer pour l'instant. Attendez que la page se mette à jour.",
    not_waiting_for_mode: "Le mode d'écriture ne peut pas être changé maintenant : il est déjà enregistré, ou une fenêtre de confirmation est encore ouverte (répondez-y).",
    bad_mode: "Choisissez une option, puis appuyez sur Enregistrer.",
@@ -287,6 +322,14 @@ const S = {
   phoneNote: "Escribe tu número de WhatsApp en formato internacional. Recibirás un código de 8 caracteres para escribir en el teléfono.",
   phonePh: "+34 612 34 56 78",
   getCode: "Obtener un código",
+  historyH: "¿Cuánto historial cargar?",
+  histRecentName: "Aproximadamente los últimos 3 meses",
+  histRecentNote: "Rápido. Lo mismo que recibe WhatsApp Web.",
+  hist1yName: "Hasta un año",
+  hist1yNote: "El teléfono envía más historial; suele tardar más.",
+  hist3yName: "Hasta 3 años",
+  hist3yNote: "Lo máximo que suele enviar un teléfono. Puede tardar bastante: mantén el teléfono en línea. Lo que envíe más tarde llegará con el siguiente wacli sync.",
+  historyNote: "Solo puedes elegirlo ahora: para cambiarlo después, desvincula este dispositivo y vuelve a vincularlo. El teléfono decide cuánto envía en realidad.",
   connecting: "Conectando con WhatsApp…",
   scanH: "Paso 2. Escanea el código QR",
   scanNote: "En el teléfono: WhatsApp → Ajustes → Dispositivos vinculados → Vincular un dispositivo. El código se renueva solo.",
@@ -309,6 +352,7 @@ const S = {
   unknownMode: "sin verificar",
   save: "Guardar",
   syncing: "Vinculado: {account}. Cargando el historial reciente desde tu teléfono…",
+  syncingFull: "Vinculado: {account}. Cargando el historial desde tu teléfono, puede tardar un rato…",
   synced: "Vinculado: {account}. Historial cargado: {n} mensajes.",
   syncFailed: "Vinculado: {account}. La sincronización del historial se detuvo: {err}. El agente puede ejecutar wacli sync más tarde.",
   modeWait: "Terminando de sincronizar el historial, mantén el teléfono en línea…",
@@ -326,6 +370,7 @@ const S = {
    bad_request: "wacli no pudo leer lo que envió la página. Recárgala y vuelve a intentarlo.",
    already_started: "La vinculación ya ha empezado. Espera al siguiente paso.",
    bad_phone: "Revisa el número: formato internacional, por ejemplo +34 612 34 56 78.",
+   bad_history: "Elige cuánto historial cargar y vuelve a intentarlo.",
    nothing_to_retry: "Ahora no hay nada que reintentar. Espera a que la página se actualice.",
    not_waiting_for_mode: "El modo de escritura no se puede cambiar ahora: ya está guardado o hay una ventana de confirmación abierta (respóndela).",
    bad_mode: "Elige una opción y pulsa Guardar.",
@@ -359,8 +404,9 @@ async function post(route, body, btn) {
   await poll();
 }
 
-$('qrgo').onclick = () => post('start', {}, $('qrgo'));
-$('phonego').onclick = () => post('start', { phone: $('phone').value }, $('phonego'));
+const pickedHistory = () => document.querySelector('input[name=history]:checked').value;
+$('qrgo').onclick = () => post('start', { history: pickedHistory() }, $('qrgo'));
+$('phonego').onclick = () => post('start', { phone: $('phone').value, history: pickedHistory() }, $('phonego'));
 $('phone').onkeydown = e => { if (e.key === 'Enter') $('phonego').click(); };
 $('retry').onclick = () => post('retry', {}, $('retry'));
 const canPrompt = {{CAN_PROMPT}};
@@ -380,7 +426,7 @@ function updateChoice() {
 for (const r of modes) r.onchange = updateChoice;
 $('modego').onclick = () => post('mode', { mode: picked(), for: picked() === 'off' ? '' : $('for').value }, $('modego'));
 
-let lastQr = '', timer, seeded = false;
+let lastQr = '', timer, seeded = false, historySeeded = false;
 async function poll() {
   if (!timer) return;
   let s;
@@ -389,6 +435,9 @@ async function poll() {
   if ($('msg').textContent === L.gone) msg('');
   for (const id of ['method', 'connecting', 'scan', 'code', 'mode', 'done', 'error']) $(id).hidden = s.step !== id;
   // The SVG is drawn by this local wacli from WhatsApp's login code, never fetched from a site
+  if (s.step === 'method' && !historySeeded && s.history) {
+    const r = document.querySelector('input[name=history][value="' + s.history + '"]'); if (r) r.checked = true; historySeeded = true;
+  }
   if (s.step === 'scan' && s.qrSvg !== lastQr) { $('qr').innerHTML = s.qrSvg; lastQr = s.qrSvg; }
   if (s.step === 'code') $('paircode').textContent = s.pairCode || '';
   if (s.step === 'mode') {
@@ -399,7 +448,7 @@ async function poll() {
     updateChoice();
     $('promptnote').textContent = L.readOnlyNote;
     $('promptnote').hidden = s.modeSet || canPrompt;
-    $('sync').textContent = s.alreadyLinked ? fmt(L.linkedText, { account: acct(s) }) : s.syncing ? fmt(L.syncing, { account: acct(s) }) : s.syncError ? fmt(L.syncFailed, { account: acct(s), err: s.syncError }) : fmt(L.synced, { account: acct(s), n: s.messages });
+    $('sync').textContent = s.alreadyLinked ? fmt(L.linkedText, { account: acct(s) }) : s.syncing ? fmt(s.history && s.history !== 'recent' ? L.syncingFull : L.syncing, { account: acct(s) }) : s.syncError ? fmt(L.syncFailed, { account: acct(s), err: s.syncError }) : fmt(L.synced, { account: acct(s), n: s.messages });
     $('modego').hidden = !!s.modeSet; for (const el of document.querySelectorAll('#mode .opt, #forrow')) el.hidden = !!s.modeSet || (el.id === 'forrow' && picked() === 'off');
     $('modewait').hidden = !s.modeSet; $('modewait').textContent = L.modeWait;
     if (s.error) msg(explain(s.error));

@@ -25,3 +25,18 @@ func TestPageUsesHostDialogSupport(t *testing.T) {
 		}
 	}
 }
+
+func TestPageOffersEveryHistoryChoice(t *testing.T) {
+	html, _ := page(true, "")
+	for _, h := range []string{HistoryRecent, History1Year, History3Years} {
+		if !strings.Contains(html, `name="history" value="`+h+`"`) {
+			t.Errorf("page has no %q history option", h)
+		}
+		if !ValidHistory(h) {
+			t.Errorf("%q is offered but not accepted", h)
+		}
+	}
+	if strings.Count(html, "bad_history:") != 4 || strings.Count(html, "syncingFull:") != 4 {
+		t.Error("history strings are missing in some language")
+	}
+}
