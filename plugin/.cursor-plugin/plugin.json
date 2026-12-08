@@ -2,7 +2,7 @@
   "name": "better-wa-cli",
   "displayName": "Better-WA-CLI",
   "description": "WhatsApp on your own account for AI agents: a skill for the wacli CLI (better-wa-cli) to read, search and send messages. Link accounts in your browser. The write mode controls outbound actions: off blocks them, ask requests desktop confirmation, and on allows them without a prompt.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": {
     "name": "Sergei Polin",
     "url": "https://github.com/TheVilfer"

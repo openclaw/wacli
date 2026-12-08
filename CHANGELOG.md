@@ -1,6 +1,6 @@
 # Changelog
 
-## better-wa-cli Unreleased
+## better-wa-cli 0.3.0 - 2026-12-08
 
 - Onboard: choose on the setup page how much history the phone sends while linking: about 3 months, up to a year or up to 3 years. `onboard --history` preselects it.
 

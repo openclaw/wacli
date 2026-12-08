@@ -5,7 +5,7 @@
     <img src="assets/banner-light.png" alt="Better-WA-CLI"/>
   </picture>
 
-[![version](https://img.shields.io/badge/version-0.2.0-000000?style=flat&colorA=000000&colorB=000000)](FORK.md)
+[![version](https://img.shields.io/badge/version-0.3.0-000000?style=flat&colorA=000000&colorB=000000)](FORK.md)
 [![based on wacli](https://img.shields.io/badge/based%20on-openclaw%2Fwacli-000000?style=flat&colorA=000000&colorB=000000)](https://github.com/openclaw/wacli)
 [![agent skill](https://img.shields.io/badge/agent-skill-000000?style=flat&colorA=000000&colorB=000000)](skills/better-wa-cli/SKILL.md)
 [![platform](https://img.shields.io/badge/macOS-000000?style=flat&colorA=000000&colorB=000000&logo=apple)](#instalación)
@@ -99,8 +99,8 @@ brew install thevilfer/tap/better-wa-cli
 ```
 
 Sin Homebrew ni sudo: `curl -fsSL https://github.com/TheVilfer/better-wa-cli/releases/latest/download/install.sh | sh` deja `wacli` en `~/.local/bin` tras comprobar su SHA-256
-(`BWA_VERSION=0.2.0` fija una versión, `BWA_INSTALL_DIR` elige otra carpeta). Luego ejecuta
-`wacli --version`: debe mostrar `better-wa-cli 0.2.0 (wacli 0.26.1)`.
+(`BWA_VERSION=0.3.0` fija una versión, `BWA_INSTALL_DIR` elige otra carpeta). Luego ejecuta
+`wacli --version`: debe mostrar `better-wa-cli 0.3.0 (wacli 0.26.1)`.
 
 Si tenías wacli original de Homebrew, desinstálalo primero (`brew uninstall wacli`): no tiene
 bloqueo de escritura, y el skill comprueba que `wacli --version` empieza por `better-wa-cli`. Tu

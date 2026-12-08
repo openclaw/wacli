@@ -3,7 +3,7 @@
 A fork of [openclaw/wacli](https://github.com/openclaw/wacli) for AI agents working on the user's
 own WhatsApp. The binary is still `wacli` and the module path is unchanged, so upstream merges
 stay cheap; the fork has its own semver (`forkVersion` in `cmd/wacli/fork_version.go`, tags `bwa-vX.Y.Z`;
-plain `v` tags are upstream's), and `wacli --version` prints `better-wa-cli 0.2.0 (wacli 0.26.1)`.
+plain `v` tags are upstream's), and `wacli --version` prints `better-wa-cli 0.3.0 (wacli 0.26.1)`.
 
 ## What the fork adds
 
