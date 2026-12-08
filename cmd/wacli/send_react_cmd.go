@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -67,6 +68,7 @@ func newSendReactCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			senderJID = directReactionSender(a.DB(), chat, senderJID, msgID, os.Stderr)
 			chat = warmupRecipient(ctx, a.WA(), chat, os.Stderr)
 			if err := warnRapidSendIfNeeded(a.StoreDir(), time.Now().UTC(), os.Stderr); err != nil {
 				return err
@@ -105,7 +107,7 @@ func newSendReactCmd(flags *rootFlags) *cobra.Command {
 	cmd.Flags().StringVar(&to, "to", "", "recipient phone number (+E164 and formatting ok) or JID")
 	cmd.Flags().StringVar(&msgID, "id", "", "target message ID")
 	cmd.Flags().StringVar(&emoji, "reaction", "\U0001f44d", "reaction emoji (pass an empty string to remove)")
-	cmd.Flags().StringVar(&sender, "sender", "", "message sender JID (required for group messages)")
+	cmd.Flags().StringVar(&sender, "sender", "", "message sender JID (required for group messages; in direct chats, defaults to the target's sender in the local store)")
 	cmd.Flags().DurationVar(&postSendWait, "post-send-wait", postSendRetryReceiptWait, "keep the connection alive after send so retry receipts can be handled (0 disables)")
 	return cmd
 }
@@ -126,6 +128,33 @@ func reactionTarget(to, sender string) (types.JID, types.JID, error) {
 		return types.JID{}, types.JID{}, fmt.Errorf("--sender is required for group reactions")
 	}
 	return chat, senderJID, nil
+}
+
+// directReactionSender fills in the sender of a direct-chat reaction target when --sender is
+// omitted. WhatsApp matches a reaction to its message by chat, ID and whether the message is the
+// reactor's own, and whatsmeow treats an empty sender as "own". Reacting to the other person's
+// message without --sender therefore points at a message that doesn't exist: the server accepts it,
+// the local store records it, and no client shows it. The local store knows who sent the target.
+func directReactionSender(db reactionMessageGetter, chat, sender types.JID, msgID string, stderr io.Writer) types.JID {
+	if !sender.IsEmpty() || chat.Server == types.GroupServer || db == nil {
+		return sender
+	}
+	if d, ok := db.(*store.DB); ok && d == nil {
+		return sender
+	}
+	msg, err := db.GetMessage(chat.String(), msgID)
+	if err != nil {
+		fmt.Fprintf(stderr, "warn: reaction target %s is not in the local store; reacting to it as your own message (pass --sender for someone else's)\n", msgID)
+		return sender
+	}
+	if msg.FromMe {
+		return sender
+	}
+	return chat
+}
+
+type reactionMessageGetter interface {
+	GetMessage(chatJID, msgID string) (store.Message, error)
 }
 
 func upsertSentReaction(ctx context.Context, db *store.DB, resolver outboundTextResolver, chat types.JID, sentID types.MessageID, targetID, emoji string, now time.Time) error {

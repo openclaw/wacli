@@ -784,6 +784,7 @@ func executeDelegatedReact(ctx context.Context, a *app.App, req sendDelegateRequ
 	if err != nil {
 		return sendDelegateResponse{}, err
 	}
+	senderJID = directReactionSender(a.DB(), chat, senderJID, req.ID, os.Stderr)
 	chat = warmupDelegatedRecipient(ctx, a, chat)
 	if err := warnRapidSendIfNeeded(a.StoreDir(), time.Now().UTC(), os.Stderr); err != nil {
 		return sendDelegateResponse{}, err
