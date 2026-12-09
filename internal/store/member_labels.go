@@ -7,14 +7,25 @@ import (
 )
 
 func migrateMemberLabels(d *DB) error {
-	_, err := d.sql.Exec(`CREATE TABLE IF NOT EXISTS group_member_labels (
+	if _, err := d.sql.Exec(`CREATE TABLE IF NOT EXISTS group_member_labels (
  group_jid TEXT NOT NULL, user_jid TEXT NOT NULL, label TEXT NOT NULL, label_timestamp INTEGER NOT NULL,
- PRIMARY KEY(group_jid,user_jid));
- CREATE TRIGGER IF NOT EXISTS group_member_labels_group_delete AFTER DELETE ON groups BEGIN
- DELETE FROM group_member_labels WHERE group_jid=old.jid; END;
- CREATE TRIGGER IF NOT EXISTS group_member_labels_chat_delete AFTER DELETE ON chats BEGIN
- DELETE FROM group_member_labels WHERE group_jid=old.jid; END;`)
-	return err
+ PRIMARY KEY(group_jid,user_jid))`); err != nil {
+		return err
+	}
+	for _, table := range []string{"groups", "chats"} {
+		exists, err := d.tableExists(table)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			continue
+		}
+		if _, err := d.sql.Exec(fmt.Sprintf(`CREATE TRIGGER IF NOT EXISTS group_member_labels_%s_delete AFTER DELETE ON %s BEGIN
+ DELETE FROM group_member_labels WHERE group_jid=old.jid; END`, table, table)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (d *DB) UpsertMemberLabel(group, user, label string, timestamp int64) error {
