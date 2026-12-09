@@ -101,6 +101,9 @@ type sendDelegateRequest struct {
 	// spares the daemon its ffprobe or ffmpeg run; each one left out is probed.
 	Seconds  *int64 `json:"seconds,omitempty"`
 	Waveform []int  `json:"waveform,omitempty"`
+	// Block is the state a `block` request asks for: true blocks, false
+	// unblocks. A pointer, so a request that leaves it out is refused.
+	Block *bool `json:"block,omitempty"`
 }
 
 type sendDelegateResponse struct {
@@ -133,6 +136,14 @@ type sendDelegateResponse struct {
 	Media          *mediaDownloadResult `json:"media,omitempty"`
 	Group          *types.GroupInfo     `json:"group,omitempty"`
 	Link           string               `json:"link,omitempty"`
+	// Code says how a block or leave_group request went: its outcome's word,
+	// or the refusal's code.
+	Code string `json:"code,omitempty"`
+	// JID is the user a block request named, or the group leave_group left.
+	JID string `json:"jid,omitempty"`
+	// Blocked is the user's state in the blocklist WhatsApp answered a block
+	// request with.
+	Blocked *bool `json:"blocked,omitempty"`
 }
 
 type sendDelegateExecutor func(context.Context, sendDelegateRequest) (sendDelegateResponse, error)
@@ -390,6 +401,13 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 }
 
 func writeDelegateResult(conn net.Conn, requestCtx context.Context, req sendDelegateRequest, resp sendDelegateResponse, err error) {
+	// A refusal is an answer, not a failure: nothing was sent, whatever the
+	// deadline did meanwhile, and its code tells the caller why.
+	var refusal interface{ RefusalCode() string }
+	if errors.As(err, &refusal) {
+		_ = json.NewEncoder(conn).Encode(sendDelegateResponse{OK: false, Error: err.Error(), Code: refusal.RefusalCode()})
+		return
+	}
 	if err != nil {
 		if requestCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 			err = fmt.Errorf("delegated %s failed after dispatch and may still have gone through; check before retrying: %w", req.Kind, err)
@@ -473,6 +491,10 @@ func executeDelegatedSend(parent context.Context, a *app.App, req sendDelegateRe
 		return executeDelegatedGroupCreate(ctx, a.WA(), a.DB(), req)
 	case groupInviteLinkKind:
 		return executeDelegatedGroupInviteLink(ctx, a.WA(), req)
+	case blockKind:
+		return executeDelegatedBlock(ctx, a.WA(), req)
+	case leaveGroupKind:
+		return executeDelegatedLeaveGroup(ctx, a.WA(), a.DB(), req)
 	default:
 		return sendDelegateResponse{}, fmt.Errorf("unsupported send kind %q", req.Kind)
 	}

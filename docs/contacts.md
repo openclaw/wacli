@@ -43,6 +43,7 @@ wacli contacts tags rm --jid JID --tag TAG
 - Use `import-system --dry-run` before writing. Use `import-system --clear` to remove imported system names.
 - See [contacts import-system](contacts-import-system.md) for the full import workflow, JSON shape, file format, and verification steps.
 - Tags are local grouping metadata for scripts and future workflows.
+- No command blocks a contact; a program can block or unblock one through a running `sync --follow` process with the delegate kind `block` ([chats](chats.md#blocking-a-contact-and-leaving-a-group)).
 
 ## Examples
 
