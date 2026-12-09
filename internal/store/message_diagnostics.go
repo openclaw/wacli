@@ -13,7 +13,11 @@ type MessageDiagnostic struct {
 }
 
 func migrateMessageDiagnostics(d *DB) error {
-	_, err := d.sql.Exec(`CREATE TABLE IF NOT EXISTS message_diagnostics (
+	exists, err := d.tableExists("messages")
+	if err != nil || !exists {
+		return err
+	}
+	_, err = d.sql.Exec(`CREATE TABLE IF NOT EXISTS message_diagnostics (
  chat_jid TEXT NOT NULL,msg_id TEXT NOT NULL,kind TEXT NOT NULL,detail TEXT NOT NULL,observed_at INTEGER NOT NULL,
  PRIMARY KEY(chat_jid,msg_id));
  CREATE TRIGGER IF NOT EXISTS message_diagnostics_delete AFTER DELETE ON messages BEGIN
