@@ -243,3 +243,21 @@ There is no targeted existing-session command guaranteed to recover unreadable
 text. `history backfill` requests older history from a stored anchor; it cannot
 promise repair of a newer unreadable placeholder, and diagnostics contain no
 recoverable plaintext.
+## Received mentions
+
+Message JSON includes `mentioned_jids` in the exact order received in WhatsApp
+message context, including repeated JIDs. Text and display text remain unchanged.
+These are protocol identities, not guesses based on `@digits` in the text; use
+`contacts resolve` for an offline LID/phone/name lookup.
+
+`null` means metadata was not observed (including legacy rows and unsupported
+payloads); `[]` means a supported payload was observed without mentions. New
+live and history messages populate this field. Upgrading cannot reconstruct
+metadata that was discarded by an earlier version.
+
+Accepted content edits replace the metadata. Stale replay cannot replace newer
+metadata. Local text-only edits clear it to unknown; they do not infer mentions
+from text. Deletion/revocation and payload purge clear it, and later replay cannot
+restore it to a tombstone. Chat identity reconciliation carries metadata only
+when it matches the selected message version and body; mentioned JIDs themselves preserve
+the original protocol identity for reliable offline resolution.

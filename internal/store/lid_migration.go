@@ -282,6 +282,10 @@ func migrateLIDChatToPN(tx *sql.Tx, lidJID, pnJID string) error {
 }
 
 func migrateLIDMessagesToPN(tx *sql.Tx, lidJID, pnJID string) error {
+	selectedMentions, err := selectedLIDMentionVersions(tx, lidJID, pnJID)
+	if err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`
 		INSERT INTO message_payload_purges(chat_jid, msg_id, purged_at, deleted_at, deletion_reason)
 		SELECT ?, msg_id, purged_at, deleted_at, deletion_reason
@@ -470,6 +474,9 @@ func migrateLIDMessagesToPN(tx *sql.Tx, lidJID, pnJID string) error {
 		return fmt.Errorf("preserve purged lid message tombstones: %w", err)
 	}
 
+	if err := migrateMentionIdentity(tx, lidJID, pnJID, selectedMentions); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM messages WHERE chat_jid = ?`, lidJID); err != nil {
 		return fmt.Errorf("delete migrated lid messages: %w", err)
 	}

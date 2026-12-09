@@ -550,6 +550,7 @@ func (a *App) storeParsedMessage(ctx context.Context, pm wa.ParsedMessage, optio
 	}
 
 	if err := a.db.UpsertMessage(store.UpsertMessageParams{
+		MentionedJIDs:            pm.MentionedJIDs,
 		ArchiveIncoming:          options.archiveIncoming,
 		ArchiveObservedMS:        options.archiveObservedMS,
 		ArchiveSettingObservedMS: options.archiveSettingObservedMS,
