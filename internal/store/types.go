@@ -73,6 +73,7 @@ type Button struct {
 
 type Message struct {
 	Diagnostic      *MessageDiagnostic `json:"diagnostic,omitempty"`
+	MentionedJIDs   []string           `json:"mentioned_jids"`
 	rank            float64
 	ChatJID         string
 	ChatName        string

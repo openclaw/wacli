@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Messages: retain ordered received mention metadata, distinguish unknown from empty coverage, and clear stale metadata after edits or purge. Thanks @carlosrve (#548).
+
 - Messages: expose bounded, content-free unreadable-message diagnostics with readable-redelivery and purge cleanup. Thanks @dueiriel (#595).
 
 - Groups: retain observed participant member labels with explicit unknown/cleared states, timestamp ordering and participant-scoped output. Thanks @tkothe (#563).
