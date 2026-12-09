@@ -209,7 +209,9 @@ func (a *App) OpenWA() error {
 	}
 	if a.wa == nil {
 		sessionPath := filepath.Join(a.opts.StoreDir, "session.db")
-		cli, err := wa.New(wa.Options{StorePath: sessionPath, KeyStateStore: a.db})
+		cli, err := wa.New(wa.Options{StorePath: sessionPath, KeyStateStore: a.db, RecordSendIntent: func(ctx context.Context, to types.JID, id types.MessageID) error {
+			return a.db.RecordLocalSendIntent(ctx, canonicalJIDString(a.canonicalStoreJID(ctx, to)), string(id))
+		}})
 		if err != nil {
 			return err
 		}

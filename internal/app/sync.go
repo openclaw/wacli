@@ -451,6 +451,13 @@ func ownMessageIsReply(pm wa.ParsedMessage) bool {
 func (a *App) storeParsedMessage(ctx context.Context, pm wa.ParsedMessage, options messageStoreOptions) error {
 	pm.Chat = a.canonicalStoreJID(ctx, pm.Chat)
 	chatJID := canonicalJIDString(pm.Chat)
+	if pm.FromMe && pm.Chat.Server == types.DefaultUserServer {
+		if lid := a.wa.ResolvePNToLID(ctx, pm.Chat); !lid.IsEmpty() && lid.Server == types.HiddenUserServer {
+			if err := a.db.ReconcileLocalSendIntent(ctx, canonicalJIDString(lid), chatJID, pm.ID); err != nil {
+				return err
+			}
+		}
+	}
 	var chatName string
 	if pm.Chat.Server == types.GroupServer {
 		var err error

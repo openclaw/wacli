@@ -282,3 +282,30 @@ them, and replay cannot recreate history for a tombstone. Chat identity merges
 carry revisions and enforce the same 20-version bound without creating synthetic
 edits. SQLite files and backups may retain old pages; this is a logical retention
 policy, not a secure-erasure guarantee.
+## Wait for a newly stored message
+
+```sh
+wacli --read-only --json --timeout 10m messages wait --chat 123@s.whatsapp.net --exclude-local-sends
+wacli --read-only --json messages wait --chat 123@s.whatsapp.net --after CHECKPOINT
+```
+
+`messages wait` keeps one local database reader open and checks for insertion
+records every 250 ms. It never connects to WhatsApp or takes the writer lock.
+Without `--after`, it captures the current position and waits for the next first
+insertion into a selected chat. Repeat `--chat` for more chats. Edits, receipts,
+redelivery, and identity reconciliation do not create new arrivals; newly
+backfilled history does, because it is first stored now.
+
+JSON returns `message`, `local_send`, and `next_checkpoint`. Re-arm with that
+checkpoint and the same chat/filter selection. On timeout, `message` is null,
+the latest checkpoint is still returned, and the process exits with code 3.
+Other failures use code 1. Checkpoints belong to one store and filter and expire
+after 30 days or 100,000 arrivals; an expired checkpoint fails explicitly.
+
+`--exclude-local-sends` uses a durable intent recorded with the generated message
+ID before transport, so even an echo arriving before the send returns is local.
+It does not infer provenance from sender names or `FromMe`; messages sent on a
+phone or other linked device still qualify. Old rows are seeded as already seen
+and never emitted retroactively. Failed-send intents without a row expire after
+30 days. Content-free first-seen identities remain after local payload deletion
+to prevent replay from becoming a new arrival; they contain no message body.

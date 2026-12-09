@@ -47,6 +47,10 @@ func (d *DB) HistoricalLIDJIDs() ([]string, error) {
 		UNION
 		SELECT voter_jid FROM poll_votes WHERE voter_jid GLOB '*@lid'
 		UNION
+		SELECT chat_jid FROM message_origins WHERE chat_jid GLOB '*@lid'
+		UNION
+		SELECT chat_jid FROM local_send_intents WHERE chat_jid GLOB '*@lid'
+		UNION
 		SELECT chat_jid FROM message_payload_purges WHERE chat_jid GLOB '*@lid'
 		UNION
 		SELECT chat_jid FROM message_receipts WHERE chat_jid GLOB '*@lid'
@@ -133,6 +137,28 @@ func (d *DB) MigrateLIDToPN(lidJID, pnJID string) error {
 		return err
 	}
 	if err := migrateEditHistoryIdentity(tx, lidJID, pnJID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO message_origins SELECT ?,msg_id,local_send FROM message_origins WHERE chat_jid=? ON CONFLICT(chat_jid,msg_id) DO UPDATE SET local_send=max(local_send,excluded.local_send)`, pnJID, lidJID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM message_origins WHERE chat_jid=?`, lidJID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE message_arrivals SET chat_jid=? WHERE chat_jid=?`, pnJID, lidJID); err != nil {
+		return err
+	}
+	// Retain the earliest insertion position; alias reconciliation is not a new arrival.
+	if _, err := tx.Exec(`DELETE FROM message_arrivals WHERE chat_jid=? AND sequence NOT IN (SELECT min(sequence) FROM message_arrivals WHERE chat_jid=? GROUP BY msg_id)`, pnJID, pnJID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE message_arrivals SET local_send=COALESCE((SELECT local_send FROM message_origins o WHERE o.chat_jid=message_arrivals.chat_jid AND o.msg_id=message_arrivals.msg_id),local_send) WHERE chat_jid=?`, pnJID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO local_send_intents SELECT ?,msg_id,created_at FROM local_send_intents WHERE chat_jid=?`, pnJID, lidJID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM local_send_intents WHERE chat_jid=?`, lidJID); err != nil {
 		return err
 	}
 	if err := migrateLIDMessagesToPN(tx, lidJID, pnJID); err != nil {
