@@ -179,6 +179,18 @@ func (a *App) addSyncEventHandler(ctx context.Context, opts SyncOptions, message
 			// hole in a chat is never silent, and say which recovery this event
 			// actually gets: they are not the same.
 			lastEvent.Store(nowUTC().UnixNano())
+			kind := "undecryptable"
+			if v.IsUnavailable {
+				kind = "unavailable"
+			}
+			detail := "fail_mode=" + string(v.DecryptFailMode) + "; unavailable_type=" + string(v.UnavailableType)
+			chat := canonicalJIDString(a.canonicalStoreJID(ctx, v.Info.Chat))
+			if err := a.db.RecordMessageDiagnostic(chat, string(v.Info.ID), kind, detail); err != nil {
+				a.emitWarning("message_diagnostic_store_failed", err.Error(), nil)
+				if limits != nil {
+					limits.persistenceFailed.Store(true)
+				}
+			}
 			recovery, warning := undecryptableWarning(v)
 			a.emitWarning("undecryptable_message", warning,
 				map[string]any{

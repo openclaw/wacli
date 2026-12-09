@@ -567,7 +567,11 @@ func (d *DB) GetMessage(chatJID, msgID string) (Message, error) {
 	if err != nil {
 		return Message{}, err
 	}
-	return messageFromGetRow(row), nil
+	messages := []Message{messageFromGetRow(row)}
+	if err := attachMessageDiagnostics(d.readQuery(), messages); err != nil {
+		return Message{}, err
+	}
+	return messages[0], nil
 }
 
 func (d *DB) CountMessages() (int64, error) {
@@ -668,6 +672,9 @@ func (d *DB) MessageContext(chatJID, msgID string, before, after int) ([]Message
 	out = append(out, beforeMessages...)
 	out = append(out, target)
 	out = append(out, afterMessages...)
+	if err := attachMessageDiagnostics(d.readQuery(), out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -723,7 +730,14 @@ func scanMessagesFrom(db queryRows, ranked bool, query string, args ...any) ([]M
 		}
 		out = append(out, m)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	if err := attachMessageDiagnostics(db, out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func messageFromGetRow(row storedb.GetMessageRow) Message {

@@ -27,6 +27,7 @@ func (d *DB) HistoricalLIDJIDs() ([]string, error) {
  UNION SELECT user_jid FROM group_member_labels WHERE user_jid GLOB '*@lid'
 		UNION
 		SELECT chat_jid FROM label_associations WHERE chat_jid GLOB '*@lid'
+ UNION SELECT chat_jid FROM message_diagnostics WHERE chat_jid GLOB '*@lid'
 		UNION
 		SELECT chat_jid FROM messages WHERE chat_jid GLOB '*@lid'
 		UNION
@@ -126,6 +127,9 @@ func (d *DB) MigrateLIDToPN(lidJID, pnJID string) error {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE change_state SET suppress=1 WHERE id=1`); err != nil {
+		return err
+	}
+	if err := migrateDiagnosticIdentity(tx, lidJID, pnJID); err != nil {
 		return err
 	}
 	if err := migrateLIDMessagesToPN(tx, lidJID, pnJID); err != nil {
