@@ -261,3 +261,24 @@ from text. Deletion/revocation and payload purge clear it, and later replay cann
 restore it to a tombstone. Chat identity reconciliation carries metadata only
 when it matches the selected message version and body; mentioned JIDs themselves preserve
 the original protocol identity for reliable offline resolution.
+## Previous edited text
+
+`wacli --read-only --json messages edits --chat JID --id ID` returns up to 20
+retained previous text/caption versions, newest replacement first. The current
+body remains in normal message output. History begins when this version observes
+an accepted content edit; it cannot recover bodies already overwritten by older
+versions. Identical replay and rejected stale edits do not create versions.
+
+Each revision records the previous `text` and `media_caption`, `version_at`, and
+`replaced_at` (Unix seconds). Each text field is limited to 16,384 Unicode
+characters; `truncated: true` reports when either field exceeded that limit.
+History contains no media files, raw payloads, or snapshots of reactions/receipts.
+It is read locally and is not added to full-text search or the content-free change
+journal. Local and received edits use the same transactional capture.
+
+Deleting or revoking the message clears all retained revisions, even when the
+current tombstone retains content. Payload purge and physical deletion also clear
+them, and replay cannot recreate history for a tombstone. Chat identity merges
+carry revisions and enforce the same 20-version bound without creating synthetic
+edits. SQLite files and backups may retain old pages; this is a logical retention
+policy, not a secure-erasure guarantee.

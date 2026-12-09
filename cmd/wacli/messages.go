@@ -18,6 +18,7 @@ func newMessagesCmd(flags *rootFlags) *cobra.Command {
 	cmd.AddCommand(newMessagesPurgeCmd(flags))
 	cmd.AddCommand(newMessagesRevokeCmd(flags))
 	cmd.AddCommand(newMessagesEditCmd(flags))
+	cmd.AddCommand(newMessagesEditsCmd(flags))
 	cmd.AddCommand(newMessagesForwardCmd(flags))
 	return cmd
 }

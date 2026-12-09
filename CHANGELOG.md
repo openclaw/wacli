@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Messages: retain up to 20 previous text/caption versions for offline `messages edits`, with bounded fields and deletion/purge cleanup. Thanks @kk-spartans (#515).
+
 - Messages: retain ordered received mention metadata, distinguish unknown from empty coverage, and clear stale metadata after edits or purge. Thanks @carlosrve (#548).
 
 - Messages: expose bounded, content-free unreadable-message diagnostics with readable-redelivery and purge cleanup. Thanks @dueiriel (#595).

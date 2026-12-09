@@ -132,6 +132,9 @@ func (d *DB) MigrateLIDToPN(lidJID, pnJID string) error {
 	if err := migrateDiagnosticIdentity(tx, lidJID, pnJID); err != nil {
 		return err
 	}
+	if err := migrateEditHistoryIdentity(tx, lidJID, pnJID); err != nil {
+		return err
+	}
 	if err := migrateLIDMessagesToPN(tx, lidJID, pnJID); err != nil {
 		return err
 	}
