@@ -125,3 +125,24 @@ wacli sync --follow --stale-threshold 2m --events 2>events.ndjson
 wacli sync --follow --webhook https://example.com/wacli --webhook-secret "$WACLI_WEBHOOK_SECRET"
 wacli sync --follow --webhook https://example.com/wacli --webhook-events message,receipt,chat_presence
 ```
+
+## On-demand transport health
+
+`wacli --read-only --json sync health` asks the running `sync --follow` process
+for one authenticated server round trip using its existing connection. It never
+opens a second session or the app database. It bypasses the send queue and does
+not consume a paced send slot. The command fails if no responsive daemon exists.
+
+The complete request has a five-second maximum, or the shorter global
+`--timeout`. Success returns `version: 1`, the request's random `nonce`, a
+nonzero `connection_generation`, and `scope: "transport"`. A reply with a missing
+or mismatched field is rejected. Each request performs a fresh IQ query without
+retrying across a connection change; results are neither persisted nor cached.
+Disconnect, logout, replacement, shutdown, timeout, and IQ error all fail the
+probe. Only one probe may be outstanding; a concurrent probe fails immediately.
+If SDK work outlives its caller deadline, it retains that slot until it finishes.
+Upgrade and restart an older sync process to enable it.
+
+This checks transport liveness at that instant, not archive completeness,
+backlog drainage, or whether every message has been committed. It sends no chat
+message, read receipt, or presence update and does not change send spacing.
