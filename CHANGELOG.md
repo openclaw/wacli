@@ -2,20 +2,17 @@
 
 ## Unreleased
 
+## 0.28.0 - 2026-12-08
+
+**Highlights:** wait offline for new messages, inspect previous edits and observed labels, probe a running sync, and restore Linux compatibility with baseline x86-64 CPUs.
+
 - Messages: add insertion-only offline `messages wait` with durable checkpoints and local-send exclusion recorded before transmission. Thanks @1yakub (#598).
-
 - Sync: add an on-demand, bounded authenticated transport health probe over the running daemon connection. Thanks @dbrans-bot (#531).
-
 - Messages: retain up to 20 previous text/caption versions for offline `messages edits`, with bounded fields and deletion/purge cleanup. Thanks @kk-spartans (#515).
-
 - Messages: retain ordered received mention metadata, distinguish unknown from empty coverage, and clear stale metadata after edits or purge. Thanks @carlosrve (#548).
-
 - Messages: expose bounded, content-free unreadable-message diagnostics with readable-redelivery and purge cleanup. Thanks @dueiriel (#595).
-
 - Groups: retain observed participant member labels with explicit unknown/cleared states, timestamp ordering and participant-scoped output. Thanks @tkothe (#563).
-
 - Lists: expose observed WhatsApp labels and chat/message associations with offline `labels list` and `labels show`, preserving removals and reporting partial coverage. Thanks @betobetico (#394).
-
 - Messages: preserve explicit mentions in edits with `messages edit --mention`, including delegation to a running sync; older sync processes reject mention edits with an upgrade hint. Thanks @brandon-julio-t (#603, #604).
 - Accounts: support `WACLI_CONFIG` to relocate the account config independently of store overrides, preserving relative store paths. Thanks @repoles (#426).
 - Messages: extract searchable text from rich responses in live and history sync, including Meta AI replies. Thanks @ImLukeF and @greenido (#582, #591).
@@ -27,6 +24,8 @@
 - Send: accept caller-provided voice-note duration and waveform, report missing probes, and reject metadata sends on older sync processes. Thanks @larskluge (#562).
 - Groups: add pictures, join-approval and member-add controls, and community group listing/linking. Thanks @muriloprataviera (#479).
 - Media: stream direct downloads with bounded memory and allow an explicit download cap up to 2 GiB, including delegated and phone-retry downloads. Thanks @GabrielRiosZ7 (#597).
+
+- Linux: restore baseline x86-64 compatibility in release archives through the shared Ubuntu 24.04 CGO build and pre-publication ISA checks. Thanks @Tosko4 (#581; openclaw/release-workflows#101).
 
 ## 0.27.0 - 2026-12-05
 
