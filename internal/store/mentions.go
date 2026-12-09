@@ -8,7 +8,11 @@ import (
 )
 
 func migrateMentions(d *DB) error {
-	_, err := d.sql.Exec(`CREATE TABLE IF NOT EXISTS message_mentions (
+	exists, err := d.tableExists("messages")
+	if err != nil || !exists {
+		return err
+	}
+	_, err = d.sql.Exec(`CREATE TABLE IF NOT EXISTS message_mentions (
  chat_jid TEXT NOT NULL,msg_id TEXT NOT NULL,jids TEXT NOT NULL,PRIMARY KEY(chat_jid,msg_id));
  CREATE TRIGGER IF NOT EXISTS message_mentions_delete AFTER DELETE ON messages BEGIN
  DELETE FROM message_mentions WHERE chat_jid=old.chat_jid AND msg_id=old.msg_id; END;
