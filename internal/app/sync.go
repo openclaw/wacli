@@ -79,6 +79,7 @@ type SyncOptions struct {
 	WebhookAllowPrivate bool
 	WebhookEvents       SyncWebhookEventSet // nil = messages only
 	afterHistorySync    func(*events.HistorySync)
+	ExcludeDisappearing bool // drop disappearing and view-once messages (and edits/revokes of unstored ones) before anything is stored
 }
 
 type SyncResult struct {

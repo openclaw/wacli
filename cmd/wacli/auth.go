@@ -18,15 +18,16 @@ import (
 )
 
 type authOptions struct {
-	follow         bool
-	idleExit       time.Duration
-	downloadMedia  bool
-	qrFormat       string
-	phone          string
-	historyDays    int
-	historyPerChat int
-	fullHistory    bool
-	historySizeMB  int
+	follow              bool
+	idleExit            time.Duration
+	downloadMedia       bool
+	excludeDisappearing bool
+	qrFormat            string
+	phone               string
+	historyDays         int
+	historyPerChat      int
+	fullHistory         bool
+	historySizeMB       int
 }
 
 type validatedAuthOptions struct {
@@ -70,6 +71,7 @@ func newAuthCmd(flags *rootFlags) *cobra.Command {
 func addAuthFlags(cmd *cobra.Command, opts *authOptions) {
 	cmd.Flags().BoolVar(&opts.follow, "follow", false, "keep syncing after auth")
 	cmd.Flags().DurationVar(&opts.idleExit, "idle-exit", 30*time.Second, "exit after being idle (bootstrap/once modes)")
+	cmd.Flags().BoolVar(&opts.excludeDisappearing, "exclude-disappearing", false, "never store disappearing or view-once messages (dropped before persistence)")
 	cmd.Flags().BoolVar(&opts.downloadMedia, "download-media", false, "download media in the background during sync")
 	cmd.Flags().StringVar(&opts.qrFormat, "qr-format", "terminal", "QR output format: terminal or text")
 	cmd.Flags().StringVar(&opts.phone, "phone", "", "pair by phone number instead of QR code")
@@ -113,19 +115,20 @@ func runAuth(flags *rootFlags, opts authOptions) (appPkg.SyncResult, error) {
 		fmt.Fprintln(os.Stderr, "Starting authentication…")
 	}
 	return a.Sync(ctx, appPkg.SyncOptions{
-		Mode:            mode,
-		AllowQR:         true,
-		DownloadMedia:   opts.downloadMedia,
-		RefreshContacts: true,
-		RefreshGroups:   true,
-		RefreshChannels: true,
-		IdleExit:        opts.idleExit,
-		OnQRCode:        authQRWriter(validated.qrFormat, os.Stdout, os.Stderr, a.Events()),
-		PairPhoneNumber: validated.pairPhone,
-		OnPairCode:      authPairCodeWriter(validated.pairPhone, os.Stderr, a.Events()),
-		MaxMessages:     maxMessages,
-		MaxDBSizeBytes:  maxDBSize,
-		WarnNoLimits:    true,
+		Mode:                mode,
+		AllowQR:             true,
+		DownloadMedia:       opts.downloadMedia,
+		ExcludeDisappearing: opts.excludeDisappearing,
+		RefreshContacts:     true,
+		RefreshGroups:       true,
+		RefreshChannels:     true,
+		IdleExit:            opts.idleExit,
+		OnQRCode:            authQRWriter(validated.qrFormat, os.Stdout, os.Stderr, a.Events()),
+		PairPhoneNumber:     validated.pairPhone,
+		OnPairCode:          authPairCodeWriter(validated.pairPhone, os.Stderr, a.Events()),
+		MaxMessages:         maxMessages,
+		MaxDBSizeBytes:      maxDBSize,
+		WarnNoLimits:        true,
 	})
 }
 

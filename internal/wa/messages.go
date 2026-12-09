@@ -100,6 +100,7 @@ type ParsedMessage struct {
 	Starred          bool
 	Edited           bool
 	Revoked          bool
+	Disappearing     bool // ephemeral/view-once envelope or a non-zero ContextInfo expiration; see isDisappearing
 	Call             *ParsedCallEvent
 	// UnhandledPayload names the populated waE2E.Message field when parsing
 	// extracted no content at all. Empty when the message was understood.
@@ -124,8 +125,32 @@ func ParseLiveMessage(evt *events.Message) ParsedMessage {
 		applyDeviceSentDestination(evt.Info.DeviceSentMeta.DestinationJID, &msg)
 	}
 
+	msg.Disappearing = isDisappearing(evt)
 	markUnhandledPayload(extractWAProto(evt.Message, &msg), &msg)
 	return msg
+}
+
+// isDisappearing reports whether an unwrapped message is disappearing or view-once: it came in an ephemeral or view-once
+// envelope, or any of its content carries a non-zero ContextInfo expiration (how a chat's disappearing timer is applied).
+func isDisappearing(evt *events.Message) bool {
+	if evt.IsEphemeral || evt.IsViewOnce || evt.IsViewOnceV2 || evt.IsViewOnceV2Extension {
+		return true
+	}
+	if evt.Message == nil {
+		return false
+	}
+	found := false
+	evt.Message.ProtoReflect().Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+		if fd.Message() == nil || fd.IsList() || fd.IsMap() {
+			return true
+		}
+		if c, ok := v.Message().Interface().(interface{ GetContextInfo() *waE2E.ContextInfo }); ok && c.GetContextInfo().GetExpiration() > 0 {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
 }
 
 func ParseHistoryMessage(chatJID string, hist *waProto.WebMessageInfo) ParsedMessage {
@@ -167,6 +192,7 @@ func ParseHistoryMessage(chatJID string, hist *waProto.WebMessageInfo) ParsedMes
 		if evt.IsEdit {
 			pm.Edited = true
 		}
+		pm.Disappearing = isDisappearing(evt) || hist.GetEphemeralDuration() > 0
 		markUnhandledPayload(extractWAProto(evt.Message, &pm), &pm)
 	}
 	return pm
