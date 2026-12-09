@@ -25,6 +25,8 @@ func (d *DB) HistoricalLIDJIDs() ([]string, error) {
 	rows, err := d.sql.Query(`
 		SELECT jid FROM chats WHERE jid GLOB '*@lid'
 		UNION
+		SELECT chat_jid FROM label_associations WHERE chat_jid GLOB '*@lid'
+		UNION
 		SELECT chat_jid FROM messages WHERE chat_jid GLOB '*@lid'
 		UNION
 		SELECT sender_jid FROM messages WHERE sender_jid GLOB '*@lid'
@@ -106,6 +108,15 @@ func (d *DB) MigrateLIDToPN(lidJID, pnJID string) error {
 		return err
 	}
 	if err := migrateLIDChatArchive(tx, lidJID, pnJID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO label_associations(label_id,chat_jid,msg_id,labeled,updated_at)
+		SELECT label_id,?,msg_id,labeled,updated_at FROM label_associations WHERE chat_jid=?
+		ON CONFLICT(label_id,chat_jid,msg_id) DO UPDATE SET labeled=excluded.labeled,updated_at=excluded.updated_at
+		WHERE excluded.updated_at>label_associations.updated_at`, pnJID, lidJID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM label_associations WHERE chat_jid=?`, lidJID); err != nil {
 		return err
 	}
 	// Record reconciliation once, in the same transaction as the identity merge.
