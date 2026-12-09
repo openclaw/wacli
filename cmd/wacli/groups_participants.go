@@ -58,13 +58,17 @@ their local participant snapshots.`,
 			}
 
 			w := newTableWriter(os.Stdout)
-			fmt.Fprintln(w, "USER JID\tROLE\tUPDATED")
+			fmt.Fprintln(w, "USER JID\tROLE\tLABEL\tUPDATED")
 			for _, p := range participants {
 				updated := "-"
 				if !p.UpdatedAt.IsZero() {
 					updated = p.UpdatedAt.Local().Format("2006-01-02 15:04:05")
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\n", p.UserJID, p.Role, updated)
+				label := "-"
+				if p.Label != nil {
+					label = *p.Label
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", p.UserJID, p.Role, label, updated)
 			}
 			return w.Flush()
 		},

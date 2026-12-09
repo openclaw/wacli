@@ -24,6 +24,7 @@ type MessageLocalMedia struct {
 func (d *DB) HistoricalLIDJIDs() ([]string, error) {
 	rows, err := d.sql.Query(`
 		SELECT jid FROM chats WHERE jid GLOB '*@lid'
+ UNION SELECT user_jid FROM group_member_labels WHERE user_jid GLOB '*@lid'
 		UNION
 		SELECT chat_jid FROM label_associations WHERE chat_jid GLOB '*@lid'
 		UNION
@@ -134,6 +135,9 @@ func (d *DB) MigrateLIDToPN(lidJID, pnJID string) error {
 		return err
 	}
 	if err := migrateLIDSenderToPN(tx, lidJID, pnJID); err != nil {
+		return err
+	}
+	if err := migrateMemberLabelIdentity(tx, lidJID, pnJID); err != nil {
 		return err
 	}
 	if err := migrateLIDGroupIdentitiesToPN(tx, lidJID, pnJID); err != nil {

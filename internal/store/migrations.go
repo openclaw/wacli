@@ -49,6 +49,7 @@ var schemaMigrations = []migration{
 	{version: 33, name: "ordered chat auto-unarchive", up: migrateChatAutoUnarchive},
 	{version: 40, name: "message content freshness timestamp", up: migrateMessageContentTimestamp},
 	{version: 41, name: "observed WhatsApp Lists", up: migrateLabels},
+	{version: 42, name: "group member labels", up: migrateMemberLabels},
 }
 
 // Zero leaves legacy rows' existing timestamp as their freshness watermark.

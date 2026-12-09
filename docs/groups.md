@@ -87,3 +87,20 @@ wacli groups invite link get --jid 123456789@g.us
 wacli groups join --code AbCdEfGhIjK
 wacli groups prune --dry-run
 ```
+
+## Member labels
+
+`groups participants list --json` includes `label` and `label_updated_at` from
+the latest observed per-group member label. Both are null when unknown; an
+explicit empty label is `""`. `label_updated_at` preserves WhatsApp's numeric
+label timestamp. A newer timestamp wins; equal or older observations and missing
+fields do not overwrite a known label.
+
+Labels come from history participants and message context during sync/backfill.
+`groups refresh` does not supply labels, so participant snapshot replacement
+preserves the separate label cache. A label never creates a participant in the
+list. Departed members' cached labels remain hidden and can reappear if they
+rejoin; deleting the local group/chat removes its cache. LID-to-phone identity
+reconciliation retains the newest label. Reads stay offline, and older stores
+report unknown labels until synced by a version that records them. This does not
+change labels remotely or add them to message text.

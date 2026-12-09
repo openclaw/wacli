@@ -36,10 +36,12 @@ type Group struct {
 }
 
 type GroupParticipant struct {
-	GroupJID  string    `json:"group_jid"`
-	UserJID   string    `json:"user_jid"`
-	Role      string    `json:"role"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Label          *string   `json:"label"`
+	LabelUpdatedAt *int64    `json:"label_updated_at"`
+	GroupJID       string    `json:"group_jid"`
+	UserJID        string    `json:"user_jid"`
+	Role           string    `json:"role"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 type MediaDownloadInfo struct {
