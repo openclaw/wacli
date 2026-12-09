@@ -12,7 +12,11 @@ type MessageRevision struct {
 }
 
 func migrateEditHistory(d *DB) error {
-	_, err := d.sql.Exec(`CREATE TABLE IF NOT EXISTS message_edit_history (
+	exists, err := d.tableExists("messages")
+	if err != nil || !exists {
+		return err
+	}
+	_, err = d.sql.Exec(`CREATE TABLE IF NOT EXISTS message_edit_history (
  id INTEGER PRIMARY KEY AUTOINCREMENT,chat_jid TEXT NOT NULL,msg_id TEXT NOT NULL,
  version_at INTEGER NOT NULL,replaced_at INTEGER NOT NULL,text TEXT NOT NULL,media_caption TEXT NOT NULL,truncated INTEGER NOT NULL);
  CREATE INDEX IF NOT EXISTS message_edit_history_key ON message_edit_history(chat_jid,msg_id,id);
