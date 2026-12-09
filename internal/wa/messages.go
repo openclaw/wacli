@@ -74,6 +74,7 @@ type PollAddOptionRef struct {
 }
 
 type ParsedMessage struct {
+	MemberLabel      *waE2E.MemberLabel `json:"-"`
 	Chat             types.JID
 	ID               string
 	SenderJID        string
@@ -279,6 +280,7 @@ func extractWAProto(m *waProto.Message, pm *ParsedMessage) *waProto.Message {
 	extractAlbum(m, pm)
 
 	if ctx := contextInfoForMessage(m); ctx != nil {
+		pm.MemberLabel = ctx.GetMemberLabel()
 		if id := strings.TrimSpace(ctx.GetStanzaID()); id != "" {
 			pm.ReplyToID = id
 		}

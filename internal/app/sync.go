@@ -584,6 +584,9 @@ func (a *App) storeParsedMessage(ctx context.Context, pm wa.ParsedMessage, optio
 	}); err != nil {
 		return err
 	}
+	if err := a.storeMemberLabel(ctx, pm.Chat, senderJID, pm.MemberLabel); err != nil {
+		return err
+	}
 	a.warnUnhandledPayload(pm)
 	if pm.Location != nil {
 		if err := a.db.UpsertMessageLocation(store.MessageLocation{

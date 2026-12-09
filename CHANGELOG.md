@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Groups: retain observed participant member labels with explicit unknown/cleared states, timestamp ordering and participant-scoped output. Thanks @tkothe (#563).
+
 - Lists: expose observed WhatsApp labels and chat/message associations with offline `labels list` and `labels show`, preserving removals and reporting partial coverage. Thanks @betobetico (#394).
 
 - Messages: preserve explicit mentions in edits with `messages edit --mention`, including delegation to a running sync; older sync processes reject mention edits with an upgrade hint. Thanks @brandon-julio-t (#603, #604).

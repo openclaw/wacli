@@ -766,6 +766,14 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 		if chatID == "" {
 			continue
 		}
+		if err := a.storeHistoryMemberLabels(ctx, conv); err != nil {
+			a.emitWarning("member_label_store_failed", err.Error(), nil)
+			for _, limit := range limits {
+				if limit != nil {
+					limit.persistenceFailed.Store(true)
+				}
+			}
+		}
 		a.storeHistoryUnreadCount(ctx, chatID, conv)
 		var pendingPolls []historyPollSideEffect
 		for _, m := range conv.Messages {
