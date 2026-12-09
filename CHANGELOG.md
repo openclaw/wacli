@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Lists: expose observed WhatsApp labels and chat/message associations with offline `labels list` and `labels show`, preserving removals and reporting partial coverage. Thanks @betobetico (#394).
+
 - Messages: preserve explicit mentions in edits with `messages edit --mention`, including delegation to a running sync; older sync processes reject mention edits with an upgrade hint. Thanks @brandon-julio-t (#603, #604).
 - Accounts: support `WACLI_CONFIG` to relocate the account config independently of store overrides, preserving relative store paths. Thanks @repoles (#426).
 - Messages: extract searchable text from rich responses in live and history sync, including Meta AI replies. Thanks @ImLukeF and @greenido (#582, #591).
