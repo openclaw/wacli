@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Messages: add insertion-only offline `messages wait` with durable checkpoints and local-send exclusion recorded before transmission. Thanks @1yakub (#598).
+
 - Sync: add an on-demand, bounded authenticated transport health probe over the running daemon connection. Thanks @dbrans-bot (#531).
 
 - Messages: retain up to 20 previous text/caption versions for offline `messages edits`, with bounded fields and deletion/purge cleanup. Thanks @kk-spartans (#515).

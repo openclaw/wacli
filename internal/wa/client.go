@@ -25,7 +25,8 @@ import (
 )
 
 type Options struct {
-	StorePath string
+	RecordSendIntent func(context.Context, types.JID, types.MessageID) error
+	StorePath        string
 	// The application owns durable, account-scoped key recovery metadata.
 	KeyStateStore AppStateKeyStateStore
 }

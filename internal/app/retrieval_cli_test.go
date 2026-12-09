@@ -875,12 +875,12 @@ func TestRetrievalStage2CLI(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	for _, name := range []string{"retrieval_messages_insert", "retrieval_messages_update", "retrieval_messages_delete", "changes_payload_purge"} {
+	for _, name := range []string{"retrieval_messages_insert", "retrieval_messages_update", "retrieval_messages_delete", "changes_payload_purge", "message_arrival_record"} {
 		if _, e = db.Exec("DROP TRIGGER " + name); e != nil {
 			t.Fatal(e)
 		}
 	}
-	if _, e = db.Exec(`DROP TABLE message_changes; DROP TABLE change_state;DELETE FROM schema_migrations WHERE version=31;
+	if _, e = db.Exec(`DROP TABLE message_changes; DROP TABLE change_state;DELETE FROM schema_migrations WHERE version IN (31,46);
  INSERT INTO chats(jid,kind) VALUES('123@s.whatsapp.net','dm');
  WITH RECURSIVE nums(n) AS(SELECT 1 UNION ALL SELECT n+1 FROM nums WHERE n<100001)
  INSERT INTO messages(chat_jid,msg_id,ts,from_me,text) SELECT '123@s.whatsapp.net',printf('cap%d',n),1,0,'cap secret' FROM nums;`); e != nil {
