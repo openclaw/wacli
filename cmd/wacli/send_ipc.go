@@ -32,6 +32,8 @@ const (
 var errSendDelegateUnavailable = errors.New("send delegate unavailable")
 
 type sendDelegateRequest struct {
+	HealthVersion        int      `json:"health_version,omitempty"`
+	HealthNonce          string   `json:"health_nonce,omitempty"`
 	Version              int      `json:"version"`
 	Kind                 string   `json:"kind"`
 	JID                  string   `json:"jid,omitempty"`
@@ -102,6 +104,7 @@ type sendDelegateRequest struct {
 }
 
 type sendDelegateResponse struct {
+	Health         *syncHealthResult    `json:"health,omitempty"`
 	OK             bool                 `json:"ok"`
 	Error          string               `json:"error,omitempty"`
 	ErrorCode      string               `json:"error_code,omitempty"`
@@ -152,7 +155,7 @@ func delegateSend(ctx context.Context, flags *rootFlags, req sendDelegateRequest
 	if parentDeadline, ok := ctx.Deadline(); ok && parentDeadline.Before(deadline) {
 		deadline = parentDeadline
 	}
-	if req.Kind == mediaDownloadKind {
+	if req.Kind == mediaDownloadKind || req.Kind == syncHealthKind {
 		// DialContext alone does not cancel an established socket. Closing it
 		// wakes a blocked read and tells the owner to cancel this media request.
 		stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
@@ -170,6 +173,9 @@ func delegateSend(ctx context.Context, flags *rootFlags, req sendDelegateRequest
 		}
 		var netErr net.Error
 		if errors.As(err, &netErr) && netErr.Timeout() {
+			if req.Kind == syncHealthKind {
+				return sendDelegateResponse{}, fmt.Errorf("sync health timed out: %w", err)
+			}
 			if req.Kind == mediaDownloadKind {
 				return sendDelegateResponse{}, fmt.Errorf("no recovery reply before the timeout; check the exact verified local file before retrying: %w", err)
 			}
@@ -324,7 +330,7 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 		writeDelegateResult(conn, requestCtx, req, resp, err)
 		return
 	}
-	if req.Kind == presenceSubscribeKind || req.Kind == profilePictureInfoKind {
+	if req.Kind == presenceSubscribeKind || req.Kind == profilePictureInfoKind || req.Kind == syncHealthKind {
 		// Watching presence puts nothing in a chat, and it may wait for an
 		// answer: it neither queues behind sends nor takes a paced send slot,
 		// but it keeps the same budget.
@@ -401,6 +407,12 @@ func executeDelegatedSend(parent context.Context, a *app.App, req sendDelegateRe
 	defer cancel()
 
 	switch req.Kind {
+	case syncHealthKind:
+		client, ok := a.WA().(syncHealthClient)
+		if !ok {
+			return sendDelegateResponse{}, fmt.Errorf("sync transport health is unavailable; upgrade and restart sync")
+		}
+		return executeSyncHealth(ctx, client, req), nil
 	case profilePictureInfoKind:
 		return executeProfilePictureInfo(ctx, a.WA(), req), nil
 	case sendStatusKind:
