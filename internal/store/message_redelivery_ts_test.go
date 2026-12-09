@@ -270,7 +270,7 @@ func TestRedeliveryMigrationPreservesLegacyRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	upsertRedelivery(t, db, p)
-	if _, err := db.sql.Exec(`ALTER TABLE messages DROP COLUMN content_ts; DELETE FROM schema_migrations WHERE version = 40`); err != nil {
+	if _, err := db.sql.Exec(`DROP TRIGGER message_edit_history_capture; ALTER TABLE messages DROP COLUMN content_ts; DELETE FROM schema_migrations WHERE version IN (40, 45)`); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
