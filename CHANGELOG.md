@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Messages: expose bounded, content-free unreadable-message diagnostics with readable-redelivery and purge cleanup. Thanks @dueiriel (#595).
+
 - Groups: retain observed participant member labels with explicit unknown/cleared states, timestamp ordering and participant-scoped output. Thanks @tkothe (#563).
 
 - Lists: expose observed WhatsApp labels and chat/message associations with offline `labels list` and `labels show`, preserving removals and reporting partial coverage. Thanks @betobetico (#394).

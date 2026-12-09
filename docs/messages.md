@@ -215,3 +215,31 @@ wacli messages forward --chat 1234567890@s.whatsapp.net --id ABC123 --to "Family
 ```
 
 Raw message text, captions, and explicit edits retain their original whitespace in stored records and JSON output. Human display text remains normalized. Content trimmed by an older version cannot be reconstructed from the local store alone.
+
+## Unreadable-message diagnostics
+
+Newly observed unreadable events and unhandled payloads can add a `diagnostic`
+object to read-only message JSON: `kind`, `detail`, and `observed_at` (Unix
+seconds). Kinds distinguish `unavailable`, `undecryptable`, `protocol`, and
+`unhandled_payload`. An omitted object means no retained classification; a
+`(message)` placeholder alone never proves a decryption failure.
+
+The store retains one content-free classification per chat/message identity,
+with details capped at 160 characters, for up to seven days and 1,000 identities
+per account. Trimming occurs on diagnostic writes; expired entries are hidden
+on reads. No raw payload, ciphertext, or message body is retained in diagnostics.
+A failure can be recorded before a message row exists; it appears on message
+output only if a matching row arrives. No placeholder is manufactured solely
+for a failure notification. Older stores and older events remain unclassified.
+
+A later readable copy updates the existing message identity and clears its
+diagnostic. Late failure notifications cannot reclassify readable or deleted
+messages. Local deletion, revocation, and payload purge remove the diagnostic;
+LID reconciliation moves it to the canonical identity. These records are
+operational hints, not an audit trail or a guarantee of completeness.
+
+WhatsApp may automatically request a retry where the failure permits one.
+There is no targeted existing-session command guaranteed to recover unreadable
+text. `history backfill` requests older history from a stored anchor; it cannot
+promise repair of a newer unreadable placeholder, and diagnostics contain no
+recoverable plaintext.
