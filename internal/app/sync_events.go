@@ -632,11 +632,14 @@ func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *ev
 	}
 	observedArchiveMS, observedSettingMS, archiveDisabled := a.observedArchiveBoundary(ctx, v.Info.Chat)
 	var ok bool
+	// decryptSecretEdit replaces the event, so read what the envelopes said first.
+	disappearing := v.IsEphemeral || v.IsViewOnce || v.IsViewOnceV2 || v.IsViewOnceV2Extension
 	v, ok = a.decryptSecretEdit(ctx, v)
 	if !ok {
 		return
 	}
 	pm := wa.ParseLiveMessage(v)
+	pm.Disappearing = pm.Disappearing || disappearing
 	if opts.ExcludeDisappearing && (pm.Disappearing || a.orphanMutation(ctx, pm)) {
 		return
 	}
@@ -800,10 +803,8 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 			if pm.ID == "" || pm.Chat.IsEmpty() {
 				continue
 			}
-			if opts.ExcludeDisappearing && (pm.Disappearing || a.orphanMutation(ctx, pm)) {
-				continue
-			}
 			unwrapped := (&events.Message{RawMessage: m.Message.GetMessage()}).UnwrapRaw()
+			disappearing := pm.Disappearing // the envelope's verdict, kept across the decrypted replacement below
 			if isSecretEdit(unwrapped.Message) {
 				evt, err := a.wa.ParseWebMessage(pm.Chat, m.Message)
 				if err != nil {
@@ -819,6 +820,7 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 					continue
 				}
 				pm = wa.ParseLiveMessage(evt)
+				pm.Disappearing = pm.Disappearing || disappearing
 			}
 			var pollEvt *events.Message
 			if normalized, evt, ok := a.normalizeHistoryPollMessage(pm, m.Message); ok {
@@ -836,6 +838,9 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 				} else {
 					a.decryptEncryptedReaction(ctx, &pm, evt)
 				}
+			}
+			if opts.ExcludeDisappearing && (pm.Disappearing || a.orphanMutation(ctx, pm)) {
+				continue // decided on the final, decrypted and normalized message
 			}
 			storedPM := pm
 			storedPM.UnhandledPayload = ""
