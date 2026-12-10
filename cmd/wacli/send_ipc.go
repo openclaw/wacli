@@ -85,6 +85,11 @@ type sendDelegateRequest struct {
 	Phonebook            bool     `json:"phonebook,omitempty"`
 	ChatStateAction      string   `json:"chat_state_action,omitempty"`
 	MuteDurationMS       int64    `json:"mute_duration_ms,omitempty"`
+	LabelAction          string   `json:"label_action,omitempty"`
+	LabelID              string   `json:"label_id,omitempty"`
+	LabelRef             string   `json:"label_ref,omitempty"`
+	LabelName            *string  `json:"label_name,omitempty"`
+	LabelColor           *int32   `json:"label_color,omitempty"`
 	Users                []string `json:"users,omitempty"`
 	GroupAnnounceOnly    bool     `json:"group_announce_only,omitempty"`
 	GroupLocked          bool     `json:"group_locked,omitempty"`
@@ -133,6 +138,7 @@ type sendDelegateResponse struct {
 	Media          *mediaDownloadResult `json:"media,omitempty"`
 	Group          *types.GroupInfo     `json:"group,omitempty"`
 	Link           string               `json:"link,omitempty"`
+	LabelWrite     *labelWriteResult    `json:"label_write,omitempty"`
 }
 
 type sendDelegateExecutor func(context.Context, sendDelegateRequest) (sendDelegateResponse, error)
@@ -319,7 +325,7 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 		_ = json.NewEncoder(conn).Encode(resp)
 		return
 	}
-	if req.Kind == chatStateKind || req.Kind == contactsSaveKind {
+	if req.Kind == chatStateKind || req.Kind == contactsSaveKind || req.Kind == labelEditKind || req.Kind == labelChatKind {
 		// The app-state coordinator owns these writes; recovery must not hold
 		// the message-send queue (#454).
 		if requestCtx.Err() != nil {
@@ -466,6 +472,8 @@ func executeDelegatedSend(parent context.Context, a *app.App, req sendDelegateRe
 		return executeDelegatedChatState(ctx, a, req)
 	case contactsSaveKind:
 		return executeDelegatedContactsSave(ctx, a, req)
+	case labelEditKind, labelChatKind:
+		return executeDelegatedLabelWrite(ctx, a, req)
 	case groupCreateKind:
 		// Group operations share the serialized send queue and its pacing:
 		// they are wire requests like sends, and the caller's deadline still

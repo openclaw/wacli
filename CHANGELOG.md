@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Lists: add `chats label` / `chats unlabel` and `labels create`, `labels edit` and `labels delete`, sent as app-state writes after a pre-write sync and delegated to a running `sync --follow`; edits resend every observed field, and the label cache now keeps predefined IDs and immutability.
+
 ## 0.28.0 - 2026-12-08
 
 **Highlights:** wait offline for new messages, inspect previous edits and observed labels, probe a running sync, and restore Linux compatibility with baseline x86-64 CPUs.

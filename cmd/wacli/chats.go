@@ -30,6 +30,8 @@ func newChatsCmd(flags *rootFlags) *cobra.Command {
 	cmd.AddCommand(newChatsPinCmd(flags, true))
 	cmd.AddCommand(newChatsPinCmd(flags, false))
 	cmd.AddCommand(newChatsMuteCmd(flags))
+	cmd.AddCommand(newChatsLabelCmd(flags, true))
+	cmd.AddCommand(newChatsLabelCmd(flags, false))
 	cmd.AddCommand(newChatsUnmuteCmd(flags))
 	cmd.AddCommand(newChatsMarkReadCmd(flags, true))
 	cmd.AddCommand(newChatsMarkReadCmd(flags, false))

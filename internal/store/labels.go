@@ -3,6 +3,8 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"strconv"
+	"strings"
 )
 
 // Labels are an observed cache, not a complete snapshot of the phone's filters.
@@ -15,6 +17,10 @@ type Label struct {
 	Active     bool   `json:"active"`
 	Deleted    bool   `json:"deleted"`
 	UpdatedAt  int64  `json:"updated_at_ms"`
+	// PredefinedID and Immutable are kept so a rename or recolor can send the
+	// whole label back: an app-state SET replaces every field of the label.
+	PredefinedID int32 `json:"predefined_id,omitempty"`
+	Immutable    bool  `json:"immutable,omitempty"`
 }
 
 type LabelAssociation struct {
@@ -34,15 +40,136 @@ func migrateLabels(d *DB) error {
 	return err
 }
 
+// Rows observed before this migration keep zero/false until the label syncs again.
+func migrateLabelEditFields(d *DB) error {
+	exists, err := d.tableExists("labels")
+	if err != nil || !exists {
+		return err
+	}
+	for _, col := range []struct{ name, ddl string }{
+		{"predefined_id", `ALTER TABLE labels ADD COLUMN predefined_id INTEGER NOT NULL DEFAULT 0`},
+		{"immutable", `ALTER TABLE labels ADD COLUMN immutable INTEGER NOT NULL DEFAULT 0`},
+	} {
+		has, err := d.tableHasColumn("labels", col.name)
+		if err != nil {
+			return err
+		}
+		if has {
+			continue
+		}
+		if _, err := d.sql.Exec(col.ddl); err != nil {
+			return fmt.Errorf("add labels.%s column: %w", col.name, err)
+		}
+	}
+	return nil
+}
+
 func (d *DB) UpsertLabel(l Label) error {
 	if l.ID == "" {
 		return fmt.Errorf("label ID is required")
 	}
-	_, err := d.sql.Exec(`INSERT INTO labels VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+	_, err := d.sql.Exec(`INSERT INTO labels(id,name,color,type,order_index,active,deleted,updated_at,predefined_id,immutable)
+ VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
  name=excluded.name,color=excluded.color,type=excluded.type,order_index=excluded.order_index,
- active=excluded.active,deleted=excluded.deleted,updated_at=excluded.updated_at WHERE excluded.updated_at>=labels.updated_at`,
-		l.ID, l.Name, l.Color, l.Type, l.OrderIndex, l.Active, l.Deleted, l.UpdatedAt)
+ active=excluded.active,deleted=excluded.deleted,updated_at=excluded.updated_at,
+ predefined_id=excluded.predefined_id,immutable=excluded.immutable WHERE excluded.updated_at>=labels.updated_at`,
+		l.ID, l.Name, l.Color, l.Type, l.OrderIndex, l.Active, l.Deleted, l.UpdatedAt, l.PredefinedID, l.Immutable)
 	return err
+}
+
+const labelColumns = `id,name,color,type,order_index,active,deleted,updated_at,predefined_id,immutable`
+
+func scanLabel(row interface{ Scan(...any) error }) (Label, error) {
+	var l Label
+	err := row.Scan(&l.ID, &l.Name, &l.Color, &l.Type, &l.OrderIndex, &l.Active, &l.Deleted, &l.UpdatedAt, &l.PredefinedID, &l.Immutable)
+	return l, err
+}
+
+// GetLabel returns an observed label, deleted or not.
+func (d *DB) GetLabel(id string) (Label, bool, error) {
+	l, err := scanLabel(d.sql.QueryRow(`SELECT `+labelColumns+` FROM labels WHERE id=?`, id))
+	if err == sql.ErrNoRows {
+		return Label{}, false, nil
+	}
+	return l, err == nil, err
+}
+
+// ResolveLabel finds a non-deleted observed label by exact ID, then by
+// case-insensitive name. Several labels with that name are an error.
+func (d *DB) ResolveLabel(ref string) (Label, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return Label{}, fmt.Errorf("label ID or name is required")
+	}
+	labels, err := d.ListLabels()
+	if err != nil {
+		return Label{}, err
+	}
+	for _, l := range labels {
+		if l.ID == ref {
+			return l, nil
+		}
+	}
+	var matches []Label
+	for _, l := range labels {
+		if strings.EqualFold(strings.TrimSpace(l.Name), ref) {
+			matches = append(matches, l)
+		}
+	}
+	switch len(matches) {
+	case 1:
+		return matches[0], nil
+	case 0:
+		return Label{}, fmt.Errorf("no observed label with ID or name %q; run `wacli labels list` (labels appear after sync)", ref)
+	default:
+		ids := make([]string, len(matches))
+		for i, l := range matches {
+			ids[i] = l.ID
+		}
+		return Label{}, fmt.Errorf("label name %q matches IDs %s; pass the exact ID", ref, strings.Join(ids, ", "))
+	}
+}
+
+// NextLabelID returns one past the highest numeric ID ever observed, deleted
+// labels included, and the next order index. With no observed label it fails:
+// an empty cache gives no safe lower bound for a new ID.
+func (d *DB) NextLabelID() (string, int32, error) {
+	exists, err := d.tableExists("labels")
+	if err != nil {
+		return "", 0, err
+	}
+	if !exists {
+		return "", 0, fmt.Errorf("no observed labels; run sync with this version first")
+	}
+	rows, err := d.sql.Query(`SELECT id,order_index FROM labels`)
+	if err != nil {
+		return "", 0, err
+	}
+	defer rows.Close()
+	var maxID int64
+	var maxOrder int32
+	seen := false
+	for rows.Next() {
+		var id string
+		var order int32
+		if err := rows.Scan(&id, &order); err != nil {
+			return "", 0, err
+		}
+		seen = true
+		if n, err := strconv.ParseInt(id, 10, 64); err == nil && n > maxID {
+			maxID = n
+		}
+		if order > maxOrder {
+			maxOrder = order
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", 0, err
+	}
+	if !seen {
+		return "", 0, fmt.Errorf("no observed labels yet; run `wacli sync` until labels appear in `wacli labels list` before creating one")
+	}
+	return strconv.FormatInt(maxID+1, 10), maxOrder + 1, nil
 }
 
 func (d *DB) SetLabelAssociation(id, chat, msg string, labeled bool, timestamp int64) error {
@@ -61,14 +188,14 @@ func (d *DB) ListLabels() ([]Label, error) {
 	if err != nil || !exists {
 		return result, err
 	}
-	rows, err := d.sql.Query(`SELECT id,name,color,type,order_index,active,deleted,updated_at FROM labels WHERE deleted=0 ORDER BY order_index,id`)
+	rows, err := d.sql.Query(`SELECT ` + labelColumns + ` FROM labels WHERE deleted=0 ORDER BY order_index,id`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var l Label
-		if err := rows.Scan(&l.ID, &l.Name, &l.Color, &l.Type, &l.OrderIndex, &l.Active, &l.Deleted, &l.UpdatedAt); err != nil {
+		l, err := scanLabel(rows)
+		if err != nil {
 			return nil, err
 		}
 		result = append(result, l)
