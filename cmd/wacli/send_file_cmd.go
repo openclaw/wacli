@@ -105,6 +105,10 @@ func newSendFileCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
+			thumbnail, err := readThumbnail(thumbnailPath)
+			if err != nil {
+				return err
+			}
 			res, err := runFileSendOperation(ctx, reconnectForSend(a), filePath, func(ctx context.Context) (sendFileOutcome, error) {
 				return sendFile(ctx, a, toJID, filePath, sendFileOptions{
 					filename:      filename,
@@ -116,6 +120,7 @@ func newSendFileCmd(flags *rootFlags) *cobra.Command {
 					ptt:           ptt,
 					maxSize:       maxSize,
 					voice:         voiceMeta,
+					thumbnail:     thumbnail,
 				})
 			})
 			if err != nil {
@@ -139,6 +144,7 @@ func newSendFileCmd(flags *rootFlags) *cobra.Command {
 		},
 	}
 
+	cmd.Flags().StringVar(&thumbnailPath, "thumbnail", "", "JPEG preview attached to a video message (max 32 KiB)")
 	cmd.Flags().StringVar(&to, "to", "", "recipient JID, phone number, or contact/group/chat name")
 	cmd.Flags().IntVar(&pick, "pick", 0, "when --to is ambiguous, pick the Nth match (1-indexed)")
 	cmd.Flags().StringVar(&filePath, "file", "", "path to file")
@@ -187,4 +193,29 @@ func voiceDelegateKind(kind string, seconds *int64, waveform []int) string {
 		return voiceMetadataKind
 	}
 	return kind
+}
+
+// thumbnailPath holds --thumbnail, an optional JPEG preview for video messages.
+var thumbnailPath string
+
+// maxThumbnailBytes is WhatsApp's cap for an inline JPEG preview.
+const maxThumbnailBytes = 32 * 1024
+
+// readThumbnail loads the optional JPEG preview attached to a video message.
+func readThumbnail(path string) ([]byte, error) {
+	if path == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read thumbnail: %w", err)
+	}
+	if len(data) > maxThumbnailBytes {
+		return nil, fmt.Errorf("thumbnail %s is %d bytes, WhatsApp allows %d",
+			path, len(data), maxThumbnailBytes)
+	}
+	if len(data) < 2 || data[0] != 0xFF || data[1] != 0xD8 {
+		return nil, fmt.Errorf("thumbnail %s is not a JPEG", path)
+	}
+	return data, nil
 }

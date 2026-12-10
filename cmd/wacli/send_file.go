@@ -58,6 +58,10 @@ type sendFileOptions struct {
 	// voice is a voice note's length and waveform as the caller measured
 	// them. A part left zero is probed from the file with ffprobe or ffmpeg.
 	voice voiceNoteMetadata
+	// thumbnail is an optional JPEG preview for video messages, so that
+	// clients render a preview before downloading the media.
+	// WhatsApp caps inline thumbnails at 32 KiB.
+	thumbnail []byte
 }
 
 type voiceNoteMetadata struct {
@@ -206,6 +210,9 @@ func sendFile(ctx context.Context, a interface {
 			FileLength:    proto.Uint64(up.FileLength),
 			Mimetype:      proto.String(mimeType),
 			Caption:       proto.String(opts.caption),
+		}
+		if len(opts.thumbnail) > 0 {
+			msg.VideoMessage.JPEGThumbnail = opts.thumbnail
 		}
 	case "audio":
 		msg.AudioMessage = newAudioMessage(up, mimeType, opts.ptt, voiceMeta)
