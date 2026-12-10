@@ -91,17 +91,24 @@ func (f *FIDO2) Assert(ctx context.Context, req AssertRequest) (*AssertResult, e
 		return nil, err
 	}
 
-	// Try the server's credentials in order. A key that does not hold a
-	// credential fails the assertion, so we move on to the next.
-	candidates := req.CredentialIDs
-	resident := len(candidates) == 0
-	if resident {
-		candidates = [][]byte{nil}
+	// A discoverable (resident) credential would have to report which
+	// credential it signed with, and fido2-assert's resident output gives a
+	// user ID, not a credential ID. Sending an assertion with an empty
+	// credential ID would fail server-side for no visible reason, so refuse
+	// the case outright rather than guess.
+	if len(req.CredentialIDs) == 0 {
+		return nil, fmt.Errorf(
+			"WhatsApp asked for a discoverable credential, which %s cannot identify: "+
+				"fido2-assert reports no credential ID for resident keys",
+			f.Name(),
+		)
 	}
 
+	// Try the server's credentials in order. A key that does not hold a
+	// credential fails the assertion, so we move on to the next.
 	var lastErr error
-	for _, credID := range candidates {
-		res, err := f.assertOne(ctx, device, req, credID, resident)
+	for _, credID := range req.CredentialIDs {
+		res, err := f.assertOne(ctx, device, req, credID)
 		if err == nil {
 			return res, nil
 		}
@@ -113,19 +120,14 @@ func (f *FIDO2) Assert(ctx context.Context, req AssertRequest) (*AssertResult, e
 	return nil, fmt.Errorf("fido2: no credential tried")
 }
 
-func (f *FIDO2) assertOne(ctx context.Context, device string, req AssertRequest, credID []byte, resident bool) (*AssertResult, error) {
+func (f *FIDO2) assertOne(ctx context.Context, device string, req AssertRequest, credID []byte) (*AssertResult, error) {
 	var in bytes.Buffer
 	enc := base64.StdEncoding
 	fmt.Fprintf(&in, "%s\n", enc.EncodeToString(req.ClientDataHash))
 	fmt.Fprintf(&in, "%s\n", req.RPID)
-	if !resident {
-		fmt.Fprintf(&in, "%s\n", enc.EncodeToString(credID))
-	}
+	fmt.Fprintf(&in, "%s\n", enc.EncodeToString(credID))
 
 	args := []string{"-G"}
-	if resident {
-		args = append(args, "-r")
-	}
 	if req.UserVerification == "required" || f.RequirePIN {
 		args = append(args, "-v")
 	} else {
@@ -144,15 +146,17 @@ func (f *FIDO2) assertOne(ctx context.Context, device string, req AssertRequest,
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("fido2-assert: %w: %s", err, strings.TrimSpace(errOut.String()))
 	}
-	return parseAssertOutput(out.Bytes(), credID, resident)
+	return parseAssertOutput(out.Bytes(), credID)
 }
 
 // parseAssertOutput reads fido2-assert's output blocks:
 //
 //  1. client data hash   2. relying party id
 //  3. authenticator data 4. signature
-//  5. user id (resident credentials only)
-func parseAssertOutput(out []byte, credID []byte, resident bool) (*AssertResult, error) {
+//
+// Only credentials named in the challenge are asserted, so the credential ID
+// is the one passed in rather than anything parsed back.
+func parseAssertOutput(out []byte, credID []byte) (*AssertResult, error) {
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	if len(lines) < 4 {
 		return nil, fmt.Errorf("fido2-assert returned %d lines, want at least 4", len(lines))
@@ -171,11 +175,6 @@ func parseAssertOutput(out []byte, credID []byte, resident bool) (*AssertResult,
 		AuthenticatorData: unwrapCBORByteString(authData),
 		Signature:         sig,
 		CredentialID:      credID,
-	}
-	if resident && len(lines) >= 5 {
-		if userID, err := base64.StdEncoding.DecodeString(strings.TrimSpace(lines[4])); err == nil {
-			res.UserHandle = userID
-		}
 	}
 	return res, nil
 }

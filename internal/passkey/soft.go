@@ -13,6 +13,8 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+
+	"github.com/openclaw/wacli/internal/fsutil"
 	"slices"
 	"sync"
 )
@@ -61,6 +63,12 @@ func (s *Soft) Load(rpID string) (*softCredential, error) {
 	raw, err := os.ReadFile(s.Path)
 	switch {
 	case err == nil:
+		// A file restored or copied with loose permissions would leave the
+		// private scalar readable by other local users, so narrow it before
+		// it is used to sign anything.
+		if err := narrowToOwner(s.Path); err != nil {
+			return nil, err
+		}
 		var cred softCredential
 		if err := json.Unmarshal(raw, &cred); err != nil {
 			return nil, fmt.Errorf("parse passkey file %s: %w", s.Path, err)
@@ -128,7 +136,9 @@ func (s *Soft) save(cred *softCredential) error {
 	if err != nil {
 		return fmt.Errorf("marshal passkey: %w", err)
 	}
-	if err := os.WriteFile(s.Path, raw, 0o600); err != nil {
+	// WritePrivateFile chmods an existing file; os.WriteFile would keep a
+	// permissive mode it was given earlier.
+	if err := fsutil.WritePrivateFile(s.Path, raw); err != nil {
 		return fmt.Errorf("write passkey file %s: %w", s.Path, err)
 	}
 	return nil
@@ -186,6 +196,24 @@ func (s *Soft) Assert(ctx context.Context, req AssertRequest) (*AssertResult, er
 		CredentialID:      cred.CredentialID,
 		UserHandle:        cred.UserHandle,
 	}, nil
+}
+
+// narrowToOwner makes a key file readable only by its owner.
+func narrowToOwner(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("stat passkey file %s: %w", path, err)
+	}
+	if info.Mode().Perm()&0o077 == 0 {
+		return nil
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return fmt.Errorf(
+			"passkey file %s is readable by other users (%#o) and could not be narrowed: %w",
+			path, info.Mode().Perm(), err,
+		)
+	}
+	return nil
 }
 
 // buildAuthenticatorData assembles rpIdHash || flags || signCount.

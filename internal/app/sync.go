@@ -68,23 +68,25 @@ type SyncOptions struct {
 	// account requires a passkey to finish linking. Nil fails closed.
 	PasskeyAuthenticator passkey.Authenticator
 	PasskeyOrigin        string
-	OnPasskeyCode        func(string)
-	AfterConnect         func(context.Context) error
-	DownloadMedia        bool
-	RefreshContacts      bool
-	RefreshGroups        bool
-	RefreshChannels      bool
-	IdleExit             time.Duration // only used for bootstrap/once
-	MaxReconnect         time.Duration // max time to attempt reconnection before giving up (0 = unlimited)
-	StaleThreshold       time.Duration // force reconnect when keepalive failures last this long in follow mode (0 = disabled)
-	MaxMessages          int64         // 0 = unlimited
-	MaxDBSizeBytes       int64         // 0 = unlimited
-	WarnNoLimits         bool
-	WebhookURL           string
-	WebhookSecret        string
-	WebhookAllowPrivate  bool
-	WebhookEvents        SyncWebhookEventSet // nil = messages only
-	afterHistorySync     func(*events.HistorySync)
+	// ConfirmPasskeyCode asks the user whether the linking code matches
+	// their phone. Nil refuses the confirmation rather than sending it.
+	ConfirmPasskeyCode  func(context.Context, string) (bool, error)
+	AfterConnect        func(context.Context) error
+	DownloadMedia       bool
+	RefreshContacts     bool
+	RefreshGroups       bool
+	RefreshChannels     bool
+	IdleExit            time.Duration // only used for bootstrap/once
+	MaxReconnect        time.Duration // max time to attempt reconnection before giving up (0 = unlimited)
+	StaleThreshold      time.Duration // force reconnect when keepalive failures last this long in follow mode (0 = disabled)
+	MaxMessages         int64         // 0 = unlimited
+	MaxDBSizeBytes      int64         // 0 = unlimited
+	WarnNoLimits        bool
+	WebhookURL          string
+	WebhookSecret       string
+	WebhookAllowPrivate bool
+	WebhookEvents       SyncWebhookEventSet // nil = messages only
+	afterHistorySync    func(*events.HistorySync)
 }
 
 type SyncResult struct {
@@ -280,7 +282,7 @@ func (a *App) connectForSync(ctx context.Context, opts SyncOptions) error {
 		OnPairCode:                       opts.OnPairCode,
 		PasskeyAuthenticator:             opts.PasskeyAuthenticator,
 		PasskeyOrigin:                    opts.PasskeyOrigin,
-		OnPasskeyCode:                    opts.OnPasskeyCode,
+		ConfirmPasskeyCode:               opts.ConfirmPasskeyCode,
 		SuppressInitialAvailablePresence: !opts.PresenceMode.SendsAvailablePresence(),
 		// Only detach for already-authenticated sync, not for auth
 		// bootstrap (AllowQR / phone pairing) where caller
