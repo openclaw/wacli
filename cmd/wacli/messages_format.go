@@ -134,6 +134,12 @@ func writeMessageShow(dst io.Writer, m store.Message) error {
 	if m.PayloadPurgedAt != nil {
 		fmt.Fprintf(dst, "Payload purged at: %s\n", m.PayloadPurgedAt.Local().Format(time.RFC3339))
 	}
+	if m.FromMe && (m.DeliveredTo > 0 || len(m.Receipts) > 0) {
+		fmt.Fprintf(dst, "Delivered to: %d, read by: %d\n", m.DeliveredTo, m.ReadBy)
+		for _, r := range m.Receipts {
+			fmt.Fprintf(dst, "  %s (%s): %s %s\n", sanitize(r.RecipientName), sanitize(r.RecipientJID), sanitize(r.Status), r.Timestamp.Local().Format(time.RFC3339))
+		}
+	}
 	body := withCaption(m, messageText(m))
 	if q := quotePrefix(m); q != "" {
 		body = q + "\n" + ownLine(m)

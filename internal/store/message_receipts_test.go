@@ -132,3 +132,35 @@ func TestMessageListCarriesReceiptCounts(t *testing.T) {
 		}
 	}
 }
+
+func TestMessageReceiptListReportsEachRecipientOnce(t *testing.T) {
+	db := openTestDB(t)
+	group := "120363000000000001@g.us"
+	a, b := "111@s.whatsapp.net", "222@s.whatsapp.net"
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	seedOutgoing(t, db, group, "m1", at)
+	for _, r := range []struct {
+		jid, status string
+		after       time.Duration
+	}{{b, "delivered", time.Minute}, {a, "delivered", 2 * time.Minute}, {a, "read", 3 * time.Minute}, {a, "delivered", 4 * time.Minute}} {
+		if err := db.UpsertMessageReceipt(group, "m1", r.jid, r.status, at.Add(r.after)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := db.MessageReceiptList(group, "m1")
+	if err != nil {
+		t.Fatalf("MessageReceiptList: %v", err)
+	}
+	want := []MessageReceipt{
+		{RecipientJID: b, Status: "delivered", Timestamp: at.Add(time.Minute)},
+		{RecipientJID: a, Status: "read", Timestamp: at.Add(3 * time.Minute)},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("receipts = %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i].RecipientJID != want[i].RecipientJID || got[i].Status != want[i].Status || !got[i].Timestamp.Equal(want[i].Timestamp) {
+			t.Fatalf("receipt %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
