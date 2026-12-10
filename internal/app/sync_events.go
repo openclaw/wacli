@@ -632,11 +632,17 @@ func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *ev
 	}
 	observedArchiveMS, observedSettingMS, archiveDisabled := a.observedArchiveBoundary(ctx, v.Info.Chat)
 	var ok bool
+	// decryptSecretEdit replaces the event, so read what the envelopes said first.
+	disappearing := v.IsEphemeral || v.IsViewOnce || v.IsViewOnceV2 || v.IsViewOnceV2Extension
 	v, ok = a.decryptSecretEdit(ctx, v)
 	if !ok {
 		return
 	}
 	pm := wa.ParseLiveMessage(v)
+	pm.Disappearing = pm.Disappearing || disappearing
+	if opts.ExcludeDisappearing && (pm.Disappearing || a.orphanMutation(ctx, pm)) {
+		return
+	}
 	if pm.ReactionToID != "" && pm.ReactionEmoji == "" && v.Message != nil && v.Message.GetEncReactionMessage() != nil {
 		a.decryptEncryptedReaction(ctx, &pm, v)
 	}
@@ -798,6 +804,7 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 				continue
 			}
 			unwrapped := (&events.Message{RawMessage: m.Message.GetMessage()}).UnwrapRaw()
+			disappearing := pm.Disappearing // the envelope's verdict, kept across the decrypted replacement below
 			if isSecretEdit(unwrapped.Message) {
 				evt, err := a.wa.ParseWebMessage(pm.Chat, m.Message)
 				if err != nil {
@@ -813,6 +820,7 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 					continue
 				}
 				pm = wa.ParseLiveMessage(evt)
+				pm.Disappearing = pm.Disappearing || disappearing
 			}
 			var pollEvt *events.Message
 			if normalized, evt, ok := a.normalizeHistoryPollMessage(pm, m.Message); ok {
@@ -830,6 +838,9 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 				} else {
 					a.decryptEncryptedReaction(ctx, &pm, evt)
 				}
+			}
+			if opts.ExcludeDisappearing && (pm.Disappearing || a.orphanMutation(ctx, pm)) {
+				continue // decided on the final, decrypted and normalized message
 			}
 			storedPM := pm
 			storedPM.UnhandledPayload = ""
@@ -1031,4 +1042,18 @@ func (a *App) sendPresenceBounded(presence types.Presence) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	a.sendPresence(ctx, presence)
+}
+
+// orphanMutation reports an edit or revoke whose target message is not in the store. With --exclude-disappearing that is
+// how the later edit or revoke of a message that was never stored shows up; storing it would persist content the
+// target's exclusion meant to keep out (an edit carries the new text), so it is dropped too.
+func (a *App) orphanMutation(ctx context.Context, pm wa.ParsedMessage) bool {
+	if !pm.Edited && !pm.Revoked {
+		return false
+	}
+	if pm.ID == "" || pm.Chat.IsEmpty() {
+		return true
+	}
+	_, err := a.db.GetMessage(canonicalJIDString(a.canonicalStoreJID(ctx, pm.Chat)), pm.ID)
+	return err != nil
 }

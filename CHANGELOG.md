@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Sync/Auth: add `--exclude-disappearing` to drop disappearing and view-once messages, and edits/revokes of messages that were never stored, before anything is persisted, queued or sent to a webhook.
+
 ## 0.28.0 - 2026-12-08
 
 **Highlights:** wait offline for new messages, inspect previous edits and observed labels, probe a running sync, and restore Linux compatibility with baseline x86-64 CPUs.

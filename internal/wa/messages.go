@@ -100,6 +100,7 @@ type ParsedMessage struct {
 	Starred          bool
 	Edited           bool
 	Revoked          bool
+	Disappearing     bool // ephemeral/view-once envelope or a non-zero ContextInfo expiration; see envelopeDisappearing and contentDisappearing
 	Call             *ParsedCallEvent
 	// UnhandledPayload names the populated waE2E.Message field when parsing
 	// extracted no content at all. Empty when the message was understood.
@@ -124,8 +125,35 @@ func ParseLiveMessage(evt *events.Message) ParsedMessage {
 		applyDeviceSentDestination(evt.Info.DeviceSentMeta.DestinationJID, &msg)
 	}
 
-	markUnhandledPayload(extractWAProto(evt.Message, &msg), &msg)
+	leaf := extractWAProto(evt.Message, &msg)
+	msg.Disappearing = envelopeDisappearing(evt) || contentDisappearing(leaf)
+	markUnhandledPayload(leaf, &msg)
 	return msg
+}
+
+// envelopeDisappearing reports whether the envelopes a message arrived in (ephemeral, any view-once variant) mark it disappearing.
+func envelopeDisappearing(evt *events.Message) bool {
+	return evt != nil && (evt.IsEphemeral || evt.IsViewOnce || evt.IsViewOnceV2 || evt.IsViewOnceV2Extension)
+}
+
+// contentDisappearing reports whether the content actually extracted (the leaf extractWAProto returns, after every supported wrapper,
+// edit replacement and device-sent layer) carries a non-zero ContextInfo expiration, which is how a chat's timer reaches any content type.
+func contentDisappearing(leaf *waProto.Message) bool {
+	if leaf == nil {
+		return false
+	}
+	found := false
+	leaf.ProtoReflect().Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+		if fd.Message() == nil || fd.IsList() || fd.IsMap() {
+			return true
+		}
+		if c, ok := v.Message().Interface().(interface{ GetContextInfo() *waE2E.ContextInfo }); ok && c.GetContextInfo().GetExpiration() > 0 {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
 }
 
 func ParseHistoryMessage(chatJID string, hist *waProto.WebMessageInfo) ParsedMessage {
@@ -167,7 +195,9 @@ func ParseHistoryMessage(chatJID string, hist *waProto.WebMessageInfo) ParsedMes
 		if evt.IsEdit {
 			pm.Edited = true
 		}
-		markUnhandledPayload(extractWAProto(evt.Message, &pm), &pm)
+		leaf := extractWAProto(evt.Message, &pm)
+		pm.Disappearing = envelopeDisappearing(evt) || contentDisappearing(leaf) || hist.GetEphemeralDuration() > 0
+		markUnhandledPayload(leaf, &pm)
 	}
 	return pm
 }
