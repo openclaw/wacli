@@ -1,17 +1,20 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/mdp/qrterminal/v3"
 	appPkg "github.com/openclaw/wacli/internal/app"
 	"github.com/openclaw/wacli/internal/out"
+	"github.com/openclaw/wacli/internal/passkey"
 	"github.com/openclaw/wacli/internal/wa"
 	"github.com/spf13/cobra"
 	"go.mau.fi/whatsmeow/types"
@@ -27,12 +30,18 @@ type authOptions struct {
 	historyPerChat int
 	fullHistory    bool
 	historySizeMB  int
+	passkeyMode    string
+	passkeyDevice  string
+	passkeyFile    string
+	passkeyOrigin  string
+	passkeyPIN     bool
 }
 
 type validatedAuthOptions struct {
 	qrFormat      string
 	pairPhone     string
 	historyLimits wa.HistorySyncLimits
+	passkeyAuth   passkey.Authenticator
 }
 
 func newAuthCmd(flags *rootFlags) *cobra.Command {
@@ -77,7 +86,42 @@ func addAuthFlags(cmd *cobra.Command, opts *authOptions) {
 	cmd.Flags().IntVar(&opts.historyPerChat, "history-max-per-chat", 0, "cap the messages each chat brings while pairing (0 = no cap)")
 	cmd.Flags().BoolVar(&opts.fullHistory, "full-history", false, "ask the phone for a full history sync instead of its recent window (--history-days then sets how far back)")
 	cmd.Flags().IntVar(&opts.historySizeMB, "history-size-mb", 0, "megabytes the phone may put into the full history sync (0 = what the phone decides; needs --full-history)")
+	cmd.Flags().StringVar(&opts.passkeyMode, "passkey", "off", "authenticator to answer a WhatsApp passkey challenge with: off, browser, fido2 or soft")
+	cmd.Flags().StringVar(&opts.passkeyDevice, "passkey-device", "", "hidraw path of the FIDO2 key to use (default: the only one attached)")
+	cmd.Flags().StringVar(&opts.passkeyFile, "passkey-file", "", "key file for --passkey=soft (default: passkey.json in the store)")
+	cmd.Flags().StringVar(&opts.passkeyOrigin, "passkey-origin", passkey.DefaultOrigin, "WebAuthn origin to claim when signing")
+	cmd.Flags().BoolVar(&opts.passkeyPIN, "passkey-pin", false, "ask the FIDO2 key for a PIN even when only user presence is required")
 }
+
+// resolvePasskeyAuthenticator turns the --passkey flags into an authenticator.
+// The default, "off", keeps wacli's fail-closed behaviour on a challenge.
+func resolvePasskeyAuthenticator(opts authOptions, storeDir string, events *out.EventWriter) (passkey.Authenticator, error) {
+	switch strings.ToLower(strings.TrimSpace(opts.passkeyMode)) {
+	case "", "off", "none":
+		return nil, nil
+	case "fido2", "key", "hardware":
+		return &FIDO2Authenticator{
+			Device:     opts.passkeyDevice,
+			RequirePIN: opts.passkeyPIN,
+		}, nil
+	case "browser", "chrome", "bridge":
+		// The browser holds the key; wacli only relays the challenge and
+		// the assertion. With --events the handoff goes out as NDJSON
+		// instead of prose, so the lifecycle stream stays parseable.
+		return &passkey.Browser{Out: os.Stderr, In: os.Stdin, Events: events}, nil
+	case "soft", "software":
+		path := opts.passkeyFile
+		if path == "" {
+			path = filepath.Join(storeDir, "passkey.json")
+		}
+		return &passkey.Soft{Path: path}, nil
+	default:
+		return nil, fmt.Errorf("unknown --passkey mode %q: use off, browser, fido2 or soft", opts.passkeyMode)
+	}
+}
+
+// FIDO2Authenticator is an alias kept so the flag plumbing reads clearly.
+type FIDO2Authenticator = passkey.FIDO2
 
 func runAuth(flags *rootFlags, opts authOptions) (appPkg.SyncResult, error) {
 	if err := flags.requireWritable(); err != nil {
@@ -113,19 +157,22 @@ func runAuth(flags *rootFlags, opts authOptions) (appPkg.SyncResult, error) {
 		fmt.Fprintln(os.Stderr, "Starting authentication…")
 	}
 	return a.Sync(ctx, appPkg.SyncOptions{
-		Mode:            mode,
-		AllowQR:         true,
-		DownloadMedia:   opts.downloadMedia,
-		RefreshContacts: true,
-		RefreshGroups:   true,
-		RefreshChannels: true,
-		IdleExit:        opts.idleExit,
-		OnQRCode:        authQRWriter(validated.qrFormat, os.Stdout, os.Stderr, a.Events()),
-		PairPhoneNumber: validated.pairPhone,
-		OnPairCode:      authPairCodeWriter(validated.pairPhone, os.Stderr, a.Events()),
-		MaxMessages:     maxMessages,
-		MaxDBSizeBytes:  maxDBSize,
-		WarnNoLimits:    true,
+		Mode:                 mode,
+		AllowQR:              true,
+		DownloadMedia:        opts.downloadMedia,
+		RefreshContacts:      true,
+		RefreshGroups:        true,
+		RefreshChannels:      true,
+		IdleExit:             opts.idleExit,
+		OnQRCode:             authQRWriter(validated.qrFormat, os.Stdout, os.Stderr, a.Events()),
+		PairPhoneNumber:      validated.pairPhone,
+		OnPairCode:           authPairCodeWriter(validated.pairPhone, os.Stderr, a.Events()),
+		PasskeyAuthenticator: validated.passkeyAuth,
+		PasskeyOrigin:        opts.passkeyOrigin,
+		ConfirmPasskeyCode:   authPasskeyConfirmer(os.Stderr, os.Stdin, a.Events()),
+		MaxMessages:          maxMessages,
+		MaxDBSizeBytes:       maxDBSize,
+		WarnNoLimits:         true,
 	})
 }
 
@@ -145,7 +192,24 @@ func validateAuthOptions(flags *rootFlags, opts authOptions) (validatedAuthOptio
 	if err != nil {
 		return validatedAuthOptions{}, err
 	}
-	return validatedAuthOptions{qrFormat: qrFormat, pairPhone: pairPhone, historyLimits: historyLimits}, nil
+	// The raw --store flag is empty for a named account, an environment
+	// store or the default, so resolve it the way the app does; otherwise
+	// the key lands in the working directory and is shared between
+	// accounts.
+	storeDir, err := resolveStoreDir(flags)
+	if err != nil {
+		return validatedAuthOptions{}, err
+	}
+	passkeyAuth, err := resolvePasskeyAuthenticator(opts, storeDir, out.NewEventWriter(os.Stderr, flags.events))
+	if err != nil {
+		return validatedAuthOptions{}, err
+	}
+	return validatedAuthOptions{
+		qrFormat:      qrFormat,
+		pairPhone:     pairPhone,
+		historyLimits: historyLimits,
+		passkeyAuth:   passkeyAuth,
+	}, nil
 }
 
 // normalizeHistoryLimits checks both limits fit the pairing field before they
@@ -242,6 +306,66 @@ func authPairCodeWriter(phone string, stderr io.Writer, events *out.EventWriter)
 		fmt.Fprintf(stderr, "\nPairing code for +%s: %s\n", phone, code)
 		fmt.Fprintln(stderr, "On your phone: WhatsApp > Linked Devices > Link a Device > Link with phone number.")
 		fmt.Fprintln(stderr, "Enter the code above and keep this command running until authentication completes.")
+	}
+}
+
+// authPasskeyConfirmer asks whether the linking code matches the phone.
+//
+// Returning false stops linking before the pairing material is sent, so this
+// is the user's last chance to reject a code that does not match. It reads a
+// line rather than a key press: the answer has to be deliberate.
+func authPasskeyConfirmer(stderr io.Writer, in io.Reader, events *out.EventWriter) func(context.Context, string) (bool, error) {
+	return func(ctx context.Context, code string) (bool, error) {
+		if events.Enabled() {
+			_ = events.Emit("passkey_code", map[string]any{
+				"code":   code,
+				"prompt": "Answer yes only if this code matches the one on the phone.",
+			})
+		} else {
+			fmt.Fprintf(stderr, "\nPasskey linking code: %s\n", code)
+			fmt.Fprintln(stderr, "Your phone is showing a code. Link only if they match.")
+			fmt.Fprint(stderr, "Do they match? [y/N]: ")
+		}
+
+		answer, err := readConfirmLine(ctx, in)
+		if err != nil {
+			return false, err
+		}
+		switch strings.ToLower(strings.TrimSpace(answer)) {
+		case "y", "yes":
+			return true, nil
+		default:
+			return false, nil
+		}
+	}
+}
+
+// readConfirmLine reads one line, giving up if the context is cancelled so a
+// signal still ends the wait.
+func readConfirmLine(ctx context.Context, in io.Reader) (string, error) {
+	type result struct {
+		line string
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		scanner := bufio.NewScanner(in)
+		if scanner.Scan() {
+			ch <- result{line: scanner.Text()}
+			return
+		}
+		if err := scanner.Err(); err != nil {
+			ch <- result{err: fmt.Errorf("read confirmation: %w", err)}
+			return
+		}
+		// No input at all: treat it as a refusal, never as acceptance.
+		ch <- result{line: ""}
+	}()
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case res := <-ch:
+		return res.line, res.err
 	}
 }
 

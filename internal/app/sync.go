@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/openclaw/wacli/internal/passkey"
 	"github.com/openclaw/wacli/internal/store"
 	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/whatsmeow"
@@ -57,12 +58,19 @@ func (m SyncPresenceMode) SendsAvailablePresence() bool {
 }
 
 type SyncOptions struct {
-	Mode                SyncMode
-	PresenceMode        SyncPresenceMode
-	AllowQR             bool
-	OnQRCode            func(string)
-	PairPhoneNumber     string
-	OnPairCode          func(string)
+	Mode            SyncMode
+	PresenceMode    SyncPresenceMode
+	AllowQR         bool
+	OnQRCode        func(string)
+	PairPhoneNumber string
+	OnPairCode      func(string)
+	// PasskeyAuthenticator signs WhatsApp's WebAuthn challenge when the
+	// account requires a passkey to finish linking. Nil fails closed.
+	PasskeyAuthenticator passkey.Authenticator
+	PasskeyOrigin        string
+	// ConfirmPasskeyCode asks the user whether the linking code matches
+	// their phone. Nil refuses the confirmation rather than sending it.
+	ConfirmPasskeyCode  func(context.Context, string) (bool, error)
 	AfterConnect        func(context.Context) error
 	DownloadMedia       bool
 	RefreshContacts     bool
@@ -272,6 +280,9 @@ func (a *App) connectForSync(ctx context.Context, opts SyncOptions) error {
 		OnQRCode:                         opts.OnQRCode,
 		PairPhoneNumber:                  opts.PairPhoneNumber,
 		OnPairCode:                       opts.OnPairCode,
+		PasskeyAuthenticator:             opts.PasskeyAuthenticator,
+		PasskeyOrigin:                    opts.PasskeyOrigin,
+		ConfirmPasskeyCode:               opts.ConfirmPasskeyCode,
 		SuppressInitialAvailablePresence: !opts.PresenceMode.SendsAvailablePresence(),
 		// Only detach for already-authenticated sync, not for auth
 		// bootstrap (AllowQR / phone pairing) where caller
