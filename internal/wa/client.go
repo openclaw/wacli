@@ -196,9 +196,14 @@ type ConnectOptions struct {
 	// PasskeyOrigin overrides the WebAuthn origin wacli claims. Empty uses
 	// passkey.DefaultOrigin.
 	PasskeyOrigin string
-	// OnPasskeyCode receives the linking confirmation code that has to be
-	// checked against the phone. Nil prints it to stdout.
-	OnPasskeyCode func(code string)
+	// ConfirmPasskeyCode shows the linking confirmation code and returns
+	// whether the user accepted it as matching their phone.
+	//
+	// whatsmeow only routes a confirmation here when the user check cannot
+	// be skipped, so this is that check: returning false, or an error,
+	// stops linking before the encrypted pairing request is sent. Nil
+	// refuses the confirmation, since nobody is there to accept it.
+	ConfirmPasskeyCode func(ctx context.Context, code string) (bool, error)
 	// DetachSocket, when true, connects the websocket with a detached
 	// context so it is not closed when the caller's context is cancelled.
 	// This allows graceful shutdown to send a final PresenceUnavailable
@@ -346,17 +351,30 @@ func answerPasskeyChallenge(ctx context.Context, cli *whatsmeow.Client, opts Con
 	return nil
 }
 
-// confirmPasskeyLinking shows the pairing code so it can be checked against
-// the phone, then confirms. whatsmeow only routes the confirmation here when
-// the handoff UX cannot be skipped.
+// confirmPasskeyLinking asks the user whether the pairing code matches their
+// phone, and only then confirms.
+//
+// whatsmeow handles a skippable handoff itself and routes everything else
+// here, so a confirmation reaching this point is one the user still has to
+// accept. Sending it on their behalf would hand over the companion pairing
+// material before they could reject a code that does not match.
 func confirmPasskeyLinking(ctx context.Context, cli *whatsmeow.Client, opts ConnectOptions, confirmation *events.PairPasskeyConfirmation) error {
 	if confirmation == nil {
 		return fmt.Errorf("passkey confirmation arrived empty")
 	}
-	if opts.OnPasskeyCode != nil {
-		opts.OnPasskeyCode(confirmation.Code)
-	} else {
-		fmt.Fprintf(os.Stdout, "Check this code matches the one on your phone: %s\n", confirmation.Code)
+	if opts.ConfirmPasskeyCode == nil {
+		return fmt.Errorf(
+			"passkey linking needs the code %s checked against your phone, "+
+				"and this session cannot ask: run `wacli auth` on a terminal",
+			confirmation.Code,
+		)
+	}
+	accepted, err := opts.ConfirmPasskeyCode(ctx, confirmation.Code)
+	if err != nil {
+		return fmt.Errorf("confirm passkey code: %w", err)
+	}
+	if !accepted {
+		return fmt.Errorf("passkey linking stopped: the code %s was not accepted", confirmation.Code)
 	}
 	if err := cli.SendPasskeyConfirmation(ctx); err != nil {
 		return fmt.Errorf("send passkey confirmation: %w", err)

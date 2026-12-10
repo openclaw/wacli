@@ -27,12 +27,21 @@ type Browser struct {
 	Out io.Writer
 	// In supplies the one line of JSON pasted back.
 	In io.Reader
+	// Events, when enabled, carries the handoff as NDJSON instead of prose
+	// on Out, so --events stays machine-readable for external renderers.
+	Events EventSink
+}
+
+// EventSink is the subset of the NDJSON lifecycle writer this package needs.
+type EventSink interface {
+	Enabled() bool
+	Emit(event string, data map[string]any) error
 }
 
 func (b *Browser) Name() string { return "browser bridge" }
 
 func (b *Browser) Assert(ctx context.Context, req AssertRequest) (*AssertResult, error) {
-	if b.Out == nil || b.In == nil {
+	if b.In == nil || (b.Out == nil && !eventsEnabled(b.Events)) {
 		return nil, fmt.Errorf("browser bridge has no terminal attached")
 	}
 	snippet, err := b.snippet(req)
@@ -40,11 +49,24 @@ func (b *Browser) Assert(ctx context.Context, req AssertRequest) (*AssertResult,
 		return nil, err
 	}
 
-	fmt.Fprintf(b.Out, "\nWhatsApp is asking for a passkey, which lives in your browser's password manager.\n")
-	fmt.Fprintf(b.Out, "1. Open a tab on https://web.whatsapp.com (stay signed in on your first number).\n")
-	fmt.Fprintf(b.Out, "2. Open DevTools (F12) > Console, paste this, and press Enter:\n\n")
-	fmt.Fprintf(b.Out, "%s\n\n", snippet)
-	fmt.Fprintf(b.Out, "3. Approve the passkey prompt, then paste the single line it printed here and press Enter:\n")
+	if eventsEnabled(b.Events) {
+		// One structured event carries everything a renderer needs to put
+		// the handoff in front of the user and collect the answer.
+		if err := b.Events.Emit("passkey_handoff", map[string]any{
+			"origin":  DefaultOrigin,
+			"rp_id":   req.RPID,
+			"snippet": snippet,
+			"prompt":  "Run the snippet in a web.whatsapp.com console, then paste the line it prints.",
+		}); err != nil {
+			return nil, fmt.Errorf("emit passkey handoff: %w", err)
+		}
+	} else {
+		fmt.Fprintf(b.Out, "\nWhatsApp is asking for a passkey, which lives in your browser's password manager.\n")
+		fmt.Fprintf(b.Out, "1. Open a tab on https://web.whatsapp.com (stay signed in on your first number).\n")
+		fmt.Fprintf(b.Out, "2. Open DevTools (F12) > Console, paste this, and press Enter:\n\n")
+		fmt.Fprintf(b.Out, "%s\n\n", snippet)
+		fmt.Fprintf(b.Out, "3. Approve the passkey prompt, then paste the single line it printed here and press Enter:\n")
+	}
 
 	line, err := readLine(ctx, b.In)
 	if err != nil {
@@ -86,6 +108,12 @@ func (b *Browser) snippet(req AssertRequest) (string, error) {
 		`console.log(JSON.stringify({id:c.id,rawId:b64u(c.rawId),clientDataJSON:b64u(c.response.clientDataJSON),`+
 		`authenticatorData:b64u(c.response.authenticatorData),signature:b64u(c.response.signature),`+
 		`userHandle:c.response.userHandle?b64u(c.response.userHandle):null}));})()`, raw), nil
+}
+
+// eventsEnabled reports whether structured events should carry the handoff.
+// A nil sink, or one that is switched off, means prose on Out.
+func eventsEnabled(sink EventSink) bool {
+	return sink != nil && sink.Enabled()
 }
 
 // browserAssertion is the shape the snippet prints.

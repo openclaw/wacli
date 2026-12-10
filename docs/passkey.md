@@ -35,8 +35,14 @@ cannot create a passkey on the account either. Creation happens in the
 WhatsApp phone app, and that app chooses the authenticator.
 
 **If your phone offers only "create passkey" with no way to pick a security
-key, this fork cannot link that account.** No amount of code here changes
-that. The gap is in what the phone app offers, not in wacli.
+key, `--passkey=fido2` cannot link that account** — the key would have to be
+created on the security key, and the phone decides that.
+
+That is the common case, and it is what the browser bridge is for. Create the
+passkey wherever the phone offers (Google Password Manager, iCloud Keychain),
+then link with `--passkey=browser`: the browser signs with that passkey and
+wacli relays the assertion. Hardware mode is the exception, not the route most
+people need.
 
 ## Usage
 
@@ -62,7 +68,8 @@ the challenge only asks for user presence. The prompt comes from
 
 ### Browser bridge
 
-For a passkey in Google Password Manager or iCloud Keychain.
+For a passkey in Google Password Manager or iCloud Keychain. This is the route
+for most accounts.
 
 ```sh
 wacli auth --passkey=browser
@@ -86,8 +93,9 @@ than server-side.
 wacli auth --passkey=soft
 ```
 
-The ES256 key is written to `passkey.json` in the store directory, mode 0600.
-Move it with `--passkey-file`.
+The ES256 key is written to `passkey.json` in the **selected account's** store
+directory, mode 0600. A file that already exists with looser permissions is
+narrowed before it is used. Move it with `--passkey-file`.
 
 **That file is as sensitive as a linked device.** Anyone holding it can answer
 the account's passkey challenges. It is useful for testing the flow and for a
@@ -107,10 +115,14 @@ linked-device passkeys. WhatsApp checks this server-side. Override with
    the assertion (`SendPasskeyResponse`).
 4. WhatsApp replies with its ephemeral identity. whatsmeow derives a
    confirmation code.
-5. If the code must be shown, wacli prints it; check it matches the phone.
-   Then wacli confirms (`SendPasskeyConfirmation`) and pairing finishes.
+5. If the code must be shown, wacli prints it and asks whether it matches the
+   phone. Only an explicit `y` sends the confirmation
+   (`SendPasskeyConfirmation`); anything else stops linking before the
+   pairing material goes out. whatsmeow confirms the skippable handoff
+   itself, so a prompt here means the check genuinely cannot be skipped.
 
-With `--events`, step 5 emits `passkey_code` as NDJSON instead of printing.
+With `--events`, the handoff and the code go out as NDJSON (`passkey_handoff`,
+`passkey_code`) instead of prose, and the answer is still read from stdin.
 
 ## Tested and untested
 
@@ -128,6 +140,14 @@ Covered by `go test ./internal/passkey/`:
 - the browser bridge: a simulated Chrome response verifies end to end, its
   client data is forwarded untouched, a replayed challenge is refused, and the
   snippet carries the challenge, credentials and rpId
+- the confirmation gate: no asker, a rejected code, a failed prompt and a
+  cancelled run all stop before anything is sent, and only an explicit yes
+  goes through
+- `--events`: the handoff and code are emitted as single-line JSON with no
+  prose on the stream
+- a discoverable-credential challenge is refused by the FIDO2 backend rather
+  than signed with no credential ID
+- a key file left readable by other users is narrowed before it signs
 
 Verified against WhatsApp's servers: `--passkey=browser` completed a real
 passkey-gated link on 6 December 2026, with the passkey held in Google

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -94,7 +95,7 @@ func addAuthFlags(cmd *cobra.Command, opts *authOptions) {
 
 // resolvePasskeyAuthenticator turns the --passkey flags into an authenticator.
 // The default, "off", keeps wacli's fail-closed behaviour on a challenge.
-func resolvePasskeyAuthenticator(opts authOptions, storeDir string) (passkey.Authenticator, error) {
+func resolvePasskeyAuthenticator(opts authOptions, storeDir string, events *out.EventWriter) (passkey.Authenticator, error) {
 	switch strings.ToLower(strings.TrimSpace(opts.passkeyMode)) {
 	case "", "off", "none":
 		return nil, nil
@@ -105,8 +106,9 @@ func resolvePasskeyAuthenticator(opts authOptions, storeDir string) (passkey.Aut
 		}, nil
 	case "browser", "chrome", "bridge":
 		// The browser holds the key; wacli only relays the challenge and
-		// the assertion, over this terminal.
-		return &passkey.Browser{Out: os.Stderr, In: os.Stdin}, nil
+		// the assertion. With --events the handoff goes out as NDJSON
+		// instead of prose, so the lifecycle stream stays parseable.
+		return &passkey.Browser{Out: os.Stderr, In: os.Stdin, Events: events}, nil
 	case "soft", "software":
 		path := opts.passkeyFile
 		if path == "" {
@@ -167,7 +169,7 @@ func runAuth(flags *rootFlags, opts authOptions) (appPkg.SyncResult, error) {
 		OnPairCode:           authPairCodeWriter(validated.pairPhone, os.Stderr, a.Events()),
 		PasskeyAuthenticator: validated.passkeyAuth,
 		PasskeyOrigin:        opts.passkeyOrigin,
-		OnPasskeyCode:        authPasskeyCodeWriter(os.Stderr, a.Events()),
+		ConfirmPasskeyCode:   authPasskeyConfirmer(os.Stderr, os.Stdin, a.Events()),
 		MaxMessages:          maxMessages,
 		MaxDBSizeBytes:       maxDBSize,
 		WarnNoLimits:         true,
@@ -190,7 +192,15 @@ func validateAuthOptions(flags *rootFlags, opts authOptions) (validatedAuthOptio
 	if err != nil {
 		return validatedAuthOptions{}, err
 	}
-	passkeyAuth, err := resolvePasskeyAuthenticator(opts, flags.storeDir)
+	// The raw --store flag is empty for a named account, an environment
+	// store or the default, so resolve it the way the app does; otherwise
+	// the key lands in the working directory and is shared between
+	// accounts.
+	storeDir, err := resolveStoreDir(flags)
+	if err != nil {
+		return validatedAuthOptions{}, err
+	}
+	passkeyAuth, err := resolvePasskeyAuthenticator(opts, storeDir, out.NewEventWriter(os.Stderr, flags.events))
 	if err != nil {
 		return validatedAuthOptions{}, err
 	}
@@ -299,16 +309,63 @@ func authPairCodeWriter(phone string, stderr io.Writer, events *out.EventWriter)
 	}
 }
 
-// authPasskeyCodeWriter reports the linking confirmation code that has to be
-// checked against the phone.
-func authPasskeyCodeWriter(stderr io.Writer, events *out.EventWriter) func(string) {
-	return func(code string) {
+// authPasskeyConfirmer asks whether the linking code matches the phone.
+//
+// Returning false stops linking before the pairing material is sent, so this
+// is the user's last chance to reject a code that does not match. It reads a
+// line rather than a key press: the answer has to be deliberate.
+func authPasskeyConfirmer(stderr io.Writer, in io.Reader, events *out.EventWriter) func(context.Context, string) (bool, error) {
+	return func(ctx context.Context, code string) (bool, error) {
 		if events.Enabled() {
-			_ = events.Emit("passkey_code", map[string]any{"code": code})
+			_ = events.Emit("passkey_code", map[string]any{
+				"code":   code,
+				"prompt": "Answer yes only if this code matches the one on the phone.",
+			})
+		} else {
+			fmt.Fprintf(stderr, "\nPasskey linking code: %s\n", code)
+			fmt.Fprintln(stderr, "Your phone is showing a code. Link only if they match.")
+			fmt.Fprint(stderr, "Do they match? [y/N]: ")
+		}
+
+		answer, err := readConfirmLine(ctx, in)
+		if err != nil {
+			return false, err
+		}
+		switch strings.ToLower(strings.TrimSpace(answer)) {
+		case "y", "yes":
+			return true, nil
+		default:
+			return false, nil
+		}
+	}
+}
+
+// readConfirmLine reads one line, giving up if the context is cancelled so a
+// signal still ends the wait.
+func readConfirmLine(ctx context.Context, in io.Reader) (string, error) {
+	type result struct {
+		line string
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		scanner := bufio.NewScanner(in)
+		if scanner.Scan() {
+			ch <- result{line: scanner.Text()}
 			return
 		}
-		fmt.Fprintf(stderr, "\nPasskey linking code: %s\n", code)
-		fmt.Fprintln(stderr, "Check it matches the code your phone is showing, then keep this command running.")
+		if err := scanner.Err(); err != nil {
+			ch <- result{err: fmt.Errorf("read confirmation: %w", err)}
+			return
+		}
+		// No input at all: treat it as a refusal, never as acceptance.
+		ch <- result{line: ""}
+	}()
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case res := <-ch:
+		return res.line, res.err
 	}
 }
 

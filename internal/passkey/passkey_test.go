@@ -212,7 +212,7 @@ func TestParseAssertOutput(t *testing.T) {
 		std.EncodeToString(append([]byte{0x58, 37}, authData...)) + "\n" +
 		std.EncodeToString(sig) + "\n"
 
-	res, err := parseAssertOutput([]byte(out), credID, false)
+	res, err := parseAssertOutput([]byte(out), credID)
 	if err != nil {
 		t.Fatalf("parseAssertOutput: %v", err)
 	}
@@ -228,7 +228,7 @@ func TestParseAssertOutput(t *testing.T) {
 }
 
 func TestParseAssertOutputTooShort(t *testing.T) {
-	if _, err := parseAssertOutput([]byte("one\ntwo\n"), nil, false); err == nil {
+	if _, err := parseAssertOutput([]byte("one\ntwo\n"), nil); err == nil {
 		t.Fatal("expected an error for truncated output")
 	}
 }
