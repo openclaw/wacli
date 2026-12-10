@@ -50,6 +50,12 @@ type WAClient interface {
 	SetGroupTopic(ctx context.Context, jid types.JID, topic string) error
 	SetGroupAnnounce(ctx context.Context, jid types.JID, announce bool) error
 	SetGroupLocked(ctx context.Context, jid types.JID, locked bool) error
+	SetGroupPhoto(ctx context.Context, jid types.JID, avatar []byte) (string, error)
+	SetGroupJoinApproval(ctx context.Context, jid types.JID, required bool) error
+	SetGroupAdminAdd(ctx context.Context, jid types.JID, adminsOnly bool) error
+	LinkGroup(ctx context.Context, community, group types.JID) error
+	UnlinkGroup(ctx context.Context, community, group types.JID) error
+	GetSubGroups(ctx context.Context, community types.JID) ([]*types.GroupLinkTarget, error)
 	UpdateGroupParticipants(ctx context.Context, group types.JID, users []types.JID, action wa.GroupParticipantAction) ([]types.GroupParticipant, error)
 	GetGroupRequestParticipants(ctx context.Context, group types.JID) ([]types.GroupParticipantRequest, error)
 	UpdateGroupRequestParticipants(ctx context.Context, group types.JID, users []types.JID, action wa.GroupParticipantRequestAction) ([]types.GroupParticipant, error)
@@ -73,15 +79,15 @@ type WAClient interface {
 	DecryptSecretEncryptedMessage(ctx context.Context, evt *events.Message) (*waE2E.Message, error)
 	RevokeMessage(ctx context.Context, chat types.JID, targetID types.MessageID) (types.MessageID, error)
 	DeleteMessageForMe(ctx context.Context, info types.MessageInfo, deleteMedia bool) error
-	EditMessage(ctx context.Context, chat types.JID, targetID types.MessageID, text string) (types.MessageID, error)
+	EditMessage(ctx context.Context, chat types.JID, targetID types.MessageID, text string, mentionedJIDs []string) (types.MessageID, error)
 	ArchiveChat(ctx context.Context, target types.JID, archive bool, lastMsgTS time.Time, lastMsgKey *waCommon.MessageKey, beforeApply func()) ([]any, error)
 	PinChat(ctx context.Context, target types.JID, pin bool, beforeApply func()) ([]any, error)
 	MuteChat(ctx context.Context, target types.JID, mute bool, duration time.Duration, beforeApply func()) ([]any, error)
 	MarkChatAsRead(ctx context.Context, target types.JID, read bool, lastMsgTS time.Time, lastMsgKey *waCommon.MessageKey, beforeApply func()) ([]any, error)
 	Upload(ctx context.Context, data []byte, mediaType whatsmeow.MediaType) (whatsmeow.UploadResponse, error)
 	UploadNewsletter(ctx context.Context, data []byte, mediaType whatsmeow.MediaType) (whatsmeow.UploadResponse, error)
-	DownloadMediaToFile(ctx context.Context, directPath string, encFileHash, fileHash, mediaKey []byte, fileLength uint64, mediaType, mmsType string, targetPath string) (int64, error)
-	DownloadRetriedMediaToFile(ctx context.Context, directPath string, fileHash, mediaKey []byte, fileLength uint64, mediaType, targetPath string) (int64, error)
+	DownloadMediaToFile(ctx context.Context, directPath string, encFileHash, fileHash, mediaKey []byte, fileLength uint64, mediaType, mmsType string, targetPath string, maxSize int64) (int64, error)
+	DownloadRetriedMediaToFile(ctx context.Context, directPath string, fileHash, mediaKey []byte, fileLength uint64, mediaType, targetPath string, maxSize int64) (int64, error)
 	SendMediaRetryReceipt(ctx context.Context, info *types.MessageInfo, mediaKey []byte) error
 	MarkRead(ctx context.Context, ids []types.MessageID, timestamp time.Time, chat, sender types.JID, addressing types.AddressingMode) (types.ReceiptType, error)
 
@@ -203,7 +209,9 @@ func (a *App) OpenWA() error {
 	}
 	if a.wa == nil {
 		sessionPath := filepath.Join(a.opts.StoreDir, "session.db")
-		cli, err := wa.New(wa.Options{StorePath: sessionPath, KeyStateStore: a.db})
+		cli, err := wa.New(wa.Options{StorePath: sessionPath, KeyStateStore: a.db, RecordSendIntent: func(ctx context.Context, to types.JID, id types.MessageID) error {
+			return a.db.RecordLocalSendIntent(ctx, canonicalJIDString(a.canonicalStoreJID(ctx, to)), string(id))
+		}})
 		if err != nil {
 			return err
 		}

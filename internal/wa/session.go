@@ -66,6 +66,10 @@ func (c *Client) init() (err error) {
 	}
 	guardAppStateKeys(deviceStore, c.opts.KeyStateStore, onEmptyKey)
 	cli.AddEventHandler(func(evt any) {
+		switch evt.(type) {
+		case *events.Connected, *events.Disconnected, *events.LoggedOut, *events.StreamReplaced, *events.ConnectFailure:
+			c.healthGeneration.Add(1)
+		}
 		if _, ok := evt.(*events.PairSuccess); ok {
 			guardAppStateKeys(cli.Store, c.opts.KeyStateStore, onEmptyKey)
 			// Pairing's Device.Save replaced the stores. whatsmeow dispatches

@@ -55,6 +55,7 @@ type syncPresence struct {
 func (a *App) addSyncEventHandler(ctx context.Context, opts SyncOptions, messagesStored, lastEvent *atomic.Int64, disconnected chan<- struct{}, loggedOut chan<- struct{}, staleReconnect chan<- staleReconnectRequest, enqueueMedia func(string, string), enqueueWebhook func(syncWebhookEvent), limits *syncStorageLimits, ps *syncPresence, mediaQ *mediaQueue) (uint32, *sync.Map) {
 	var panicCount atomic.Int64
 	var appStateRecoveries sync.Map
+	var unattributedReceiptsReported atomic.Bool
 	if enqueueWebhook == nil {
 		enqueueWebhook = func(syncWebhookEvent) {}
 	}
@@ -111,7 +112,7 @@ func (a *App) addSyncEventHandler(ctx context.Context, opts SyncOptions, message
 			a.handleLiveCallEvent(ctx, v)
 		case *events.AppState, *events.Star, *events.DeleteForMe,
 			*events.Archive, *events.UnarchiveChatsSetting, *events.Pin, *events.Mute, *events.MarkChatAsRead,
-			*events.Contact:
+			*events.Contact, *events.LabelEdit, *events.LabelAssociationChat, *events.LabelAssociationMessage:
 			lastEvent.Store(nowUTC().UnixNano())
 			if limits != nil {
 				limits.appStatePending.Add(1)
@@ -134,8 +135,12 @@ func (a *App) addSyncEventHandler(ctx context.Context, opts SyncOptions, message
 		case *events.Receipt:
 			lastEvent.Store(nowUTC().UnixNano())
 			a.handleReceiptPersistenceEvent(ctx, v)
-			if err := a.handleOutgoingReceiptEvent(ctx, v); err != nil && limits != nil {
+			unattributed, err := a.handleOutgoingReceiptEvent(ctx, v)
+			if err != nil && limits != nil {
 				limits.persistenceFailed.Store(true)
+			}
+			if unattributed {
+				a.reportUnattributedReceipts(&unattributedReceiptsReported)
 			}
 			if opts.WebhookEvents.Enabled(SyncWebhookEventReceipt) {
 				if job, ok := newSyncWebhookReceiptEvent(v); ok {
@@ -174,6 +179,18 @@ func (a *App) addSyncEventHandler(ctx context.Context, opts SyncOptions, message
 			// hole in a chat is never silent, and say which recovery this event
 			// actually gets: they are not the same.
 			lastEvent.Store(nowUTC().UnixNano())
+			kind := "undecryptable"
+			if v.IsUnavailable {
+				kind = "unavailable"
+			}
+			detail := "fail_mode=" + string(v.DecryptFailMode) + "; unavailable_type=" + string(v.UnavailableType)
+			chat := canonicalJIDString(a.canonicalStoreJID(ctx, v.Info.Chat))
+			if err := a.db.RecordMessageDiagnostic(chat, string(v.Info.ID), kind, detail); err != nil {
+				a.emitWarning("message_diagnostic_store_failed", err.Error(), nil)
+				if limits != nil {
+					limits.persistenceFailed.Store(true)
+				}
+			}
 			recovery, warning := undecryptableWarning(v)
 			a.emitWarning("undecryptable_message", warning,
 				map[string]any{
@@ -407,6 +424,8 @@ func (a *App) persistAppStateEvent(ctx context.Context, evt any, tracker *appSta
 	case *events.Archive, *events.UnarchiveChatsSetting, *events.AppStateSyncComplete,
 		*events.Pin, *events.Mute, *events.MarkChatAsRead:
 		err = a.handleChatStateEvent(ctx, v)
+	case *events.LabelEdit, *events.LabelAssociationChat, *events.LabelAssociationMessage:
+		err = a.handleLabelEvent(ctx, v)
 	case *events.Contact:
 		err = a.handleContactEvent(ctx, v)
 	}
@@ -425,6 +444,8 @@ func appStateCollectionsForEvent(evt any) []appstate.WAPatchName {
 		return []appstate.WAPatchName{appstate.WAPatchRegularLow}
 	case *events.Mute, *events.Star, *events.DeleteForMe:
 		return []appstate.WAPatchName{appstate.WAPatchRegularHigh}
+	case *events.LabelEdit, *events.LabelAssociationChat, *events.LabelAssociationMessage:
+		return []appstate.WAPatchName{appstate.WAPatchRegular}
 	case *events.Contact:
 		return []appstate.WAPatchName{appstate.WAPatchCriticalUnblockLow}
 	case *events.AppState:
@@ -520,7 +541,7 @@ func (a *App) handleLiveCallEvent(ctx context.Context, evt any) error {
 	self := a.linkedLiveCallIdentity()
 	var alternateSelf []types.JID
 	if _, ok := evt.(*events.AppState); ok {
-		identities := a.linkedCallIdentities()
+		identities := a.linkedIdentities()
 		if len(identities) > 0 {
 			self = identities[0]
 			alternateSelf = identities[1:]
@@ -556,7 +577,7 @@ func (a *App) handleLiveCallEvent(ctx context.Context, evt any) error {
 	return nil
 }
 
-func (a *App) linkedCallIdentities() []types.JID {
+func (a *App) linkedIdentities() []types.JID {
 	identities := make([]types.JID, 0, 2)
 	if linked := strings.TrimSpace(a.wa.LinkedLID()); linked != "" {
 		if jid, err := types.ParseJID(linked); err == nil {
@@ -758,6 +779,14 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 		if chatID == "" {
 			continue
 		}
+		if err := a.storeHistoryMemberLabels(ctx, conv); err != nil {
+			a.emitWarning("member_label_store_failed", err.Error(), nil)
+			for _, limit := range limits {
+				if limit != nil {
+					limit.persistenceFailed.Store(true)
+				}
+			}
+		}
 		a.storeHistoryUnreadCount(ctx, chatID, conv)
 		var pendingPolls []historyPollSideEffect
 		for _, m := range conv.Messages {
@@ -834,7 +863,7 @@ func (a *App) storeHistoryCallLogRecords(ctx context.Context, v *events.HistoryS
 	if v == nil || v.Data == nil {
 		return
 	}
-	identities := a.linkedCallIdentities()
+	identities := a.linkedIdentities()
 	self := types.JID{}
 	var alternateSelf []types.JID
 	if len(identities) > 0 {

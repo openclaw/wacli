@@ -83,3 +83,9 @@ wacli chats cleanup --days 365 --dry-run
 ```
 
 When the primary phone answers an app-state recovery after the command times out, a running process continues waiting for up to 24 hours and persists that snapshot. Closing the process stops that wait; durable recovery intents remain available for a later retry. A collection whose full snapshot fails hash verification retains a durable broken-snapshot flag. Subsequent writes can use an incremental sync only when the SDK has local collection state; older replay debt remains until a verified full sync or primary recovery covers it. This does not guarantee that the local chat index already includes every server-side mutation.
+
+## WhatsApp Lists
+
+Use [`labels list` and `labels show --id ID`](labels.md) to read observed Lists
+and explicit chat/message associations offline. Coverage is always partial;
+missing associations do not mean the chat is absent from a phone filter.

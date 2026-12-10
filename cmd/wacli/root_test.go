@@ -157,4 +157,5 @@ func isolateAccountConfigHome(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
 	t.Setenv(config.EnvStoreDir, "")
+	t.Setenv(config.EnvConfig, "")
 }

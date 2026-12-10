@@ -55,7 +55,21 @@ func (a *App) secretEditChatMatches(ctx context.Context, evt *events.Message, ta
 	if err != nil || targetChat.IsEmpty() {
 		return false
 	}
-	return a.sameCanonicalIdentity(ctx, evt.Info.Chat, targetChat)
+	if a.sameCanonicalIdentity(ctx, evt.Info.Chat, targetChat) {
+		return true
+	}
+	// A sender writes its own message's key from its side of a 1:1 chat, so an
+	// incoming edit's fromMe key names this account rather than the sender.
+	if evt.Info.IsFromMe || !target.GetFromMe() ||
+		(evt.Info.Chat.Server != types.DefaultUserServer && evt.Info.Chat.Server != types.HiddenUserServer) {
+		return false
+	}
+	for _, own := range a.linkedIdentities() {
+		if a.sameCanonicalIdentity(ctx, own, targetChat) {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizedSecretEditTarget(evt *events.Message, targetID string) *waCommon.MessageKey {

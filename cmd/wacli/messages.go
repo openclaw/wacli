@@ -9,6 +9,7 @@ func newMessagesCmd(flags *rootFlags) *cobra.Command {
 	}
 	cmd.AddCommand(newMessagesListCmd(flags))
 	cmd.AddCommand(newMessagesChangesCmd(flags))
+	cmd.AddCommand(newMessagesWaitCmd(flags))
 	cmd.AddCommand(newMessagesSearchCmd(flags))
 	cmd.AddCommand(newMessagesStarredCmd(flags))
 	cmd.AddCommand(newMessagesShowCmd(flags))
@@ -18,6 +19,7 @@ func newMessagesCmd(flags *rootFlags) *cobra.Command {
 	cmd.AddCommand(newMessagesPurgeCmd(flags))
 	cmd.AddCommand(newMessagesRevokeCmd(flags))
 	cmd.AddCommand(newMessagesEditCmd(flags))
+	cmd.AddCommand(newMessagesEditsCmd(flags))
 	cmd.AddCommand(newMessagesForwardCmd(flags))
 	return cmd
 }

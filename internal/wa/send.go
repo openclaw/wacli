@@ -22,7 +22,7 @@ func (c *Client) SendText(ctx context.Context, to types.JID, text string) (types
 		return "", fmt.Errorf("not connected")
 	}
 	msg := &waProto.Message{Conversation: &text}
-	resp, err := cli.SendMessage(ctx, to, msg)
+	resp, err := c.sendTrackedMessage(ctx, cli, to, msg)
 	if err != nil {
 		return "", err
 	}
@@ -41,13 +41,13 @@ func (c *Client) SendProtoMessageWithExtra(ctx context.Context, to types.JID, ms
 		return "", fmt.Errorf("not connected")
 	}
 	if mediaHandle == "" {
-		resp, err := cli.SendMessage(ctx, to, msg)
+		resp, err := c.sendTrackedMessage(ctx, cli, to, msg)
 		if err != nil {
 			return "", err
 		}
 		return resp.ID, nil
 	}
-	resp, err := cli.SendMessage(ctx, to, msg, whatsmeow.SendRequestExtra{MediaHandle: mediaHandle})
+	resp, err := c.sendTrackedMessage(ctx, cli, to, msg, whatsmeow.SendRequestExtra{MediaHandle: mediaHandle})
 	if err != nil {
 		return "", err
 	}
@@ -61,7 +61,7 @@ func (c *Client) SendReaction(ctx context.Context, chat, sender types.JID, targe
 	if cli == nil || !cli.IsConnected() {
 		return "", fmt.Errorf("not connected")
 	}
-	resp, err := cli.SendMessage(ctx, chat, cli.BuildReaction(chat, sender, targetID, reaction))
+	resp, err := c.sendTrackedMessage(ctx, cli, chat, cli.BuildReaction(chat, sender, targetID, reaction))
 	if err != nil {
 		return "", err
 	}
@@ -75,7 +75,7 @@ func (c *Client) RevokeMessage(ctx context.Context, chat types.JID, targetID typ
 	if cli == nil || !cli.IsConnected() {
 		return "", fmt.Errorf("not connected")
 	}
-	resp, err := cli.SendMessage(ctx, chat, cli.BuildRevoke(chat, types.EmptyJID, targetID))
+	resp, err := c.sendTrackedMessage(ctx, cli, chat, cli.BuildRevoke(chat, types.EmptyJID, targetID))
 	if err != nil {
 		return "", err
 	}
@@ -119,19 +119,30 @@ func buildDeleteForMePatch(info types.MessageInfo, deleteMedia bool) appstate.Pa
 	}
 }
 
-func (c *Client) EditMessage(ctx context.Context, chat types.JID, targetID types.MessageID, text string) (types.MessageID, error) {
+func (c *Client) EditMessage(ctx context.Context, chat types.JID, targetID types.MessageID, text string, mentionedJIDs []string) (types.MessageID, error) {
 	c.mu.Lock()
 	cli := c.client
 	c.mu.Unlock()
 	if cli == nil || !cli.IsConnected() {
 		return "", fmt.Errorf("not connected")
 	}
-	msg := &waE2E.Message{Conversation: proto.String(text)}
-	resp, err := cli.SendMessage(ctx, chat, cli.BuildEdit(chat, targetID, msg))
+	resp, err := c.sendTrackedMessage(ctx, cli, chat, cli.BuildEdit(chat, targetID, editedText(text, mentionedJIDs)))
 	if err != nil {
 		return "", err
 	}
 	return resp.ID, nil
+}
+
+// editedText is the new content of an edited text message. WhatsApp replaces the
+// whole message, so mentions must be sent again or they show as plain numbers.
+func editedText(text string, mentionedJIDs []string) *waE2E.Message {
+	if len(mentionedJIDs) == 0 {
+		return &waE2E.Message{Conversation: proto.String(text)}
+	}
+	return &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text:        proto.String(text),
+		ContextInfo: &waE2E.ContextInfo{MentionedJID: append([]string(nil), mentionedJIDs...)},
+	}}
 }
 
 func (c *Client) Upload(ctx context.Context, data []byte, mediaType whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {

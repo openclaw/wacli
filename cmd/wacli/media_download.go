@@ -13,6 +13,36 @@ import (
 
 const mediaDownloadKind = "media_download"
 
+// maxMediaDownloadSizeLimit is WhatsApp's document limit, the same bound as
+// `send file --max-size-mb`. Downloads stream to disk with constant memory.
+const maxMediaDownloadSizeLimit = maxSendFileSizeLimit
+
+// resolveMediaDownloadMaxSize turns a requested cap (0 = default) into bytes,
+// refusing values past WhatsApp's own limit.
+func resolveMediaDownloadMaxSize(requested int64) (int64, error) {
+	switch {
+	case requested == 0:
+		return wa.MaxMediaDownloadSize, nil
+	case requested < 0:
+		return 0, fmt.Errorf("max media size must be positive")
+	case requested > maxMediaDownloadSizeLimit:
+		return 0, fmt.Errorf("max media size %d bytes exceeds WhatsApp's %d byte limit", requested, int64(maxMediaDownloadSizeLimit))
+	}
+	return requested, nil
+}
+
+// mediaDownloadMaxSizeFromMB converts the --max-size-mb flag (MiB) into bytes.
+func mediaDownloadMaxSizeFromMB(mb int64) (int64, error) {
+	if mb <= 0 {
+		return 0, fmt.Errorf("--max-size-mb must be positive")
+	}
+	// Bound the input before multiplication so huge values cannot wrap.
+	if mb > maxMediaDownloadSizeLimit/(1024*1024) {
+		return 0, fmt.Errorf("--max-size-mb must not exceed 2048")
+	}
+	return mb * 1024 * 1024, nil
+}
+
 // Keep the download envelope compatible; source explains whether bytes were
 // reused, obtained from the server, or recovered from the primary phone.
 type mediaDownloadResult struct {
@@ -34,7 +64,7 @@ func mediaResult(info store.MediaDownloadInfo, path string, bytes int64, source 
 		MediaType: info.MediaType, MIMEType: info.MimeType, Downloaded: true, Source: source}
 }
 
-func downloadExactMedia(ctx context.Context, flags *rootFlags, chat, id, output string, retry bool) (*mediaDownloadResult, error) {
+func downloadExactMedia(ctx context.Context, flags *rootFlags, chat, id, output string, retry bool, maxSize int64) (*mediaDownloadResult, error) {
 	// Cache inspection must precede any writer/session lock. A read-only app
 	// reads only the message index, even for a writable download invocation.
 	roFlags := *flags
@@ -51,7 +81,7 @@ func downloadExactMedia(ctx context.Context, flags *rootFlags, chat, id, output 
 		// SQLite shares that mapping across connections in this process.
 		reader.Close()
 		if preflightErr == nil {
-			bytes, hit, err := app.CopyVerifiedMediaCache(ctx, info, target)
+			bytes, hit, err := app.CopyVerifiedMediaCache(ctx, info, target, maxSize)
 			if err != nil {
 				return nil, err
 			}
@@ -69,7 +99,7 @@ func downloadExactMedia(ctx context.Context, flags *rootFlags, chat, id, output 
 		if err := requireMediaMetadata(info); err != nil {
 			return nil, err
 		}
-		bytes, err := wa.DownloadMediaDirectToFile(ctx, info.DirectPath, info.FileEncSHA256, info.FileSHA256, info.MediaKey, info.FileLength, info.MediaType, target)
+		bytes, err := wa.DownloadMediaDirectToFile(ctx, info.DirectPath, info.FileEncSHA256, info.FileSHA256, info.MediaKey, info.FileLength, info.MediaType, target, maxSize)
 		if err != nil {
 			return nil, err
 		}
@@ -83,7 +113,7 @@ func downloadExactMedia(ctx context.Context, flags *rootFlags, chat, id, output 
 	a, lk, err := newApp(ctx, flags, true, false)
 	var result *mediaDownloadResult
 	if err != nil {
-		resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{Kind: mediaDownloadKind, To: chat, ID: id, RetryOnPhone: retry})
+		resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{Kind: mediaDownloadKind, To: chat, ID: id, RetryOnPhone: retry, MaxSizeBytes: maxSize})
 		if !delegated {
 			if lock.IsLocked(delegateErr) {
 				return nil, fmt.Errorf("%w; cached/read-only downloads use --read-only --output PATH; phone recovery needs a sync owner supporting media delegation", delegateErr)
@@ -105,7 +135,7 @@ func downloadExactMedia(ctx context.Context, flags *rootFlags, chat, id, output 
 		if err := a.Connect(ctx, false, nil); err != nil {
 			return nil, err
 		}
-		result, err = executeExactMediaDownload(ctx, a, chat, id, retry)
+		result, err = executeExactMediaDownload(ctx, a, chat, id, retry, maxSize)
 		if err != nil {
 			return nil, err
 		}
@@ -128,7 +158,7 @@ func downloadExactMedia(ctx context.Context, flags *rootFlags, chat, id, output 
 		}
 	}
 	info.LocalPath = result.Path
-	bytes, hit, err := app.CopyVerifiedMediaCache(ctx, info, target)
+	bytes, hit, err := app.CopyVerifiedMediaCache(ctx, info, target, maxSize)
 	if err != nil {
 		return nil, err
 	}
@@ -152,10 +182,11 @@ type exactMediaDownloadApp interface {
 	DB() *store.DB
 	WA() app.WAClient
 	ResolveMediaOutputPath(store.MediaDownloadInfo, string) (string, error)
-	RetryMediaMessage(context.Context, string, string, time.Duration) (app.MediaRetryOutcome, error)
+	RetryMediaMessage(context.Context, string, string, time.Duration, int64) (app.MediaRetryOutcome, error)
 }
 
-func executeExactMediaDownload(ctx context.Context, a exactMediaDownloadApp, chat, id string, retry bool) (*mediaDownloadResult, error) {
+// maxSize caps the media in bytes; callers resolve it before reaching here.
+func executeExactMediaDownload(ctx context.Context, a exactMediaDownloadApp, chat, id string, retry bool, maxSize int64) (*mediaDownloadResult, error) {
 	info, err := a.DB().GetMediaDownloadInfo(chat, id)
 	if err != nil {
 		return nil, err
@@ -166,7 +197,7 @@ func executeExactMediaDownload(ctx context.Context, a exactMediaDownloadApp, cha
 	}
 	// Recheck after media serialization: another request may have recovered it
 	// while this caller was waiting. A cache hit sends no phone request.
-	bytes, hit, err := app.CopyVerifiedMediaCache(ctx, info, target)
+	bytes, hit, err := app.CopyVerifiedMediaCache(ctx, info, target, maxSize)
 	if err != nil {
 		return nil, err
 	}
@@ -182,10 +213,10 @@ func executeExactMediaDownload(ctx context.Context, a exactMediaDownloadApp, cha
 	if client == nil || !client.IsConnected() {
 		return nil, fmt.Errorf("sync owner is not connected for media download")
 	}
-	bytes, err = client.DownloadMediaToFile(ctx, info.DirectPath, info.FileEncSHA256, info.FileSHA256, info.MediaKey, info.FileLength, info.MediaType, "", target)
+	bytes, err = client.DownloadMediaToFile(ctx, info.DirectPath, info.FileEncSHA256, info.FileSHA256, info.MediaKey, info.FileLength, info.MediaType, "", target, maxSize)
 	source := "server"
 	if err != nil && retry && app.IsExpiredMediaDownload(err) {
-		outcome, recoveryErr := a.RetryMediaMessage(ctx, chat, id, 30*time.Second)
+		outcome, recoveryErr := a.RetryMediaMessage(ctx, chat, id, 30*time.Second, maxSize)
 		if recoveryErr != nil {
 			return nil, fmt.Errorf("exact media recovery: %w", recoveryErr)
 		}

@@ -24,6 +24,10 @@ type MessageLocalMedia struct {
 func (d *DB) HistoricalLIDJIDs() ([]string, error) {
 	rows, err := d.sql.Query(`
 		SELECT jid FROM chats WHERE jid GLOB '*@lid'
+ UNION SELECT user_jid FROM group_member_labels WHERE user_jid GLOB '*@lid'
+		UNION
+		SELECT chat_jid FROM label_associations WHERE chat_jid GLOB '*@lid'
+ UNION SELECT chat_jid FROM message_diagnostics WHERE chat_jid GLOB '*@lid'
 		UNION
 		SELECT chat_jid FROM messages WHERE chat_jid GLOB '*@lid'
 		UNION
@@ -42,6 +46,10 @@ func (d *DB) HistoricalLIDJIDs() ([]string, error) {
 		SELECT chat_jid FROM poll_votes WHERE chat_jid GLOB '*@lid'
 		UNION
 		SELECT voter_jid FROM poll_votes WHERE voter_jid GLOB '*@lid'
+		UNION
+		SELECT chat_jid FROM message_origins WHERE chat_jid GLOB '*@lid'
+		UNION
+		SELECT chat_jid FROM local_send_intents WHERE chat_jid GLOB '*@lid'
 		UNION
 		SELECT chat_jid FROM message_payload_purges WHERE chat_jid GLOB '*@lid'
 		UNION
@@ -108,12 +116,49 @@ func (d *DB) MigrateLIDToPN(lidJID, pnJID string) error {
 	if err := migrateLIDChatArchive(tx, lidJID, pnJID); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(`INSERT INTO label_associations(label_id,chat_jid,msg_id,labeled,updated_at)
+		SELECT label_id,?,msg_id,labeled,updated_at FROM label_associations WHERE chat_jid=?
+		ON CONFLICT(label_id,chat_jid,msg_id) DO UPDATE SET labeled=excluded.labeled,updated_at=excluded.updated_at
+		WHERE excluded.updated_at>label_associations.updated_at`, pnJID, lidJID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM label_associations WHERE chat_jid=?`, lidJID); err != nil {
+		return err
+	}
 	// Record reconciliation once, in the same transaction as the identity merge.
 	if _, err := tx.Exec(`INSERT INTO message_changes(recorded_at,operation,chat_jid,msg_id,new_chat_jid,reason,message_ts)
  SELECT CAST(strftime('%s','now') AS INTEGER),'identity_move',chat_jid,msg_id,?,'identity_normalization',ts FROM messages WHERE chat_jid=? ORDER BY rowid`, pnJID, lidJID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE change_state SET suppress=1 WHERE id=1`); err != nil {
+		return err
+	}
+	if err := migrateDiagnosticIdentity(tx, lidJID, pnJID); err != nil {
+		return err
+	}
+	if err := migrateEditHistoryIdentity(tx, lidJID, pnJID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO message_origins SELECT ?,msg_id,local_send FROM message_origins WHERE chat_jid=? ON CONFLICT(chat_jid,msg_id) DO UPDATE SET local_send=max(local_send,excluded.local_send)`, pnJID, lidJID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM message_origins WHERE chat_jid=?`, lidJID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE message_arrivals SET chat_jid=? WHERE chat_jid=?`, pnJID, lidJID); err != nil {
+		return err
+	}
+	// Retain the earliest insertion position; alias reconciliation is not a new arrival.
+	if _, err := tx.Exec(`DELETE FROM message_arrivals WHERE chat_jid=? AND sequence NOT IN (SELECT min(sequence) FROM message_arrivals WHERE chat_jid=? GROUP BY msg_id)`, pnJID, pnJID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE message_arrivals SET local_send=COALESCE((SELECT local_send FROM message_origins o WHERE o.chat_jid=message_arrivals.chat_jid AND o.msg_id=message_arrivals.msg_id),local_send) WHERE chat_jid=?`, pnJID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO local_send_intents SELECT ?,msg_id,created_at FROM local_send_intents WHERE chat_jid=?`, pnJID, lidJID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM local_send_intents WHERE chat_jid=?`, lidJID); err != nil {
 		return err
 	}
 	if err := migrateLIDMessagesToPN(tx, lidJID, pnJID); err != nil {
@@ -123,6 +168,9 @@ func (d *DB) MigrateLIDToPN(lidJID, pnJID string) error {
 		return err
 	}
 	if err := migrateLIDSenderToPN(tx, lidJID, pnJID); err != nil {
+		return err
+	}
+	if err := migrateMemberLabelIdentity(tx, lidJID, pnJID); err != nil {
 		return err
 	}
 	if err := migrateLIDGroupIdentitiesToPN(tx, lidJID, pnJID); err != nil {
@@ -263,6 +311,10 @@ func migrateLIDChatToPN(tx *sql.Tx, lidJID, pnJID string) error {
 }
 
 func migrateLIDMessagesToPN(tx *sql.Tx, lidJID, pnJID string) error {
+	selectedMentions, err := selectedLIDMentionVersions(tx, lidJID, pnJID)
+	if err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`
 		INSERT INTO message_payload_purges(chat_jid, msg_id, purged_at, deleted_at, deletion_reason)
 		SELECT ?, msg_id, purged_at, deleted_at, deletion_reason
@@ -451,6 +503,9 @@ func migrateLIDMessagesToPN(tx *sql.Tx, lidJID, pnJID string) error {
 		return fmt.Errorf("preserve purged lid message tombstones: %w", err)
 	}
 
+	if err := migrateMentionIdentity(tx, lidJID, pnJID, selectedMentions); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM messages WHERE chat_jid = ?`, lidJID); err != nil {
 		return fmt.Errorf("delete migrated lid messages: %w", err)
 	}

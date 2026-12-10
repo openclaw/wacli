@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/openclaw/wacli/internal/lock"
+	"github.com/openclaw/wacli/internal/wa"
 	"github.com/spf13/cobra"
 )
 
@@ -117,5 +119,75 @@ func TestMediaDownloadReadOnlyLockHintIsNotAddedToOtherErrors(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "--read-only") {
 		t.Fatalf("error = %v, want no lock hint on an argument error", err)
+	}
+}
+
+func TestResolveMediaDownloadMaxSize(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		requested int64
+		want      int64
+		wantErr   bool
+	}{
+		{name: "default", requested: 0, want: wa.MaxMediaDownloadSize},
+		{name: "raised", requested: 500 * 1024 * 1024, want: 500 * 1024 * 1024},
+		{name: "whatsapp limit", requested: maxMediaDownloadSizeLimit, want: maxMediaDownloadSizeLimit},
+		{name: "over whatsapp limit", requested: maxMediaDownloadSizeLimit + 1, wantErr: true},
+		{name: "negative", requested: -1, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveMediaDownloadMaxSize(tc.requested)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got %d", got)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("resolveMediaDownloadMaxSize(%d) = %d, %v; want %d", tc.requested, got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestMediaDownloadMaxSizeFromMB(t *testing.T) {
+	if got, err := mediaDownloadMaxSizeFromMB(200); err != nil || got != 200*1024*1024 {
+		t.Fatalf("200 MiB = %d, %v", got, err)
+	}
+	if got, err := mediaDownloadMaxSizeFromMB(2048); err != nil || got != maxMediaDownloadSizeLimit {
+		t.Fatalf("2048 MiB = %d, %v", got, err)
+	}
+	for _, mb := range []int64{0, -5, 2049, (1 << 44) + 100, 1 << 44, 1<<63 - 1} {
+		if _, err := mediaDownloadMaxSizeFromMB(mb); err == nil {
+			t.Fatalf("expected error for %d MiB", mb)
+		}
+	}
+}
+
+func TestMediaDownloadCommandExposesMaxSizeFlag(t *testing.T) {
+	flag := newMediaDownloadCmd(&rootFlags{}).Flags().Lookup("max-size-mb")
+	if flag == nil {
+		t.Fatal("missing --max-size-mb flag")
+	}
+	if flag.DefValue != "100" {
+		t.Fatalf("--max-size-mb default = %s, want 100", flag.DefValue)
+	}
+}
+
+func TestMediaDownloadCommandRejectsInvalidCapBeforeStore(t *testing.T) {
+	for _, cap := range []string{"0", "-1", "2049", "17592186044516", "9223372036854775807"} {
+		err := execute([]string{"--store", t.TempDir(), "--read-only", "media", "download", "--chat", "chat@s.whatsapp.net", "--id", "mid", "--output", t.TempDir(), "--max-size-mb", cap})
+		if err == nil || !strings.Contains(err.Error(), "--max-size-mb") {
+			t.Fatalf("cap %s: expected cap validation before store access, got %v", cap, err)
+		}
+	}
+}
+
+func TestDelegatedMediaDownloadRejectsInvalidCap(t *testing.T) {
+	for _, cap := range []int64{-1, maxMediaDownloadSizeLimit + 1, 1<<63 - 1} {
+		_, err := executeDelegatedSend(context.Background(), nil, sendDelegateRequest{Version: sendDelegateVersion, Kind: mediaDownloadKind, To: "chat@s.whatsapp.net", ID: "mid", MaxSizeBytes: cap})
+		if err == nil || !strings.Contains(err.Error(), "max media size") {
+			t.Fatalf("cap %d: expected cap validation before download, got %v", cap, err)
+		}
 	}
 }

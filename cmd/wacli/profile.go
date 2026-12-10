@@ -96,11 +96,12 @@ func newProfileRemovePictureCmd(flags *rootFlags) *cobra.Command {
 			if err := flags.requireWritable(); err != nil {
 				return err
 			}
-			ctx, cancel, a, lk, err := openLiveProfileApp(flags, true)
+			ctx, cancel := withTimeout(context.Background(), flags)
+			defer cancel()
+			a, lk, err := openLiveProfileApp(ctx, flags, true)
 			if err != nil {
 				return err
 			}
-			defer cancel()
 			defer closeApp(a, lk)
 			pictureID, err := a.WA().SetProfilePicture(ctx, nil)
 			if err != nil {
@@ -129,11 +130,12 @@ func newProfileSetAboutCmd(flags *rootFlags) *cobra.Command {
 			if about == "" {
 				return fmt.Errorf("about text is required")
 			}
-			ctx, cancel, a, lk, err := openLiveProfileApp(flags, true)
+			ctx, cancel := withTimeout(context.Background(), flags)
+			defer cancel()
+			a, lk, err := openLiveProfileApp(ctx, flags, true)
 			if err != nil {
 				return err
 			}
-			defer cancel()
 			defer closeApp(a, lk)
 			if err := a.WA().SetStatusMessage(ctx, about); err != nil {
 				return fmt.Errorf("set profile about: %w", err)
@@ -161,11 +163,12 @@ func newProfileSetNameCmd(flags *rootFlags) *cobra.Command {
 			if name == "" {
 				return fmt.Errorf("profile name is required")
 			}
-			ctx, cancel, a, lk, err := openLiveProfileApp(flags, true)
+			ctx, cancel := withTimeout(context.Background(), flags)
+			defer cancel()
+			a, lk, err := openLiveProfileApp(ctx, flags, true)
 			if err != nil {
 				return err
 			}
-			defer cancel()
 			defer closeApp(a, lk)
 			if err := a.WA().SetProfileName(ctx, name); err != nil {
 				return fmt.Errorf("set profile name: %w", err)
@@ -195,26 +198,20 @@ func newProfilePictureInfoCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			ctx, cancel, a, lk, err := openLiveProfileApp(flags, true)
-			if err != nil {
-				return err
-			}
+			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
+			a, lk, err := openLiveProfileApp(ctx, flags, true)
+			if err != nil {
+				// A running `sync --follow` holds the store lock: ask it, on
+				// its live connection, instead of failing.
+				return delegateProfilePictureInfo(ctx, flags, err, target, preview, existingID)
+			}
 			defer closeApp(a, lk)
 			info, err := a.WA().GetProfilePictureInfo(ctx, target, preview, existingID)
 			if err != nil {
 				return fmt.Errorf("get profile picture info: %w", err)
 			}
-			output := formatProfilePictureInfo(target, info)
-			if flags.asJSON {
-				return out.WriteJSON(os.Stdout, output)
-			}
-			if info == nil {
-				fmt.Fprintf(os.Stdout, "%s profile picture is unchanged.\n", sanitize(target.String()))
-				return nil
-			}
-			fmt.Fprintf(os.Stdout, "JID: %s\nID: %s\nType: %s\nURL: %s\nDirect path: %s\n", sanitize(output.JID), sanitize(output.ID), sanitize(output.Type), sanitize(output.URL), sanitize(output.DirectPath))
-			return nil
+			return writeProfilePictureInfo(flags, formatProfilePictureInfo(target, info))
 		},
 	}
 	cmd.Flags().StringVar(&targetRaw, "jid", "", "target JID or phone number")
@@ -237,11 +234,12 @@ func newProfileGetAboutCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			ctx, cancel, a, lk, err := openLiveProfileApp(flags, true)
+			ctx, cancel := withTimeout(context.Background(), flags)
+			defer cancel()
+			a, lk, err := openLiveProfileApp(ctx, flags, true)
 			if err != nil {
 				return err
 			}
-			defer cancel()
 			defer closeApp(a, lk)
 			output, err := fetchProfileAbout(ctx, a.WA(), target)
 			if err != nil {
@@ -272,11 +270,12 @@ func newProfileBusinessCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			ctx, cancel, a, lk, err := openLiveProfileApp(flags, true)
+			ctx, cancel := withTimeout(context.Background(), flags)
+			defer cancel()
+			a, lk, err := openLiveProfileApp(ctx, flags, true)
 			if err != nil {
 				return err
 			}
-			defer cancel()
 			defer closeApp(a, lk)
 			profile, err := a.WA().GetBusinessProfile(ctx, target)
 			if err != nil {
@@ -294,24 +293,20 @@ func newProfileBusinessCmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
-func openLiveProfileApp(flags *rootFlags, needLock bool) (context.Context, context.CancelFunc, *app.App, *lock.Lock, error) {
-	ctx, cancel := withTimeout(context.Background(), flags)
+func openLiveProfileApp(ctx context.Context, flags *rootFlags, needLock bool) (*app.App, *lock.Lock, error) {
 	a, lk, err := newApp(ctx, flags, needLock, false)
 	if err != nil {
-		cancel()
-		return nil, nil, nil, nil, err
+		return nil, nil, err
 	}
 	if err := a.EnsureAuthed(ctx); err != nil {
-		cancel()
 		closeApp(a, lk)
-		return nil, nil, nil, nil, err
+		return nil, nil, err
 	}
 	if err := a.Connect(ctx, false, nil); err != nil {
-		cancel()
 		closeApp(a, lk)
-		return nil, nil, nil, nil, err
+		return nil, nil, err
 	}
-	return ctx, cancel, a, lk, nil
+	return a, lk, nil
 }
 
 func parseProfileTarget(raw string) (types.JID, error) {
@@ -329,6 +324,53 @@ type profilePictureInfoOutput struct {
 	DirectPath string `json:"direct_path,omitempty"`
 	Hash       string `json:"hash,omitempty"`
 	Unchanged  bool   `json:"unchanged,omitempty"`
+}
+
+func writeProfilePictureInfo(flags *rootFlags, output profilePictureInfoOutput) error {
+	if flags.asJSON {
+		return out.WriteJSON(os.Stdout, output)
+	}
+	if output.Unchanged {
+		fmt.Fprintf(os.Stdout, "%s profile picture is unchanged.\n", sanitize(output.JID))
+		return nil
+	}
+	fmt.Fprintf(os.Stdout, "JID: %s\nID: %s\nType: %s\nURL: %s\nDirect path: %s\n", sanitize(output.JID), sanitize(output.ID), sanitize(output.Type), sanitize(output.URL), sanitize(output.DirectPath))
+	return nil
+}
+
+func delegateProfilePictureInfo(ctx context.Context, flags *rootFlags, lockErr error, target types.JID, preview bool, existingID string) error {
+	resp, delegated, err := tryDelegateSend(ctx, flags, lockErr, sendDelegateRequest{
+		Kind:       profilePictureInfoKind,
+		JID:        target.String(),
+		Preview:    preview,
+		ExistingID: existingID,
+	})
+	if !delegated {
+		return err
+	}
+	if err != nil {
+		return explainProfilePictureDelegateError(err)
+	}
+	return writeProfilePictureInfo(flags, delegatedProfilePictureOutput(target, resp.ProfilePicture))
+}
+
+// explainProfilePictureDelegateError turns an older daemon's rejection into the action to take.
+func explainProfilePictureDelegateError(err error) error {
+	if err == nil || !strings.Contains(err.Error(), "unsupported send kind") || !strings.Contains(err.Error(), profilePictureInfoKind) {
+		return fmt.Errorf("get profile picture info: %w", err)
+	}
+	return fmt.Errorf("the running sync process does not support profile picture-info; restart `wacli sync` after upgrading, then run this again: %w", err)
+}
+
+func delegatedProfilePictureOutput(target types.JID, info *profilePictureInfo) profilePictureInfoOutput {
+	if info == nil || info.Unchanged {
+		return profilePictureInfoOutput{JID: target.String(), Unchanged: true}
+	}
+	output := profilePictureInfoOutput{JID: info.JID, ID: info.ID, URL: info.URL, Type: info.Type, DirectPath: info.DirectPath}
+	if len(info.Hash) > 0 {
+		output.Hash = base64.StdEncoding.EncodeToString(info.Hash)
+	}
+	return output
 }
 
 func formatProfilePictureInfo(jid types.JID, info *types.ProfilePictureInfo) profilePictureInfoOutput {

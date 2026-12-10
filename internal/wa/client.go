@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mdp/qrterminal/v3"
@@ -24,13 +25,16 @@ import (
 )
 
 type Options struct {
-	StorePath string
+	RecordSendIntent func(context.Context, types.JID, types.MessageID) error
+	StorePath        string
 	// The application owns durable, account-scoped key recovery metadata.
 	KeyStateStore AppStateKeyStateStore
 }
 
 type Client struct {
-	opts Options
+	healthGeneration    atomic.Uint64
+	healthProbeInFlight atomic.Bool
+	opts                Options
 
 	mu             sync.Mutex
 	client         *whatsmeow.Client
@@ -62,6 +66,7 @@ func New(opts Options) (*Client, error) {
 }
 
 func (c *Client) Close() {
+	c.healthGeneration.Add(1)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.client != nil {
@@ -76,6 +81,7 @@ func (c *Client) Close() {
 
 // Disconnect stops the socket while retaining the session store for reconnects.
 func (c *Client) Disconnect() {
+	c.healthGeneration.Add(1)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.client != nil {
@@ -197,6 +203,7 @@ type ConnectOptions struct {
 }
 
 func (c *Client) Connect(ctx context.Context, opts ConnectOptions) error {
+	c.healthGeneration.Add(1)
 	c.mu.Lock()
 	cli := c.client
 	c.mu.Unlock()

@@ -451,6 +451,13 @@ func ownMessageIsReply(pm wa.ParsedMessage) bool {
 func (a *App) storeParsedMessage(ctx context.Context, pm wa.ParsedMessage, options messageStoreOptions) error {
 	pm.Chat = a.canonicalStoreJID(ctx, pm.Chat)
 	chatJID := canonicalJIDString(pm.Chat)
+	if pm.FromMe && pm.Chat.Server == types.DefaultUserServer {
+		if lid := a.wa.ResolvePNToLID(ctx, pm.Chat); !lid.IsEmpty() && lid.Server == types.HiddenUserServer {
+			if err := a.db.ReconcileLocalSendIntent(ctx, canonicalJIDString(lid), chatJID, pm.ID); err != nil {
+				return err
+			}
+		}
+	}
 	var chatName string
 	if pm.Chat.Server == types.GroupServer {
 		var err error
@@ -550,6 +557,7 @@ func (a *App) storeParsedMessage(ctx context.Context, pm wa.ParsedMessage, optio
 	}
 
 	if err := a.db.UpsertMessage(store.UpsertMessageParams{
+		MentionedJIDs:            pm.MentionedJIDs,
 		ArchiveIncoming:          options.archiveIncoming,
 		ArchiveObservedMS:        options.archiveObservedMS,
 		ArchiveSettingObservedMS: options.archiveSettingObservedMS,
@@ -583,6 +591,14 @@ func (a *App) storeParsedMessage(ctx context.Context, pm wa.ParsedMessage, optio
 		SkipOwnReadMark:          options.skipOwnReadMark || !ownMessageIsReply(pm),
 	}); err != nil {
 		return err
+	}
+	if err := a.storeMemberLabel(ctx, pm.Chat, senderJID, pm.MemberLabel); err != nil {
+		return err
+	}
+	if pm.UnhandledPayload != "" {
+		if err := a.db.RecordMessageDiagnostic(chatJID, pm.ID, store.DiagnosticKind(pm.UnhandledPayload), pm.UnhandledPayload); err != nil {
+			return err
+		}
 	}
 	a.warnUnhandledPayload(pm)
 	if pm.Location != nil {

@@ -1,6 +1,7 @@
 package wa
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
@@ -76,7 +77,7 @@ func TestDownloadDirectBytesUsesDedicatedHTTPClient(t *testing.T) {
 		directMediaHTTPClient = oldClient
 	}()
 
-	got, err := downloadDirectBytes(context.Background(), "https://example.test/voice.ogg")
+	got, err := downloadDirectBody(context.Background(), "https://example.test/voice.ogg")
 	if err != nil {
 		t.Fatalf("downloadDirectBytes: %v", err)
 	}
@@ -107,7 +108,7 @@ func TestDownloadDirectBytesFailsFastWhenServerStallsBeforeHeaders(t *testing.T)
 	}()
 
 	start := time.Now()
-	_, err := downloadDirectBytes(context.Background(), server.URL+"/voice.ogg")
+	_, err := downloadDirectBody(context.Background(), server.URL+"/voice.ogg")
 	elapsed := time.Since(start)
 	if err == nil {
 		t.Fatalf("downloadDirectBytes succeeded, want response header timeout error")
@@ -138,7 +139,7 @@ func TestDownloadDirectBytesAllowsSlowBodyAfterHeaders(t *testing.T) {
 	}()
 
 	start := time.Now()
-	got, err := downloadDirectBytes(context.Background(), server.URL+"/voice.ogg")
+	got, err := downloadDirectBody(context.Background(), server.URL+"/voice.ogg")
 	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("downloadDirectBytes: %v", err)
@@ -150,4 +151,12 @@ func TestDownloadDirectBytesAllowsSlowBodyAfterHeaders(t *testing.T) {
 		t.Fatalf("downloadDirectBytes elapsed = %s, want slow body delay to be observed", elapsed)
 	}
 	t.Logf("direct media behavior: headers arrived before the 50ms ResponseHeaderTimeout, then slow body completed in %s and returned %d bytes", elapsed, len(got))
+}
+
+// downloadDirectBody runs pass one of the direct download into memory, so the
+// HTTP-phase tests can inspect the body that reached the destination writer.
+func downloadDirectBody(ctx context.Context, mediaURL string) ([]byte, error) {
+	var body bytes.Buffer
+	_, _, _, _, err := downloadDirectEncrypted(ctx, mediaURL, &body, make([]byte, 16), make([]byte, 32), MaxMediaDownloadSize+maxEncryptedMediaDownloadOverhead)
+	return body.Bytes(), err
 }

@@ -128,6 +128,9 @@ func (d *DB) ListGroupParticipants(groupJID string) ([]GroupParticipant, error) 
 			UpdatedAt: fromUnix(r.UpdatedAt),
 		})
 	}
+	if err := d.attachMemberLabels(groupJID, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 

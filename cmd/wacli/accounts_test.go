@@ -47,6 +47,58 @@ func TestAccountsAddNoAuthCreatesConfig(t *testing.T) {
 	}
 }
 
+func TestAccountsConfigOverride(t *testing.T) {
+	isolateAccountConfigHome(t)
+	defaultPath := config.DefaultConfigPath()
+	path := filepath.Join(t.TempDir(), "settings", "accounts.yaml")
+	t.Setenv(config.EnvConfig, path)
+
+	for _, name := range []string{"personal", "work"} {
+		captureRootStdout(t, func() {
+			if err := execute([]string{"accounts", "add", name, "--no-auth"}); err != nil {
+				t.Fatalf("accounts add %s: %v", name, err)
+			}
+		})
+	}
+	captureRootStdout(t, func() {
+		if err := execute([]string{"accounts", "use", "work"}); err != nil {
+			t.Fatalf("accounts use: %v", err)
+		}
+	})
+	stdout := captureRootStdout(t, func() {
+		if err := execute([]string{"--json", "accounts", "list"}); err != nil {
+			t.Fatalf("accounts list: %v", err)
+		}
+	})
+	var payload struct {
+		Data struct {
+			ConfigPath     string           `json:"config_path"`
+			DefaultAccount string           `json:"default_account"`
+			Accounts       []accountPayload `json:"accounts"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Data.ConfigPath != path || payload.Data.DefaultAccount != "work" || len(payload.Data.Accounts) != 2 {
+		t.Fatalf("unexpected account registry: %+v", payload.Data)
+	}
+	storeDir, _, err := config.ResolveAccountStore(path, "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantStore := filepath.Join(filepath.Dir(path), "accounts", "work")
+	if storeDir != wantStore {
+		t.Fatalf("store = %q, want %q", storeDir, wantStore)
+	}
+	if _, err := os.Stat(wantStore); err != nil {
+		t.Fatalf("account directory: %v", err)
+	}
+	if _, err := os.Stat(defaultPath); !os.IsNotExist(err) {
+		t.Fatalf("default config was touched: %v", err)
+	}
+}
+
 func TestAccountsAddValidatesAuthFlagsBeforeSaving(t *testing.T) {
 	isolateAccountConfigHome(t)
 

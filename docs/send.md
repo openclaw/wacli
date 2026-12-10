@@ -1,6 +1,6 @@
 # send
 
-Read when: sending text, files, stickers, locations, polls, status broadcasts, quoted replies, or reactions.
+Read when: sending text, files, stickers, locations, contact cards, polls, status broadcasts, quoted replies, or reactions.
 
 `wacli send` requires authentication, a live connection, and writable mode. Send attempts are bounded and retry once after reconnect for known stale-session/usync timeout failures. `Sent to ...` and JSON `sent: true` mean WhatsApp accepted the send request and returned a message ID; they do not confirm recipient delivery. After a successful send, wacli keeps the connection alive briefly so whatsmeow can handle retry receipts from devices that could not decrypt the first copy. Repeated send commands within 5 seconds print a stderr warning so tight loops make WhatsApp rate-limit/account-risk visible.
 
@@ -12,10 +12,11 @@ Generic connection errors do not automatically start a fresh send: a disconnect 
 
 ```bash
 wacli send text --to RECIPIENT --message TEXT [--message-escapes] [--pick N] [--mention USER] [--no-preview] [--allow-self] [--ephemeral] [--ephemeral-duration DURATION] [--reply-to MSG_ID] [--reply-to-sender JID] [--post-send-wait 2s]
-wacli send file --to RECIPIENT --file PATH [--pick N] [--caption TEXT] [--filename NAME] [--mime TYPE] [--as auto|document|audio|image|video] [--ptt] [--reply-to MSG_ID] [--reply-to-sender JID] [--post-send-wait 2s]
+wacli send file --to RECIPIENT --file PATH [--pick N] [--caption TEXT] [--filename NAME] [--mime TYPE] [--as auto|document|audio|image|video] [--ptt [--seconds N] [--waveform L1,...,L64]] [--reply-to MSG_ID] [--reply-to-sender JID] [--post-send-wait 2s]
 wacli send sticker --to RECIPIENT --file PATH [--pick N] [--reply-to MSG_ID] [--reply-to-sender JID] [--post-send-wait 2s]
-wacli send voice --to RECIPIENT --file PATH [--pick N] [--mime TYPE] [--reply-to MSG_ID] [--reply-to-sender JID] [--post-send-wait 2s]
+wacli send voice --to RECIPIENT --file PATH [--pick N] [--mime TYPE] [--seconds N] [--waveform L1,...,L64] [--reply-to MSG_ID] [--reply-to-sender JID] [--post-send-wait 2s]
 wacli send location --to RECIPIENT --latitude LAT --longitude LNG [--name TEXT] [--pick N] [--post-send-wait 2s]
+wacli send contact --to RECIPIENT (--name TEXT --phone NUMBER [--phone NUMBER] [--org TEXT] | --vcard FILE|- [--name TEXT]) [--pick N] [--post-send-wait 2s]
 wacli send react --to PHONE_OR_JID --id MSG_ID [--reaction TEXT] [--sender JID] [--post-send-wait 2s]
 wacli send poll --to RECIPIENT --question TEXT --option TEXT --option TEXT [--multi N] [--ephemeral] [--post-send-wait 2s]
 wacli send status [--message TEXT] [--file PATH] [--mime TYPE] [--background-color '#RRGGBB'] [--font N] [--post-send-wait 2s]
@@ -27,7 +28,7 @@ wacli polls list [--chat RECIPIENT] [--limit N] [--json]
 
 ## Recipients
 
-- `send text`, `send file`, `send sticker`, `send voice`, and `send location` accept a JID, phone number, or synced contact/group/chat name.
+- `send text`, `send file`, `send sticker`, `send voice`, `send location`, and `send contact` accept a JID, phone number, or synced contact/group/chat name.
 - Channel JIDs use `...@newsletter`; `send text` and `send file` can target channels when the authenticated account has posting permission.
 - If a name matches multiple recipients, interactive terminals prompt.
 - In scripts, use `--pick N` to choose a displayed match.
@@ -37,7 +38,7 @@ wacli polls list [--chat RECIPIENT] [--limit N] [--json]
 
 ## Replies and reactions
 
-- `send text` fetches Open Graph metadata for the first `http://` or `https://` URL and sends it as a WhatsApp link preview.
+- `send text` fetches Open Graph metadata for the first `http://` or `https://` URL and sends it as a WhatsApp link preview. It reads at most the first 1 MiB of HTML, so larger pages can still supply a preview when their metadata appears within that prefix.
 - Preview images (`og:image`, up to 5 MB and 16 megapixels; JPEG, PNG, or GIF) are re-encoded as JPEG: a small inline thumbnail is always embedded, and an image at least 300 px wide is also uploaded as a high-resolution link thumbnail (up to 1200 px) so WhatsApp shows the wide banner preview instead of the small square. If the upload fails, the small preview is sent and a warning is printed to stderr by the sending command; for sends delegated to a running `sync --follow`, the warning is returned to the sender, so it never enters the sync process's `--events` stream.
 - Set `WACLI_LINKPREVIEW_SMALL=1` to restore inline-only thumbnails and the 300 KiB image download cap. For delegated sends set it in the `sync --follow` environment and restart the daemon.
 - Preview metadata fetches time out after 10 seconds and fall back to plain text.
@@ -55,7 +56,7 @@ wacli polls list [--chat RECIPIENT] [--limit N] [--json]
 - Sent reactions are stored locally immediately under the canonical phone/LID chat, including reaction target and display text. Sent text replies also retain their quoted display text before the next sync.
 - For group reactions, pass `--sender` for the original message sender.
 - Use `--post-send-wait 0` to disable the retry-receipt grace window for latency-sensitive scripts.
-- If any send command (text, file, voice, sticker, status, react, poll, poll vote, select, or message forward) delivers a message but recording it in local history fails (disk full, locked store), the command still succeeds with the delivered id and prints a warning to stderr; JSON output carries the failure in `store_warning`, including for sends delegated to a running `sync --follow` process. Do not retry such a send — the recipient already has the message.
+- If any send command (text, file, voice, sticker, location, contact, status, react, poll, poll vote, select, or message forward) delivers a message but recording it in local history fails (disk full, locked store), the command still succeeds with the delivered id and prints a warning to stderr; JSON output carries the failure in `store_warning`, including for sends delegated to a running `sync --follow` process. Do not retry such a send — the recipient already has the message.
 
 ## Polls
 
@@ -103,6 +104,15 @@ wacli polls list [--chat RECIPIENT] [--limit N] [--json]
 - Coordinates are removed by `messages purge` and by the chat cleanup commands, on the same terms as any other retained message payload. See [store](store.md).
 - Locations synced before this table existed have no coordinates and cannot be backfilled.
 
+## Contact cards
+
+- `send contact` sends a native WhatsApp contact card (vCard), which recipients can open to message or save the contact.
+- Build the card with `--name` and one or more repeatable `--phone` values, plus an optional `--org`. Phone numbers must be in international format with the country code; they accept the same formatting as `--to` (spaces, dashes, dots, parentheses, one leading `+`) and must have 7-15 digits.
+- The built card is vCard 3.0 with `N`, `FN`, optional `ORG`, and one `TEL;type=CELL;waid=<digits>:+<digits>` line per number. The `waid` parameter is what makes WhatsApp show the Message and Add contact buttons.
+- Pass `--vcard FILE` (or `--vcard -` to read stdin) to send an existing card as-is, up to 64 KiB. It must hold exactly one card from `BEGIN:VCARD` to `END:VCARD`, and it cannot be combined with `--phone` or `--org`. The name shown on the message comes from `--name` when set, otherwise from the card's `FN` line. Numbers in a raw card get the buttons only if their `TEL` lines carry `waid=`.
+- A contact card carries no caption, mentions, or quoted reply.
+- Sent cards are stored in local history immediately with the same text sync gives a received card, such as `Contact: Jane Doe (+15550100)`, so they show up in `messages list` and search.
+
 ## Files
 
 - Set `WACLI_MEDIA_ROOTS` to a platform path-list of absolute directories (`:` on Unix, `;` on Windows) to confine which local files `send file`, `send voice`, `send sticker` and `send status --file` may upload. The file must resolve, symlinks included, to a path inside one of them; anything else is refused before the store is opened or a running `sync --follow` is asked to send. Unset or empty keeps the default of no restriction. Relative roots and nonempty lists without directories are errors; missing roots are skipped. Set the variable in both the invoking CLI and the `sync --follow` environment: the CLI checks before delegation, and an upgraded daemon enforces its own roots when it opens the upload. Restart sync after configuring this policy. Symlinked roots work; symlinks that escape all configured roots are refused. This is an upload guardrail, not an OS sandbox for a process that can change its own environment or the allowed files.
@@ -117,8 +127,10 @@ wacli polls list [--chat RECIPIENT] [--limit N] [--json]
 - `send sticker` requires 512x512 WebP input. Static stickers are capped at 100 KiB; animated stickers are capped at 500 KiB and are sent with animation metadata.
 - `send voice` is a shortcut for `send file --ptt`.
 - Voice notes require OGG/Opus audio (`audio/ogg; codecs=opus`).
-- When available, `ffprobe` sets voice-note duration and `ffmpeg` generates the 64-sample waveform from decoded PCM audio.
-- Waveform decoding is capped at 2 MiB (about 131 seconds). Longer voice notes use that initial segment for the waveform; the complete audio file and its full duration are still sent. Failed decodes omit the optional waveform.
+- A voice note carries its length and a 64-sample waveform. A caller that measured them passes `--seconds N` (whole seconds, at least 1) and `--waveform L1,...,L64` (exactly 64 comma-separated levels, each 0..100); each one given is sent as given and its probe is not run, so a voice note goes out whole on a host without ffmpeg. They apply only to voice notes (`send voice`, `send file --ptt`); a malformed value, or one on any other file, is refused before the store is opened or anything is uploaded, naming the field.
+- Delegated sends with explicit metadata use the `voice_metadata` request kind, carrying `seconds` (an integer) and `waveform` (a JSON array of 64 integers). The daemon validates the values again. Restart `sync --follow` after upgrading: an older daemon rejects this kind rather than silently discarding the values. Ordinary voice notes without explicit metadata retain their existing request kinds.
+- Each one not given is measured from the file: `ffprobe` sets the duration and `ffmpeg` generates the waveform from decoded PCM audio. When a probe fails, or the tool is not installed, the voice note is sent without that part and a `warning: voice note length not measured: …` or `warning: voice note waveform not measured: …` line is printed to stderr. A delegated send returns it to the sender as `voice_warning`, and the `sync --follow` process reports it too: as a `warning` event with `code` `voice_note_metadata_not_measured` and the same text as `message` when it runs with `--events`, so its stderr stays one JSON object per line, else as that `warning:` line.
+- Waveform decoding is capped at 2 MiB (about 131 seconds). Longer voice notes use that initial segment for the waveform; the complete audio file and its full duration are still sent.
 
 ## Examples
 
@@ -135,7 +147,10 @@ wacli send file --to 1234567890 --file ./pic.jpg --caption "hi"
 wacli send file --to 1234567890 --file /tmp/report --filename report.pdf
 wacli send sticker --to 1234567890 --file ./sticker-512.webp
 wacli send voice --to 1234567890 --file ./voice.ogg
+wacli send voice --to 1234567890 --file ./voice.ogg --seconds 24 --waveform "$LEVELS"
 wacli send location --to 1234567890 --latitude 51.4779 --longitude -0.0015 --name "Royal Observatory"
+wacli send contact --to 1234567890 --name "Jane Doe" --phone "+1 555 0100" --org "Example Inc"
+wacli send contact --to "Family" --vcard ./jane.vcf
 wacli send react --to 1234567890 --id ABC123 --reaction "❤️"
 wacli send poll --to "Family" --question "Dinner?" --option "Pizza" --option "Sushi" --multi 1
 wacli send status --message "available today" --background-color '#1f7a8c' --font 1
