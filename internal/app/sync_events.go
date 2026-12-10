@@ -770,7 +770,21 @@ func (w *historyUnhandledPayloadWarnings) flush(a *App) {
 func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events.HistorySync, messagesStored, lastEvent *atomic.Int64, enqueueMedia func(string, string), limits ...*syncStorageLimits) {
 	var unhandledWarnings historyUnhandledPayloadWarnings
 	defer unhandledWarnings.flush(a)
-	a.emitOrPrint("history_sync", map[string]any{"conversations": len(v.Data.Conversations)}, "\nProcessing history sync (%d conversations)...\n", len(v.Data.Conversations))
+	fields := map[string]any{"conversations": len(v.Data.Conversations)}
+	detail := fmt.Sprintf("%d conversations", len(v.Data.Conversations))
+	if v.Data.SyncType != nil {
+		fields["sync_type"] = v.Data.GetSyncType().String()
+		detail += ", type " + v.Data.GetSyncType().String()
+	}
+	if v.Data.ChunkOrder != nil {
+		fields["chunk_order"] = v.Data.GetChunkOrder()
+		detail += fmt.Sprintf(", chunk %d", v.Data.GetChunkOrder())
+	}
+	if v.Data.Progress != nil {
+		fields["progress"] = v.Data.GetProgress()
+		detail += fmt.Sprintf(", progress %d", v.Data.GetProgress())
+	}
+	a.emitOrPrint("history_sync", fields, "\nProcessing history sync (%s)...\n", detail)
 	a.storeHistoryCallLogRecords(ctx, v, lastEvent)
 	for _, conv := range v.Data.Conversations {
 		lastEvent.Store(nowUTC().UnixNano())

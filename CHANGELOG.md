@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Sync: add history sync type, chunk order and progress to `history_sync` events and the `Processing history sync` line in `sync` and `history backfill`. Thanks @nicolasbiondic and @leorsw (#<PR>, #611).
+
 ## 0.28.0 - 2026-12-08
 
 **Highlights:** wait offline for new messages, inspect previous edits and observed labels, probe a running sync, and restore Linux compatibility with baseline x86-64 CPUs.
