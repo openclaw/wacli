@@ -189,7 +189,7 @@ func (a *App) checkLabelNameFree(name, selfID string) error {
 		return err
 	}
 	for _, l := range labels {
-		if l.ID != selfID && strings.EqualFold(strings.TrimSpace(l.Name), name) {
+		if l.ID != selfID && store.LabelNameKey(l.Name) == store.LabelNameKey(name) {
 			return fmt.Errorf("label %q already exists with ID %s", l.Name, l.ID)
 		}
 	}

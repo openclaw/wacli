@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Labels are an observed cache, not a complete snapshot of the phone's filters.
@@ -94,6 +95,19 @@ func (d *DB) GetLabel(id string) (Label, bool, error) {
 	return l, err == nil, err
 }
 
+// LabelNameKey is how names are compared: WhatsApp prefixes the built-in
+// Lists' names with invisible direction marks (U+200E "Unread"), so format
+// characters are dropped, then spaces trimmed and case folded.
+func LabelNameKey(name string) string {
+	name = strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, name)
+	return strings.ToLower(strings.TrimSpace(name))
+}
+
 // ResolveLabel finds a non-deleted observed label by exact ID, then by
 // case-insensitive name. Several labels with that name are an error.
 func (d *DB) ResolveLabel(ref string) (Label, error) {
@@ -112,7 +126,7 @@ func (d *DB) ResolveLabel(ref string) (Label, error) {
 	}
 	var matches []Label
 	for _, l := range labels {
-		if strings.EqualFold(strings.TrimSpace(l.Name), ref) {
+		if LabelNameKey(l.Name) == LabelNameKey(ref) {
 			matches = append(matches, l)
 		}
 	}

@@ -121,6 +121,12 @@ func TestResolveLabelAndNextLabelID(t *testing.T) {
 	if l, err := d.ResolveLabel("abc"); err != nil || l.Name != "Odd" {
 		t.Fatalf("by ID = %+v %v", l, err)
 	}
+	if err := d.UpsertLabel(Label{ID: "20", Name: "\u200eUnread", Type: "UNREAD", UpdatedAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := d.ResolveLabel("unread"); err != nil || l.ID != "20" {
+		t.Fatalf("name behind a direction mark = %+v %v", l, err)
+	}
 	if _, err := d.ResolveLabel("Gone"); err == nil {
 		t.Fatal("deleted label resolved")
 	}
