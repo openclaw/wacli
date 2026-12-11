@@ -445,8 +445,11 @@ func (c *Client) RequestHistorySyncOnDemand(ctx context.Context, lastKnown types
 	}
 
 	msg := cli.BuildHistorySyncRequest(&lastKnown, count)
-	resp, err := cli.SendMessage(ctx, ownID, msg, whatsmeow.SendRequestExtra{Peer: true})
+	id := cli.GenerateMessageID()
+	notePeerSend(id, msg, "RequestHistorySyncOnDemand")
+	resp, err := cli.SendMessage(ctx, ownID, msg, whatsmeow.SendRequestExtra{Peer: true, ID: id})
 	if err != nil {
+		forgetPeerSend(id)
 		return "", err
 	}
 	return resp.ID, nil
@@ -464,8 +467,18 @@ func (c *Client) RequestAppStateRecovery(ctx context.Context, name string) (type
 		return "", fmt.Errorf("app state collection name is required")
 	}
 
-	resp, err := cli.SendPeerMessage(ctx, whatsmeow.BuildAppStateRecoveryRequest(appstate.WAPatchName(name)))
+	// What SendPeerMessage does, with an id chosen here so the diagnostics
+	// can name the request when whatsmeow sends it.
+	ownID := cli.Store.GetJID().ToNonAD()
+	if ownID.IsEmpty() {
+		return "", whatsmeow.ErrNotLoggedIn
+	}
+	msg := whatsmeow.BuildAppStateRecoveryRequest(appstate.WAPatchName(name))
+	id := cli.GenerateMessageID()
+	notePeerSend(id, msg, "RequestAppStateRecovery/"+name)
+	resp, err := cli.SendMessage(ctx, ownID, msg, whatsmeow.SendRequestExtra{Peer: true, ID: id})
 	if err != nil {
+		forgetPeerSend(id)
 		return "", err
 	}
 	return resp.ID, nil

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Sync: add `--no-app-state-recovery-request` (or `WACLI_NO_APP_STATE_RECOVERY_REQUEST=1`) to stop app-state recovery snapshot requests to the primary phone, which can be followed by "Syncing with WhatsApp…" / "Sync completed" notifications on an iPhone; the server full refresh still runs and skipped requests emit `app_state_recovery_skipped`. Off by default (#611).
+- Sync: with `--events`, report peer messages to the own phone, protocol receipts sent to it and protocol messages received from it (`peer_message_sent`, `protocol_receipt_sent`, `retry_receipt_sent_to_own_device`, `peer_protocol_message_received`) with ids and types only, and add `sync_type`, `chunk_order` and `progress` to `history_sync`, so phone sync notifications can be matched to typed, timestamped traffic (#611).
 
 ## 0.28.0 - 2026-12-08
 
