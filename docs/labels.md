@@ -39,24 +39,34 @@ on the caller's behalf. `--read-only` rejects them.
 ```sh
 wacli chats label --chat "+1 555 123 4567" --label Customers
 wacli chats unlabel --chat 1234567890@s.whatsapp.net --label 3
-wacli labels create --name Owners --color 4
-wacli labels edit --id 7 --name "Active owners"
+wacli labels edit --id 7 --name "Active owners" --color 4
 wacli labels delete --id 7
 ```
 
+They change only a List this installation has observed, and they do not depend
+on the cache being complete:
+
+- `chats label` and `chats unlabel` set one chat's membership in one List. The
+  write names both, so other chats and other Lists are untouched, whatever the
+  cache holds.
+- `labels edit` and `labels delete` send the List's last observed definition
+  back with only the name, the color or the deleted flag changed, because an
+  app-state set replaces every field. Fields wacli does not show, such as the
+  mute time, the predefined ID, or ones a newer WhatsApp adds, are sent back as
+  observed.
+
 `--label` takes an exact ID, or a name matched without regard to case; a name
 shared by several Lists is refused, so pass the ID. Only Lists the user fills by
-hand (types `NONE`, `PREDEFINED` and `CUSTOM`) accept chats. Lists WhatsApp
-computes or owns, such as Unread or Groups, and immutable Lists are refused.
+hand (types `NONE`, `PREDEFINED` and `CUSTOM`) can be changed. Lists WhatsApp
+computes, such as Unread or Groups, and immutable Lists are refused. Colors are
+the 0-19 indexes the WhatsApp apps use.
 
-An edit sends the whole List back (name, color, order, active state, type and
-predefined ID) because an app-state set replaces every field; unchanged fields
-keep the observed values. Lists observed before this version lack the
-predefined ID until WhatsApp sends them again. Colors are the 0-19 indexes the
-WhatsApp apps use.
+A List cached by an earlier version lacks its full definition, so writes to it
+are refused until WhatsApp sends it again. Every `sync` start replays the
+`regular` collection in full, so `wacli sync --once`, or restarting a running
+`sync --follow` after upgrading, is enough.
 
-`labels create` takes the next ID after the highest one observed, deleted Lists
-included, and a `CUSTOM` type placed last. With an empty cache it refuses: run
-sync until `labels list` shows the account's Lists. A List the phone created
-that this installation never observed could still share the new ID, so check
-`labels list` first on an installation that synced only recently.
+Creating a List is not supported. A new List needs an ID no other List on the
+account uses, and an observed cache cannot prove that an ID is free: a List
+created on the phone, or deleted before this installation synced, may hold it.
+Create Lists on the phone; they appear here after sync.

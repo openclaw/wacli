@@ -1,6 +1,9 @@
 package store
 
-import "testing"
+import (
+	"path/filepath"
+	"testing"
+)
 
 func TestLabelsOrderedReplayAndAssociations(t *testing.T) {
 	d := openTestDB(t)
@@ -78,30 +81,70 @@ func TestLabelAssociationsFollowIdentityReconciliation(t *testing.T) {
 	}
 }
 
-func TestLabelEditFieldsMigrationUpgradesOldTable(t *testing.T) {
-	d := openTestDB(t)
-	if _, err := d.sql.Exec(`DROP TABLE labels; CREATE TABLE labels (
- id TEXT PRIMARY KEY, name TEXT NOT NULL, color INTEGER NOT NULL, type TEXT NOT NULL,
- order_index INTEGER NOT NULL, active INTEGER NOT NULL, deleted INTEGER NOT NULL, updated_at INTEGER NOT NULL);
- INSERT INTO labels VALUES('1','Old',0,'CUSTOM',0,1,0,1)`); err != nil {
+// A store written by v0.28.0 has the labels table without edit_action.
+// --read-only commands skip migrations, so they must read it as it is.
+func TestLabelsOnUnmigratedStableStore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wacli.db")
+	d, err := Open(path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 2; i++ {
-		if err := migrateLabelEditFields(d); err != nil {
-			t.Fatalf("migrate run %d: %v", i, err)
-		}
+	if _, err := d.sql.Exec(`ALTER TABLE labels DROP COLUMN edit_action;
+ DELETE FROM schema_migrations WHERE version=47;
+ INSERT INTO labels VALUES('1','Clientes',4,'CUSTOM',1,1,0,10);
+ INSERT INTO label_associations VALUES('1','123@s.whatsapp.net','',1,10)`); err != nil {
+		t.Fatal(err)
 	}
-	l, ok, err := d.GetLabel("1")
-	if err != nil || !ok || l.Name != "Old" || l.PredefinedID != 0 || l.Immutable {
-		t.Fatalf("label = %+v %v %v", l, ok, err)
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ro, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	labels, err := ro.ListLabels()
+	if err != nil || len(labels) != 1 || labels[0].Name != "Clientes" || labels[0].Color != 4 {
+		t.Fatalf("read-only list = %+v %v", labels, err)
+	}
+	if l, err := ro.ResolveLabel("clientes"); err != nil || l.ID != "1" {
+		t.Fatalf("read-only resolve = %+v %v", l, err)
+	}
+	if got, err := ro.LabelAssociations("1"); err != nil || len(got) != 1 {
+		t.Fatalf("read-only associations = %+v %v", got, err)
+	}
+	if err := ro.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	rw, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rw.Close()
+	if l, ok, err := rw.GetLabel("1"); err != nil || !ok || l.Name != "Clientes" {
+		t.Fatalf("migrated label = %+v %v %v", l, ok, err)
+	}
+	if raw, err := rw.LabelEditAction("1"); err != nil || raw != nil {
+		t.Fatalf("migrated row claims a definition: %x %v", raw, err)
+	}
+	if err := rw.UpsertLabel(Label{ID: "1", Name: "Clientes", UpdatedAt: 10, EditAction: []byte{0x0a, 0x01, 0x43}}); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := rw.LabelEditAction("1"); err != nil || string(raw) != "\x0a\x01\x43" {
+		t.Fatalf("definition after resync = %x %v", raw, err)
+	}
+	// An older event cannot replace the definition of a newer one.
+	if err := rw.UpsertLabel(Label{ID: "1", Name: "Old", UpdatedAt: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := rw.LabelEditAction("1"); raw == nil {
+		t.Fatal("older event cleared the definition")
 	}
 }
 
-func TestResolveLabelAndNextLabelID(t *testing.T) {
+func TestResolveLabel(t *testing.T) {
 	d := openTestDB(t)
-	if _, _, err := d.NextLabelID(); err == nil {
-		t.Fatal("NextLabelID on an empty cache must fail")
-	}
 	for _, l := range []Label{
 		{ID: "1", Name: "Novo cliente", Type: "PREDEFINED", OrderIndex: 1, UpdatedAt: 1},
 		{ID: "12", Name: "Gone", Type: "CUSTOM", OrderIndex: 9, Deleted: true, UpdatedAt: 1},
@@ -110,10 +153,6 @@ func TestResolveLabelAndNextLabelID(t *testing.T) {
 		if err := d.UpsertLabel(l); err != nil {
 			t.Fatal(err)
 		}
-	}
-	id, order, err := d.NextLabelID()
-	if err != nil || id != "13" || order != 10 {
-		t.Fatalf("NextLabelID = %q %d %v", id, order, err)
 	}
 	if l, err := d.ResolveLabel(" novo CLIENTE "); err != nil || l.ID != "1" {
 		t.Fatalf("by name = %+v %v", l, err)

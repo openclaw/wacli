@@ -54,7 +54,7 @@ var schemaMigrations = []migration{
 	{version: 44, name: "ordered message mentions", up: migrateMentions},
 	{version: 45, name: "bounded message edit history", up: migrateEditHistory},
 	{version: 46, name: "message arrival journal and send provenance", up: migrateArrivals},
-	{version: 47, name: "label edit fields", up: migrateLabelEditFields},
+	{version: 47, name: "observed label definitions", up: migrateLabelEditActions},
 }
 
 // Zero leaves legacy rows' existing timestamp as their freshness watermark.

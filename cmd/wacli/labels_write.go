@@ -32,28 +32,6 @@ type labelWriteApp interface {
 	EditLabel(context.Context, app.LabelEdit) (store.Label, error)
 }
 
-func newLabelsCreateCmd(flags *rootFlags) *cobra.Command {
-	var name string
-	var color int32
-	cmd := &cobra.Command{
-		Use:   "create --name NAME",
-		Short: "Create a label on your WhatsApp account",
-		Long: "Creates a label (a List) that syncs to your phone and linked devices. " +
-			"The new ID is one past the highest label ID wacli has observed, so run sync until `labels list` shows your labels first.",
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			req := sendDelegateRequest{Kind: labelEditKind, LabelAction: "create", LabelName: &name}
-			if cmd.Flags().Changed("color") {
-				req.LabelColor = &color
-			}
-			return runLabelWrite(flags, req)
-		},
-	}
-	cmd.Flags().StringVar(&name, "name", "", "label name")
-	cmd.Flags().Int32Var(&color, "color", 0, "label color index, 0-19 as in the WhatsApp apps")
-	return cmd
-}
-
 func newLabelsEditCmd(flags *rootFlags) *cobra.Command {
 	var id, name string
 	var color int32
@@ -130,13 +108,6 @@ func validateLabelWrite(req sendDelegateRequest) error {
 		}
 	case labelEditKind:
 		switch req.LabelAction {
-		case "create":
-			if req.LabelID != "" {
-				return fmt.Errorf("a new label gets its ID from wacli; --id is not accepted")
-			}
-			if req.LabelName == nil || strings.TrimSpace(*req.LabelName) == "" {
-				return fmt.Errorf("--name is required")
-			}
 		case "edit":
 			if strings.TrimSpace(req.LabelID) == "" {
 				return fmt.Errorf("--id is required")

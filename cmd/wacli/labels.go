@@ -61,6 +61,6 @@ func newLabelsCmd(flags *rootFlags) *cobra.Command {
 		return w.Flush()
 	}}
 	show.Flags().StringVar(&id, "id", "", "exact List ID from labels list")
-	cmd.AddCommand(list, show, newLabelsCreateCmd(flags), newLabelsEditCmd(flags), newLabelsDeleteCmd(flags))
+	cmd.AddCommand(list, show, newLabelsEditCmd(flags), newLabelsDeleteCmd(flags))
 	return cmd
 }

@@ -21,10 +21,14 @@ func TestLabelsCommandsAreOffline(t *testing.T) {
 
 func TestLabelWriteCommandsAreRegistered(t *testing.T) {
 	labels := newLabelsCmd(&rootFlags{})
-	for _, name := range []string{"create", "edit", "delete"} {
+	for _, name := range []string{"edit", "delete"} {
 		if sub, _, err := labels.Find([]string{name}); err != nil || sub == labels {
 			t.Fatalf("missing labels %s", name)
 		}
+	}
+	// A new label needs an account-wide ID the observed cache cannot vouch for.
+	if sub, _, err := labels.Find([]string{"create"}); err == nil && sub != labels {
+		t.Fatal("labels create must not exist")
 	}
 	chats := newChatsCmd(&rootFlags{})
 	for _, name := range []string{"label", "unlabel"} {
@@ -45,9 +49,9 @@ func TestValidateLabelWrite(t *testing.T) {
 		{sendDelegateRequest{Kind: labelChatKind, LabelAction: "unlabel", To: "123"}, "--label is required"},
 		{sendDelegateRequest{Kind: labelChatKind, LabelAction: "label", LabelRef: "3"}, "--chat is required"},
 		{sendDelegateRequest{Kind: labelChatKind, LabelAction: "tag", To: "123", LabelRef: "3"}, "unsupported label chat action"},
-		{sendDelegateRequest{Kind: labelEditKind, LabelAction: "create", LabelName: &name}, ""},
-		{sendDelegateRequest{Kind: labelEditKind, LabelAction: "create", LabelName: &blank}, "--name is required"},
-		{sendDelegateRequest{Kind: labelEditKind, LabelAction: "create", LabelID: "4", LabelName: &name}, "--id is not accepted"},
+		{sendDelegateRequest{Kind: labelEditKind, LabelAction: "create", LabelName: &name}, "unsupported label action"},
+		{sendDelegateRequest{Kind: labelEditKind, LabelAction: "edit", LabelID: "4", LabelName: &name}, ""},
+		{sendDelegateRequest{Kind: labelEditKind, LabelAction: "edit", LabelID: "  ", LabelName: &blank}, "--id is required"},
 		{sendDelegateRequest{Kind: labelEditKind, LabelAction: "edit", LabelID: "4"}, "pass --name, --color or both"},
 		{sendDelegateRequest{Kind: labelEditKind, LabelAction: "edit", LabelID: "4", LabelColor: &color}, ""},
 		{sendDelegateRequest{Kind: labelEditKind, LabelAction: "delete"}, "--id is required"},
