@@ -106,7 +106,7 @@ func TestBackfillMediaLimitAndChatFilter(t *testing.T) {
 	if res.Pending != 3 || res.Attempted != 1 || res.Downloaded != 1 {
 		t.Fatalf("limit result unexpected: %+v", res)
 	}
-	if n, err := a.db.CountPendingMediaDownloads(context.Background(), chatB); err != nil || n != 0 {
+	if n, err := a.db.CountPendingMediaDownloads(context.Background(), chatB, nil); err != nil || n != 0 {
 		t.Fatalf("expected chatB drained by limit run, got %d (err %v)", n, err)
 	}
 
@@ -119,8 +119,56 @@ func TestBackfillMediaLimitAndChatFilter(t *testing.T) {
 		t.Fatalf("chat filter result unexpected: %+v", res)
 	}
 	// Everything is now downloaded.
-	if n, err := a.db.CountPendingMediaDownloads(context.Background(), ""); err != nil || n != 0 {
+	if n, err := a.db.CountPendingMediaDownloads(context.Background(), "", nil); err != nil || n != 0 {
 		t.Fatalf("expected 0 pending overall, got %d (err %v)", n, err)
+	}
+}
+
+func TestBackfillMediaTypeFilter(t *testing.T) {
+	a := newTestApp(t)
+	a.wa = newFakeWA()
+
+	chat := "123@s.whatsapp.net"
+	if err := a.db.UpsertChat(chat, "dm", "Alice", time.Now()); err != nil {
+		t.Fatalf("UpsertChat: %v", err)
+	}
+	base := time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC)
+	insertMediaMessage(t, a, chat, "photo", base.Add(2*time.Second)) // newest row
+	for i, id := range []string{"voice-old", "voice-new"} {
+		if err := a.db.UpsertMessage(store.UpsertMessageParams{
+			ChatJID: chat, MsgID: id, SenderJID: chat, Timestamp: base.Add(time.Duration(i) * time.Second),
+			MediaType: "audio", MimeType: "audio/ogg", DirectPath: "/direct/" + id,
+			MediaKey: []byte{1, 2, 3}, FileSHA256: []byte{4, 5}, FileEncSHA256: []byte{6, 7}, FileLength: 64,
+		}); err != nil {
+			t.Fatalf("UpsertMessage %s: %v", id, err)
+		}
+	}
+
+	// Pending and the limit both count voice notes only, so the newer photo
+	// neither inflates the total nor takes the single slot.
+	res, err := a.BackfillMedia(context.Background(), BackfillMediaOptions{MediaTypes: []string{"audio"}, Limit: 1})
+	if err != nil {
+		t.Fatalf("BackfillMedia: %v", err)
+	}
+	if res.Pending != 2 || res.Attempted != 1 || res.Downloaded != 1 {
+		t.Fatalf("audio limit result unexpected: %+v", res)
+	}
+	if info, err := a.db.GetMediaDownloadInfo(chat, "voice-new"); err != nil || info.LocalPath == "" {
+		t.Fatalf("expected the newest voice note downloaded: %+v, %v", info, err)
+	}
+
+	res, err = a.BackfillMedia(context.Background(), BackfillMediaOptions{MediaTypes: []string{"audio"}})
+	if err != nil {
+		t.Fatalf("BackfillMedia audio rerun: %v", err)
+	}
+	if res.Pending != 1 || res.Downloaded != 1 {
+		t.Fatalf("audio rerun result unexpected: %+v", res)
+	}
+	if info, err := a.db.GetMediaDownloadInfo(chat, "photo"); err != nil || info.LocalPath != "" {
+		t.Fatalf("photo must stay pending under an audio filter: %+v, %v", info, err)
+	}
+	if n, err := a.db.CountPendingMediaDownloads(context.Background(), "", nil); err != nil || n != 1 {
+		t.Fatalf("expected only the photo pending, got %d (err %v)", n, err)
 	}
 }
 

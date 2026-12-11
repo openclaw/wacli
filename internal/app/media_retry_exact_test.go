@@ -124,7 +124,7 @@ func TestRetryMediaMessagePhoneGoneRequiresExpiredCDN(t *testing.T) {
 			if err != nil || out.Status != tc.status {
 				t.Fatalf("outcome=%+v error=%v", out, err)
 			}
-			n, err := a.db.CountPendingMediaDownloads(context.Background(), chat)
+			n, err := a.db.CountPendingMediaDownloads(context.Background(), chat, nil)
 			want := 1
 			if tc.status == "not_on_phone" {
 				want = 0

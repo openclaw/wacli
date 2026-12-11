@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -55,6 +56,32 @@ func TestParseMediaRetryType(t *testing.T) {
 		if _, err := parseMediaRetryType(in); err == nil {
 			t.Fatalf("parseMediaRetryType(%q) accepted an unknown type", in)
 		}
+	}
+}
+
+func TestParseMediaTypeList(t *testing.T) {
+	for in, want := range map[string][]string{
+		"":                     nil,
+		" , ":                  nil,
+		"audio":                {"audio"},
+		" Audio , IMAGE ":      {"audio", "image"},
+		"audio,audio,sticker,": {"audio", "sticker"},
+	} {
+		got, err := parseMediaTypeList("--type", in)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("parseMediaTypeList(%q) = %v, %v; want %v", in, got, err, want)
+		}
+	}
+	_, err := parseMediaTypeList("--download-media-types", "audio,voice")
+	if err == nil || !strings.Contains(err.Error(), `invalid --download-media-types "voice"`) {
+		t.Fatalf("parseMediaTypeList error = %v, want the flag and bad entry named", err)
+	}
+}
+
+func TestMediaBackfillRejectsInvalidTypeBeforeStoreAccess(t *testing.T) {
+	err := execute([]string{"--account", "does-not-exist", "media", "backfill", "--type", "audio,ptt"})
+	if err == nil || !strings.Contains(err.Error(), `invalid --type "ptt"`) {
+		t.Fatalf("execute error = %v, want invalid type", err)
 	}
 }
 

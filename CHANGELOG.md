@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Media: download only chosen media types with `sync --download-media-types` and `media backfill --type`, e.g. voice notes for transcription without every photo and video.
+
 ## 0.28.0 - 2026-12-08
 
 **Highlights:** wait offline for new messages, inspect previous edits and observed labels, probe a running sync, and restore Linux compatibility with baseline x86-64 CPUs.

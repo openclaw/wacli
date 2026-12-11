@@ -45,6 +45,26 @@ func TestSyncCommandRequiresWebhookForEvents(t *testing.T) {
 	}
 }
 
+func TestSyncCommandValidatesDownloadMediaTypes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "needs download-media", args: []string{"--download-media-types", "audio"}, want: "--download-media-types requires --download-media"},
+		{name: "unknown type", args: []string{"--download-media", "--download-media-types", "audio,voice"}, want: `invalid --download-media-types "voice"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := newSyncCmd(&rootFlags{})
+			cmd.SetArgs(tc.args)
+			err := cmd.Execute()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("execute error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestSyncCommandRequiresWebhookForSecret(t *testing.T) {
 	cmd := newSyncCmd(&rootFlags{})
 	cmd.SetArgs([]string{"--webhook-secret", "secret"})

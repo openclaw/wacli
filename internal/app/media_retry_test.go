@@ -43,7 +43,7 @@ func TestRetryMediaMarksNotOnPhone(t *testing.T) {
 		t.Fatalf("unexpected result: %+v", res)
 	}
 	// Marked-gone media must drop out of the pending set.
-	if n, err := a.db.CountPendingMediaDownloads(context.Background(), ""); err != nil || n != 0 {
+	if n, err := a.db.CountPendingMediaDownloads(context.Background(), "", nil); err != nil || n != 0 {
 		t.Fatalf("expected 0 pending after marking gone, got %d (err %v)", n, err)
 	}
 	// A second run finds nothing to do.
@@ -76,7 +76,7 @@ func TestRetryMediaNoResponseDoesNotMarkGone(t *testing.T) {
 		t.Fatalf("expected 1 no_response, got %+v", res)
 	}
 	// A non-responder must stay pending (not marked gone) so it can be retried.
-	if n, err := a.db.CountPendingMediaDownloads(context.Background(), ""); err != nil || n != 1 {
+	if n, err := a.db.CountPendingMediaDownloads(context.Background(), "", nil); err != nil || n != 1 {
 		t.Fatalf("expected 1 still pending, got %d (err %v)", n, err)
 	}
 	// A non-responder gets a second attempt within the run.
@@ -185,7 +185,7 @@ func TestRetryMediaDoesNotMarkUnavailableOnTransientCDNFailure(t *testing.T) {
 	if res.Failed != 1 || res.NotOnPhone != 0 {
 		t.Fatalf("unexpected transient-failure result: %+v", res)
 	}
-	if n, err := a.db.CountPendingMediaDownloads(context.Background(), ""); err != nil || n != 1 {
+	if n, err := a.db.CountPendingMediaDownloads(context.Background(), "", nil); err != nil || n != 1 {
 		t.Fatalf("expected row to remain pending, got %d (err %v)", n, err)
 	}
 }
@@ -212,7 +212,7 @@ func TestRetryMediaBeforeFilter(t *testing.T) {
 	if res.Requested != 1 || res.NotOnPhone != 1 {
 		t.Fatalf("unexpected before-filter result: %+v", res)
 	}
-	if n, err := a.db.CountPendingMediaDownloads(context.Background(), ""); err != nil || n != 1 {
+	if n, err := a.db.CountPendingMediaDownloads(context.Background(), "", nil); err != nil || n != 1 {
 		t.Fatalf("expected newer row to remain pending, got %d (err %v)", n, err)
 	}
 }
@@ -253,7 +253,7 @@ func TestRetryMediaTypeFilter(t *testing.T) {
 		}
 	}
 	// The image was never asked for, so it stays pending for a later run.
-	if n, err := a.db.CountPendingMediaDownloads(context.Background(), ""); err != nil || n != 1 {
+	if n, err := a.db.CountPendingMediaDownloads(context.Background(), "", nil); err != nil || n != 1 {
 		t.Fatalf("expected the image to remain pending, got %d (err %v)", n, err)
 	}
 }
