@@ -95,6 +95,10 @@ func (a *App) recoverAppStateCollection(ctx context.Context, name string, recove
 	if ctx.Err() != nil {
 		return
 	}
+	if a.opts.NoAppStateRecoveryRequest {
+		a.warnAppStateRecoverySkipped(name, "full_sync_failed", fetchErr)
+		return
+	}
 	a.emitWarning("app_state_full_sync_failed",
 		fmt.Sprintf("warning: app state %s full sync failed: %v; requesting recovery snapshot", name, fetchErr),
 		map[string]any{"name": name, "error": fetchErr.Error()})
@@ -118,6 +122,23 @@ func (a *App) warnAppStateRecovery(name string, err error) {
 	a.emitWarning("app_state_recovery_failed",
 		fmt.Sprintf("warning: app state %s recovery failed: %v", name, err),
 		map[string]any{"name": name, "error": err.Error()})
+}
+
+// ErrAppStateRecoveryRequestDisabled is returned where a recovery snapshot
+// from the primary phone is needed but --no-app-state-recovery-request is set.
+var ErrAppStateRecoveryRequestDisabled = errors.New("asking the primary phone for an app state recovery snapshot is disabled (--no-app-state-recovery-request or WACLI_NO_APP_STATE_RECOVERY_REQUEST)")
+
+// warnAppStateRecoverySkipped reports a recovery request that was not sent to
+// the primary phone because the request is disabled. reason names the path
+// that would have sent it; cause, when set, is the failed full sync.
+func (a *App) warnAppStateRecoverySkipped(name, reason string, cause error) {
+	data := map[string]any{"name": name, "reason": reason}
+	msg := fmt.Sprintf("warning: app state %s: not requesting a recovery snapshot from the primary phone (%s); app state recovery requests are disabled", name, reason)
+	if cause != nil {
+		data["error"] = cause.Error()
+		msg = fmt.Sprintf("warning: app state %s full sync failed: %v; not requesting a recovery snapshot from the primary phone, app state recovery requests are disabled", name, cause)
+	}
+	a.emitWarning("app_state_recovery_skipped", msg, data)
 }
 
 func (a *App) syncAppStateDeltas(ctx context.Context, recoveries *sync.Map) {

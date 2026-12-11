@@ -50,6 +50,8 @@ type rootFlags struct {
 	timeout    time.Duration
 	readOnly   bool
 	lockWait   time.Duration
+
+	noAppStateRecoveryRequest bool
 }
 
 func execute(args []string) error {
@@ -76,6 +78,7 @@ func execute(args []string) error {
 	rootCmd.PersistentFlags().DurationVar(&flags.timeout, "timeout", 5*time.Minute, "command timeout (non-sync commands)")
 	rootCmd.PersistentFlags().DurationVar(&flags.lockWait, "lock-wait", 0, "wait for the store lock before failing (write commands)")
 	rootCmd.PersistentFlags().BoolVar(&flags.readOnly, "read-only", false, "reject commands that intentionally write WhatsApp or the local store (or set WACLI_READONLY=1)")
+	rootCmd.PersistentFlags().BoolVar(&flags.noAppStateRecoveryRequest, "no-app-state-recovery-request", false, "never ask the primary phone for an app state recovery snapshot; the full sync from the server is still tried (or set WACLI_NO_APP_STATE_RECOVERY_REQUEST=1)")
 
 	rootCmd.AddCommand(newVersionCmd())
 	rootCmd.AddCommand(newAccountsCmd(&flags))
@@ -139,6 +142,8 @@ func newApp(ctx context.Context, flags *rootFlags, needLock bool, allowUnauthed 
 		Events:        out.NewEventWriter(os.Stderr, flags.events),
 		AllowUnauthed: allowUnauthed,
 		ReadOnly:      flags.isReadOnly(),
+
+		NoAppStateRecoveryRequest: flags.noAppStateRecoveryRequestEnabled(),
 	})
 	if err != nil {
 		if lk != nil {
@@ -197,6 +202,21 @@ func (f *rootFlags) isReadOnly() bool {
 		return true
 	}
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("WACLI_READONLY"))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func (f *rootFlags) noAppStateRecoveryRequestEnabled() bool {
+	if f == nil {
+		return false
+	}
+	if f.noAppStateRecoveryRequest {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("WACLI_NO_APP_STATE_RECOVERY_REQUEST"))) {
 	case "1", "true", "yes", "on":
 		return true
 	default:

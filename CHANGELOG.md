@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Sync: add `--no-app-state-recovery-request` (or `WACLI_NO_APP_STATE_RECOVERY_REQUEST=1`) to stop app-state recovery snapshot requests to the primary phone, which can be followed by "Syncing with WhatsApp…" / "Sync completed" notifications on an iPhone; the server full refresh still runs and skipped requests emit `app_state_recovery_skipped`. Off by default (#611).
+
 ## 0.28.0 - 2026-12-08
 
 **Highlights:** wait offline for new messages, inspect previous edits and observed labels, probe a running sync, and restore Linux compatibility with baseline x86-64 CPUs.

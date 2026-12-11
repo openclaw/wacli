@@ -124,6 +124,9 @@ type Options struct {
 	Events        *out.EventWriter
 	AllowUnauthed bool
 	ReadOnly      bool
+	// NoAppStateRecoveryRequest stops every request to the primary phone for
+	// an app state recovery snapshot. Full syncs from the server still run.
+	NoAppStateRecoveryRequest bool
 }
 
 type App struct {

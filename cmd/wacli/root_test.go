@@ -159,3 +159,19 @@ func isolateAccountConfigHome(t *testing.T) {
 	t.Setenv(config.EnvStoreDir, "")
 	t.Setenv(config.EnvConfig, "")
 }
+
+func TestRootFlagsNoAppStateRecoveryRequest(t *testing.T) {
+	t.Setenv("WACLI_NO_APP_STATE_RECOVERY_REQUEST", "")
+	if (&rootFlags{}).noAppStateRecoveryRequestEnabled() {
+		t.Fatal("enabled by default, want off")
+	}
+	if !(&rootFlags{noAppStateRecoveryRequest: true}).noAppStateRecoveryRequestEnabled() {
+		t.Fatal("flag set, want on")
+	}
+	for v, want := range map[string]bool{"1": true, "yes": true, " ON ": true, "0": false, "no": false} {
+		t.Setenv("WACLI_NO_APP_STATE_RECOVERY_REQUEST", v)
+		if got := (&rootFlags{}).noAppStateRecoveryRequestEnabled(); got != want {
+			t.Errorf("WACLI_NO_APP_STATE_RECOVERY_REQUEST=%q: got %v, want %v", v, got, want)
+		}
+	}
+}
