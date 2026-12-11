@@ -11,6 +11,7 @@ import (
 
 	"github.com/openclaw/wacli/internal/out"
 	signalLog "go.mau.fi/libsignal/logger"
+	waBinary "go.mau.fi/whatsmeow/binary"
 	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
@@ -87,7 +88,12 @@ type whatsmeowLogger struct {
 	min    int
 	w      io.Writer
 	mu     *sync.Mutex
+	// observer, shared by every sub-logger, sees each node whatsmeow sends
+	// (its "Send" logger gets them at DEBUG, before the level filter).
+	observer *atomic.Pointer[nodeObserver]
 }
+
+func (l *whatsmeowLogger) setNodeObserver(o *nodeObserver) { l.observer.Store(o) }
 
 var _ waLog.Logger = (*whatsmeowLogger)(nil)
 
@@ -108,24 +114,39 @@ func newWhatsmeowLogger(module, minLevel string, w io.Writer) *whatsmeowLogger {
 		min = whatsmeowLogLevels["ERROR"]
 	}
 	return &whatsmeowLogger{
-		module: module,
-		min:    min,
-		w:      w,
-		mu:     &sync.Mutex{},
+		module:   module,
+		min:      min,
+		w:        w,
+		mu:       &sync.Mutex{},
+		observer: &atomic.Pointer[nodeObserver]{},
 	}
 }
 
 func (l *whatsmeowLogger) Errorf(msg string, args ...any) { l.outputf("ERROR", msg, args...) }
 func (l *whatsmeowLogger) Warnf(msg string, args ...any)  { l.outputf("WARN", msg, args...) }
-func (l *whatsmeowLogger) Infof(msg string, args ...any)  { l.outputf("INFO", msg, args...) }
-func (l *whatsmeowLogger) Debugf(msg string, args ...any) { l.outputf("DEBUG", msg, args...) }
+func (l *whatsmeowLogger) Infof(msg string, args ...any) {
+	noteWhatsmeowLog(msg)
+	l.outputf("INFO", msg, args...)
+}
+
+// Debugf never prints at the default level; it only hands outgoing nodes to
+// the observer, which keeps ids and types and drops everything else.
+func (l *whatsmeowLogger) Debugf(msg string, args ...any) {
+	if len(args) == 1 && strings.HasSuffix(l.module, "/Send") {
+		if n, ok := args[0].(*waBinary.Node); ok {
+			l.observer.Load().observeSent(n)
+		}
+	}
+	l.outputf("DEBUG", msg, args...)
+}
 
 func (l *whatsmeowLogger) Sub(module string) waLog.Logger {
 	return &whatsmeowLogger{
-		module: fmt.Sprintf("%s/%s", l.module, module),
-		min:    l.min,
-		w:      l.w,
-		mu:     l.mu,
+		module:   fmt.Sprintf("%s/%s", l.module, module),
+		min:      l.min,
+		w:        l.w,
+		mu:       l.mu,
+		observer: l.observer,
 	}
 }
 

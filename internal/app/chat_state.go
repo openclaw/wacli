@@ -416,6 +416,12 @@ func (a *App) requestBackgroundAppStateRecovery(ctx context.Context, collection 
 	}
 	a.appStateRecoveryRequested[name] = now
 	a.appStateDegradedMu.Unlock()
+	if a.opts.NoAppStateRecoveryRequest {
+		// Throttled like a real request, so the warning matches what would
+		// have been sent.
+		a.warnAppStateRecoverySkipped(name, "background", nil)
+		return
+	}
 
 	capture := a.newAppStateRecoveryCapture(collection)
 	requestID, err := a.wa.RequestAppStateRecovery(ctx, name)
@@ -537,6 +543,10 @@ func (c *appStateRecoveryCapture) stop() {
 // was sent, the still-registered capture is returned so the caller can hand it
 // to a background continuation instead of dropping a late answer.
 func (a *App) waitForPrimaryAppStateRecovery(ctx context.Context, collection appstate.WAPatchName, onRequested func(types.MessageID)) ([]any, *appStateRecoveryCapture, error) {
+	if a.opts.NoAppStateRecoveryRequest {
+		a.warnAppStateRecoverySkipped(string(collection), "replay", nil)
+		return nil, nil, fmt.Errorf("recover WhatsApp app state %s: %w", collection, ErrAppStateRecoveryRequestDisabled)
+	}
 	capture := a.newAppStateRecoveryCapture(collection)
 	requestID, err := a.wa.RequestAppStateRecovery(ctx, string(collection))
 	if err != nil {
