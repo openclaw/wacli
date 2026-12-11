@@ -14,10 +14,10 @@ func TestPendingMediaQueriesHonorCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	if _, err := db.CountPendingMediaDownloads(ctx, ""); !errors.Is(err, context.Canceled) {
+	if _, err := db.CountPendingMediaDownloads(ctx, "", nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("CountPendingMediaDownloads error = %v, want context.Canceled", err)
 	}
-	if _, err := db.ListPendingMediaDownloads(ctx, "", "", 0); !errors.Is(err, context.Canceled) {
+	if _, err := db.ListPendingMediaDownloads(ctx, "", nil, 0); !errors.Is(err, context.Canceled) {
 		t.Fatalf("ListPendingMediaDownloads error = %v, want context.Canceled", err)
 	}
 	if _, err := db.ListPendingMediaBefore(ctx, "", "", 1, 0); !errors.Is(err, context.Canceled) {
@@ -66,11 +66,32 @@ func TestPendingMediaQueriesFilterByMediaType(t *testing.T) {
 		list func() ([]PendingMediaDownload, error)
 		want []string
 	}{
-		{"all types", func() ([]PendingMediaDownload, error) { return db.ListPendingMediaDownloads(ctx, "", "", 0) }, []string{"photo", "voice-new", "voice-old"}},
-		{"audio", func() ([]PendingMediaDownload, error) { return db.ListPendingMediaDownloads(ctx, "", "audio", 0) }, []string{"voice-new", "voice-old"}},
-		{"audio limit", func() ([]PendingMediaDownload, error) { return db.ListPendingMediaDownloads(ctx, "", "audio", 1) }, []string{"voice-new"}},
-		{"audio in chat", func() ([]PendingMediaDownload, error) { return db.ListPendingMediaDownloads(ctx, chat, "audio", 0) }, []string{"voice-new", "voice-old"}},
-		{"no match", func() ([]PendingMediaDownload, error) { return db.ListPendingMediaDownloads(ctx, "", "video", 0) }, []string{}},
+		{"all types", func() ([]PendingMediaDownload, error) { return db.ListPendingMediaDownloads(ctx, "", nil, 0) }, []string{"photo", "voice-new", "voice-old"}},
+		{"audio", func() ([]PendingMediaDownload, error) {
+			return db.ListPendingMediaDownloads(ctx, "", []string{"audio"}, 0)
+		}, []string{"voice-new", "voice-old"}},
+		{"audio limit", func() ([]PendingMediaDownload, error) {
+			return db.ListPendingMediaDownloads(ctx, "", []string{"audio"}, 1)
+		}, []string{"voice-new"}},
+		{"audio in chat", func() ([]PendingMediaDownload, error) {
+			return db.ListPendingMediaDownloads(ctx, chat, []string{"audio"}, 0)
+		}, []string{"voice-new", "voice-old"}},
+		{"no match", func() ([]PendingMediaDownload, error) {
+			return db.ListPendingMediaDownloads(ctx, "", []string{"video"}, 0)
+		}, []string{}},
+		{"audio and image", func() ([]PendingMediaDownload, error) {
+			return db.ListPendingMediaDownloads(ctx, "", []string{"audio", "image"}, 0)
+		}, []string{"photo", "voice-new", "voice-old"}},
+		{"video and audio limit", func() ([]PendingMediaDownload, error) {
+			return db.ListPendingMediaDownloads(ctx, "", []string{"video", "audio"}, 1)
+		}, []string{"voice-new"}},
+		// The set matches whole type names, never a prefix or substring.
+		{"partial name", func() ([]PendingMediaDownload, error) {
+			return db.ListPendingMediaDownloads(ctx, "", []string{"aud"}, 0)
+		}, []string{}},
+		{"blank entries", func() ([]PendingMediaDownload, error) {
+			return db.ListPendingMediaDownloads(ctx, "", []string{" ", "audio", ""}, 0)
+		}, []string{"voice-new", "voice-old"}},
 		{"audio before", func() ([]PendingMediaDownload, error) {
 			return db.ListPendingMediaBefore(ctx, "", "audio", base.Add(90*time.Minute).Unix(), 0)
 		}, []string{"voice-new", "voice-old"}},
@@ -87,6 +108,19 @@ func TestPendingMediaQueriesFilterByMediaType(t *testing.T) {
 				t.Fatalf("pending = %v, want %v", got, tc.want)
 			}
 		})
+	}
+	for _, tc := range []struct {
+		types []string
+		want  int
+	}{
+		{nil, 3},
+		{[]string{"audio"}, 2},
+		{[]string{"audio", "image"}, 3},
+		{[]string{"video"}, 0},
+	} {
+		if n, err := db.CountPendingMediaDownloads(ctx, "", tc.types); err != nil || n != tc.want {
+			t.Fatalf("CountPendingMediaDownloads(%v) = %d, %v; want %d", tc.types, n, err, tc.want)
+		}
 	}
 }
 

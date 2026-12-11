@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -120,12 +121,35 @@ func newMediaRetryCmd(flags *rootFlags) *cobra.Command {
 // parseMediaRetryType checks --type against the media types the store records
 // for downloadable media, so a typo fails instead of matching nothing.
 func parseMediaRetryType(value string) (string, error) {
-	switch mediaType := strings.ToLower(strings.TrimSpace(value)); mediaType {
-	case "", "image", "video", "gif", "audio", "document", "sticker":
+	mediaType := strings.ToLower(strings.TrimSpace(value))
+	if mediaType == "" || slices.Contains(downloadableMediaTypes, mediaType) {
 		return mediaType, nil
-	default:
-		return "", fmt.Errorf("invalid --type %q (want image|video|gif|audio|document|sticker)", value)
 	}
+	return "", fmt.Errorf("invalid --type %q (want image|video|gif|audio|document|sticker)", value)
+}
+
+// downloadableMediaTypes are the media types the store records with download
+// metadata; voice notes are stored as audio.
+var downloadableMediaTypes = []string{"image", "video", "gif", "audio", "document", "sticker"}
+
+// parseMediaTypeList checks a comma-separated media type list (e.g. the value
+// of --download-media-types) against downloadableMediaTypes. It returns the
+// types lowercased and de-duplicated; an empty list means every type.
+func parseMediaTypeList(flagName, value string) ([]string, error) {
+	var types []string
+	for part := range strings.SplitSeq(value, ",") {
+		mediaType := strings.ToLower(strings.TrimSpace(part))
+		if mediaType == "" {
+			continue
+		}
+		if !slices.Contains(downloadableMediaTypes, mediaType) {
+			return nil, fmt.Errorf("invalid %s %q (want a comma-separated list of %s)", flagName, strings.TrimSpace(part), strings.Join(downloadableMediaTypes, ", "))
+		}
+		if !slices.Contains(types, mediaType) {
+			types = append(types, mediaType)
+		}
+	}
+	return types, nil
 }
 
 func parseMediaRetryBefore(value string) (int64, error) {
@@ -144,6 +168,7 @@ func newMediaBackfillCmd(flags *rootFlags) *cobra.Command {
 	var chat string
 	var limit int
 	var workers int
+	var mediaTypesFlag string
 
 	cmd := &cobra.Command{
 		Use:   "backfill",
@@ -158,6 +183,10 @@ func newMediaBackfillCmd(flags *rootFlags) *cobra.Command {
 			}
 			if workers < 0 {
 				return fmt.Errorf("--workers must be >= 0")
+			}
+			mediaTypes, err := parseMediaTypeList("--type", mediaTypesFlag)
+			if err != nil {
+				return err
 			}
 			if err := flags.requireWritable(); err != nil {
 				return err
@@ -180,9 +209,10 @@ func newMediaBackfillCmd(flags *rootFlags) *cobra.Command {
 			}
 
 			res, err := a.BackfillMedia(ctx, app.BackfillMediaOptions{
-				ChatJID: chat,
-				Limit:   limit,
-				Workers: workers,
+				ChatJID:    chat,
+				MediaTypes: mediaTypes,
+				Limit:      limit,
+				Workers:    workers,
 			})
 			if err != nil {
 				return err
@@ -206,6 +236,7 @@ func newMediaBackfillCmd(flags *rootFlags) *cobra.Command {
 	cmd.Flags().StringVar(&chat, "chat", "", "limit backfill to a single chat JID")
 	cmd.Flags().IntVar(&limit, "limit", 0, "maximum number of media files to download (0 = all)")
 	cmd.Flags().IntVar(&workers, "workers", 4, "number of concurrent downloads")
+	cmd.Flags().StringVar(&mediaTypesFlag, "type", "", "only download these kinds of media, comma-separated (image,video,gif,audio,document,sticker; voice notes are audio)")
 	return cmd
 }
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -689,9 +690,19 @@ func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *ev
 		}
 		a.handlePollSideEffects(sideEffectCtx, pm, v)
 	}
-	if opts.DownloadMedia && pm.Media != nil && pm.ID != "" {
+	if shouldDownloadSyncMedia(opts, pm) {
 		enqueueMedia(canonicalJIDString(a.canonicalStoreJID(ctx, pm.Chat)), pm.ID)
 	}
+}
+
+// shouldDownloadSyncMedia reports whether sync should queue pm's media for
+// download: --download-media is on, the message has media, and its type is in
+// --download-media-types when that list is set.
+func shouldDownloadSyncMedia(opts SyncOptions, pm wa.ParsedMessage) bool {
+	if !opts.DownloadMedia || pm.Media == nil || pm.ID == "" {
+		return false
+	}
+	return len(opts.DownloadMediaTypes) == 0 || slices.Contains(opts.DownloadMediaTypes, pm.Media.Type)
 }
 
 func (a *App) downloadAndHandleHistorySync(ctx context.Context, opts SyncOptions, notif *waE2E.HistorySyncNotification, messagesStored, lastEvent *atomic.Int64, enqueueMedia func(string, string), limits ...*syncStorageLimits) {
@@ -843,7 +854,7 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 				a.handleHistoryPollSideEffectsBatch(context.WithoutCancel(ctx), pendingPolls)
 				return
 			}
-			if opts.DownloadMedia && pm.Media != nil && pm.ID != "" {
+			if shouldDownloadSyncMedia(opts, pm) {
 				enqueueMedia(canonicalJIDString(a.canonicalStoreJID(ctx, pm.Chat)), pm.ID)
 			}
 		}

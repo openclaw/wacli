@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/openclaw/wacli/internal/store/storedb"
@@ -41,9 +42,13 @@ type PendingMediaDownload struct {
 
 // CountPendingMediaDownloads returns how many stored messages have downloadable
 // media that has not been fetched yet. Pass a non-empty chatJID to scope the
-// count to a single chat.
-func (d *DB) CountPendingMediaDownloads(ctx context.Context, chatJID string) (int, error) {
-	n, err := d.q.CountPendingMediaDownloads(ctx, chatJID)
+// count to a single chat, and mediaTypes to count only those kinds of media
+// (empty means every kind).
+func (d *DB) CountPendingMediaDownloads(ctx context.Context, chatJID string, mediaTypes []string) (int, error) {
+	n, err := d.q.CountPendingMediaDownloads(ctx, storedb.CountPendingMediaDownloadsParams{
+		ChatJid:    chatJID,
+		MediaTypes: mediaTypeSet(mediaTypes),
+	})
 	if err != nil {
 		return 0, err
 	}
@@ -51,14 +56,14 @@ func (d *DB) CountPendingMediaDownloads(ctx context.Context, chatJID string) (in
 }
 
 // ListPendingMediaDownloads returns messages with downloadable but not-yet-fetched
-// media, newest first. Pass a non-empty chatJID to scope to a single chat, a
-// non-empty mediaType (as stored: image, video, gif, audio, document, sticker)
-// to scope to one kind of media, and a positive limit to cap the number of rows
-// (limit <= 0 means no limit).
-func (d *DB) ListPendingMediaDownloads(ctx context.Context, chatJID, mediaType string, limit int) ([]PendingMediaDownload, error) {
+// media, newest first. Pass a non-empty chatJID to scope to a single chat,
+// mediaTypes (as stored: image, video, gif, audio, document, sticker) to scope
+// to those kinds of media (empty means every kind), and a positive limit to cap
+// the number of rows (limit <= 0 means no limit).
+func (d *DB) ListPendingMediaDownloads(ctx context.Context, chatJID string, mediaTypes []string, limit int) ([]PendingMediaDownload, error) {
 	rows, err := d.q.ListPendingMediaDownloads(ctx, storedb.ListPendingMediaDownloadsParams{
 		ChatJid:    chatJID,
-		MediaType:  mediaType,
+		MediaTypes: mediaTypeSet(mediaTypes),
 		LimitCount: int64(limit),
 	})
 	if err != nil {
@@ -69,6 +74,18 @@ func (d *DB) ListPendingMediaDownloads(ctx context.Context, chatJID, mediaType s
 		pending = append(pending, PendingMediaDownload{ChatJID: row.ChatJid, MsgID: row.MsgID})
 	}
 	return pending, nil
+}
+
+// mediaTypeSet encodes media types as the comma-separated set the pending-media
+// queries match against; an empty result matches every type.
+func mediaTypeSet(mediaTypes []string) string {
+	set := make([]string, 0, len(mediaTypes))
+	for _, t := range mediaTypes {
+		if t = strings.TrimSpace(t); t != "" {
+			set = append(set, t)
+		}
+	}
+	return strings.Join(set, ",")
 }
 
 // ListPendingMediaBefore is like ListPendingMediaDownloads but only returns

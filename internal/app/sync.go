@@ -65,6 +65,7 @@ type SyncOptions struct {
 	OnPairCode          func(string)
 	AfterConnect        func(context.Context) error
 	DownloadMedia       bool
+	DownloadMediaTypes  []string // with DownloadMedia, only download these media types (empty = all)
 	RefreshContacts     bool
 	RefreshGroups       bool
 	RefreshChannels     bool

@@ -400,7 +400,8 @@ WHERE COALESCE(m.media_type,'') != ''
   AND COALESCE(m.local_path,'') = ''
   AND m.deleted_at IS NULL
   AND m.media_unavailable_at IS NULL
-  AND (sqlc.arg(chat_jid) = '' OR m.chat_jid = sqlc.arg(chat_jid));
+  AND (sqlc.arg(chat_jid) = '' OR m.chat_jid = sqlc.arg(chat_jid))
+  AND (sqlc.arg(media_types) = '' OR instr(',' || sqlc.arg(media_types) || ',', ',' || m.media_type || ',') > 0);
 
 -- name: ListPendingMediaDownloads :many
 SELECT m.chat_jid, m.msg_id
@@ -412,7 +413,7 @@ WHERE COALESCE(m.media_type,'') != ''
   AND m.deleted_at IS NULL
   AND m.media_unavailable_at IS NULL
   AND (sqlc.arg(chat_jid) = '' OR m.chat_jid = sqlc.arg(chat_jid))
-  AND (sqlc.arg(media_type) = '' OR m.media_type = sqlc.arg(media_type))
+  AND (sqlc.arg(media_types) = '' OR instr(',' || sqlc.arg(media_types) || ',', ',' || m.media_type || ',') > 0)
 ORDER BY m.ts DESC, m.rowid DESC
 LIMIT CASE WHEN sqlc.arg(limit_count) <= 0 THEN -1 ELSE sqlc.arg(limit_count) END;
 

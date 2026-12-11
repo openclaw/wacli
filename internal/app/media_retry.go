@@ -150,7 +150,7 @@ func (a *App) retryMedia(ctx context.Context, opts RetryMediaOptions, exact *med
 	} else if opts.BeforeSet || opts.BeforeUnix != 0 {
 		pending, err = a.db.ListPendingMediaBefore(ctx, opts.ChatJID, opts.MediaType, opts.BeforeUnix, opts.Limit)
 	} else {
-		pending, err = a.db.ListPendingMediaDownloads(ctx, opts.ChatJID, opts.MediaType, opts.Limit)
+		pending, err = a.db.ListPendingMediaDownloads(ctx, opts.ChatJID, []string{opts.MediaType}, opts.Limit)
 	}
 	if err != nil {
 		return MediaRetryResult{}, fmt.Errorf("list pending media: %w", err)

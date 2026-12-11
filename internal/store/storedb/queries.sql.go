@@ -118,10 +118,16 @@ WHERE COALESCE(m.media_type,'') != ''
   AND m.deleted_at IS NULL
   AND m.media_unavailable_at IS NULL
   AND (?1 = '' OR m.chat_jid = ?1)
+  AND (?2 = '' OR instr(',' || ?2 || ',', ',' || m.media_type || ',') > 0)
 `
 
-func (q *Queries) CountPendingMediaDownloads(ctx context.Context, chatJid interface{}) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countPendingMediaDownloads, chatJid)
+type CountPendingMediaDownloadsParams struct {
+	ChatJid    interface{}
+	MediaTypes interface{}
+}
+
+func (q *Queries) CountPendingMediaDownloads(ctx context.Context, arg CountPendingMediaDownloadsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countPendingMediaDownloads, arg.ChatJid, arg.MediaTypes)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -962,14 +968,14 @@ WHERE COALESCE(m.media_type,'') != ''
   AND m.deleted_at IS NULL
   AND m.media_unavailable_at IS NULL
   AND (?1 = '' OR m.chat_jid = ?1)
-  AND (?2 = '' OR m.media_type = ?2)
+  AND (?2 = '' OR instr(',' || ?2 || ',', ',' || m.media_type || ',') > 0)
 ORDER BY m.ts DESC, m.rowid DESC
 LIMIT CASE WHEN ?3 <= 0 THEN -1 ELSE ?3 END
 `
 
 type ListPendingMediaDownloadsParams struct {
 	ChatJid    interface{}
-	MediaType  interface{}
+	MediaTypes interface{}
 	LimitCount interface{}
 }
 
@@ -979,7 +985,7 @@ type ListPendingMediaDownloadsRow struct {
 }
 
 func (q *Queries) ListPendingMediaDownloads(ctx context.Context, arg ListPendingMediaDownloadsParams) ([]ListPendingMediaDownloadsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listPendingMediaDownloads, arg.ChatJid, arg.MediaType, arg.LimitCount)
+	rows, err := q.db.QueryContext(ctx, listPendingMediaDownloads, arg.ChatJid, arg.MediaTypes, arg.LimitCount)
 	if err != nil {
 		return nil, err
 	}

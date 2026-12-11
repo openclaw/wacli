@@ -8,7 +8,7 @@ Read when: downloading media from a synced message.
 
 ```bash
 wacli media download --chat JID --id MSG_ID [--output PATH] [--retry-on-phone] [--max-size-mb N]
-wacli media backfill [--chat JID] [--limit N] [--workers N]
+wacli media backfill [--chat JID] [--type LIST] [--limit N] [--workers N]
 wacli media retry [--chat JID] [--type TYPE] [--before YYYY-MM-DD] [--limit N] [--batch N] [--wait DUR]
 ```
 
@@ -72,7 +72,13 @@ the sync session. Media for messages synced earlier is never fetched by sync;
 
 - Files are written under the store media directory (same layout as `download`).
 - `--chat` scopes the backfill to a single chat JID.
+- `--type` scopes the backfill to a comma-separated list of media kinds:
+  `image`, `video`, `gif`, `audio`, `document` or `sticker`. Voice notes are
+  stored as `audio`, so `--type audio` fetches them without every photo and
+  video. Any other value is rejected. `sync --download-media-types` applies the
+  same filter while syncing.
 - `--limit` caps how many files to download (0 = all); newest messages first.
+  With `--type`, it and the pending total count only the matching media.
 - `--workers` sets the number of concurrent downloads (default 4).
 - Runs until completion or interruption by default; explicitly set global `--timeout` to cap a run.
 - Requires a writable store; not available in `--read-only` mode.
@@ -84,6 +90,7 @@ the sync session. Media for messages synced earlier is never fetched by sync;
 wacli media backfill                                   # download all pending media
 wacli media backfill --limit 50                        # download the 50 newest pending
 wacli media backfill --chat 1234567890@s.whatsapp.net  # one chat only
+wacli media backfill --type audio                      # voice notes and other audio only
 wacli media backfill --json                            # machine-readable counts
 ```
 

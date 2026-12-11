@@ -17,6 +17,9 @@ import (
 type BackfillMediaOptions struct {
 	// ChatJID, when non-empty, scopes the backfill to a single chat.
 	ChatJID string
+	// MediaTypes, when non-empty, scopes the backfill to these stored media
+	// types (image, video, gif, audio, document, sticker).
+	MediaTypes []string
 	// Limit caps how many pending downloads to attempt (<= 0 means all).
 	Limit int
 	// Workers is the number of concurrent downloads (defaults to 4).
@@ -61,7 +64,7 @@ func (a *App) BackfillMedia(ctx context.Context, opts BackfillMediaOptions) (Bac
 		workers = 4
 	}
 
-	pendingTotal, err := a.db.CountPendingMediaDownloads(ctx, opts.ChatJID)
+	pendingTotal, err := a.db.CountPendingMediaDownloads(ctx, opts.ChatJID, opts.MediaTypes)
 	if err != nil {
 		return BackfillMediaResult{}, fmt.Errorf("count pending media: %w", err)
 	}
@@ -73,7 +76,7 @@ func (a *App) BackfillMedia(ctx context.Context, opts BackfillMediaOptions) (Bac
 		return result, nil
 	}
 
-	jobs, err := a.db.ListPendingMediaDownloads(ctx, opts.ChatJID, "", opts.Limit)
+	jobs, err := a.db.ListPendingMediaDownloads(ctx, opts.ChatJID, opts.MediaTypes, opts.Limit)
 	if err != nil {
 		return result, fmt.Errorf("list pending media: %w", err)
 	}
@@ -88,9 +91,10 @@ func (a *App) BackfillMedia(ctx context.Context, opts BackfillMediaOptions) (Bac
 	}
 
 	a.emitEvent("media_backfill_start", map[string]any{
-		"pending":  pendingTotal,
-		"selected": len(jobs),
-		"chat_jid": opts.ChatJID,
+		"pending":     pendingTotal,
+		"selected":    len(jobs),
+		"chat_jid":    opts.ChatJID,
+		"media_types": opts.MediaTypes,
 	})
 
 	var attempted, downloaded, skipped, failed atomic.Int64
