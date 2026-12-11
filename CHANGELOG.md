@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Sync: add history sync type, chunk order and progress to `history_sync` events and the `Processing history sync` line in `sync` and `history backfill`. Thanks @nicolasbiondic and @leorsw (#<PR>, #611).
+- Sync: add history sync type, chunk order and progress to `history_sync` events and the `Processing history sync` line in `sync` and `history backfill`. Thanks @nicolasbiondic and @leorsw (#640, #611).
 
 ## 0.28.0 - 2026-12-08
 
