@@ -9,7 +9,7 @@ import (
 )
 
 func newLabelsCmd(flags *rootFlags) *cobra.Command {
-	cmd := &cobra.Command{Use: "labels", Short: "Read observed WhatsApp Lists (partial local cache)"}
+	cmd := &cobra.Command{Use: "labels", Short: "Read and manage WhatsApp Lists (labels)"}
 	list := &cobra.Command{Use: "list", Short: "List observed, non-deleted Lists without connecting", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, cancel := withTimeout(context.Background(), flags)
 		defer cancel()
@@ -61,6 +61,6 @@ func newLabelsCmd(flags *rootFlags) *cobra.Command {
 		return w.Flush()
 	}}
 	show.Flags().StringVar(&id, "id", "", "exact List ID from labels list")
-	cmd.AddCommand(list, show)
+	cmd.AddCommand(list, show, newLabelsEditCmd(flags), newLabelsDeleteCmd(flags))
 	return cmd
 }

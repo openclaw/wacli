@@ -78,6 +78,8 @@ type fakeWA struct {
 	deleteHistoryCalls          []*waE2E.HistorySyncNotification
 	appStateRecoveryErr         error
 	saveContactCalls            []fakeSaveContactCall
+	appStatePatches             []appstate.PatchInfo
+	appStatePatchErr            error
 	saveContactErr              error
 	saveContactAfterSend        func(call fakeSaveContactCall)
 	// saveContactErrAfterSend fails the send after saveContactAfterSend ran,
@@ -1124,6 +1126,15 @@ type fakeSaveContactCall struct {
 // which it writes to its contact store before SendAppState returns.
 func (f *fakeWA) SendAppStatePatch(ctx context.Context, patch appstate.PatchInfo, beforeApply func()) ([]any, error) {
 	action := patch.Mutations[0].Value.GetContactAction()
+	if action == nil {
+		// Other patches (labels) are recorded as sent, with no post-send batch.
+		f.mu.Lock()
+		f.appStatePatches = append(f.appStatePatches, patch)
+		err := f.appStatePatchErr
+		f.mu.Unlock()
+		beforeApply()
+		return nil, err
+	}
 	target, _ := types.ParseJID(action.GetPnJID())
 	lid, _ := types.ParseJID(action.GetLidJID())
 	call := fakeSaveContactCall{target: target, lid: lid, fullName: action.GetFullName(), firstName: action.GetFirstName(), phonebook: action.GetSaveOnPrimaryAddressbook()}

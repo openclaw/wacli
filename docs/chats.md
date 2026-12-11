@@ -87,5 +87,6 @@ When the primary phone answers an app-state recovery after the command times out
 ## WhatsApp Lists
 
 Use [`labels list` and `labels show --id ID`](labels.md) to read observed Lists
-and explicit chat/message associations offline. Coverage is always partial;
+and explicit chat/message associations offline, and `chats label` / `chats unlabel`
+with `--chat` and `--label ID_OR_NAME` to change a chat's Lists. Coverage is always partial;
 missing associations do not mean the chat is absent from a phone filter.

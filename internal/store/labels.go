@@ -3,6 +3,8 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"strings"
+	"unicode"
 )
 
 // Labels are an observed cache, not a complete snapshot of the phone's filters.
@@ -15,6 +17,10 @@ type Label struct {
 	Active     bool   `json:"active"`
 	Deleted    bool   `json:"deleted"`
 	UpdatedAt  int64  `json:"updated_at_ms"`
+	// EditAction is the encoded LabelEditAction this row was taken from. A
+	// rename or recolor sends the whole label back, because an app-state SET
+	// replaces every field; nil means the full definition was never observed.
+	EditAction []byte `json:"-"`
 }
 
 type LabelAssociation struct {
@@ -34,15 +40,113 @@ func migrateLabels(d *DB) error {
 	return err
 }
 
+// Rows cached before this migration keep a NULL definition, which refuses
+// writes until sync observes the label again.
+func migrateLabelEditActions(d *DB) error {
+	exists, err := d.tableExists("labels")
+	if err != nil || !exists {
+		return err
+	}
+	has, err := d.tableHasColumn("labels", "edit_action")
+	if err != nil || has {
+		return err
+	}
+	if _, err := d.sql.Exec(`ALTER TABLE labels ADD COLUMN edit_action BLOB`); err != nil {
+		return fmt.Errorf("add labels.edit_action column: %w", err)
+	}
+	return nil
+}
+
 func (d *DB) UpsertLabel(l Label) error {
 	if l.ID == "" {
 		return fmt.Errorf("label ID is required")
 	}
-	_, err := d.sql.Exec(`INSERT INTO labels VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+	_, err := d.sql.Exec(`INSERT INTO labels(id,name,color,type,order_index,active,deleted,updated_at,edit_action)
+ VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
  name=excluded.name,color=excluded.color,type=excluded.type,order_index=excluded.order_index,
- active=excluded.active,deleted=excluded.deleted,updated_at=excluded.updated_at WHERE excluded.updated_at>=labels.updated_at`,
-		l.ID, l.Name, l.Color, l.Type, l.OrderIndex, l.Active, l.Deleted, l.UpdatedAt)
+ active=excluded.active,deleted=excluded.deleted,updated_at=excluded.updated_at,
+ edit_action=excluded.edit_action WHERE excluded.updated_at>=labels.updated_at`,
+		l.ID, l.Name, l.Color, l.Type, l.OrderIndex, l.Active, l.Deleted, l.UpdatedAt, l.EditAction)
 	return err
+}
+
+// labelColumns are the columns every store since Lists were added has, so
+// --read-only reads work on a store this version has not migrated yet.
+const labelColumns = `id,name,color,type,order_index,active,deleted,updated_at`
+
+func scanLabel(row interface{ Scan(...any) error }) (Label, error) {
+	var l Label
+	err := row.Scan(&l.ID, &l.Name, &l.Color, &l.Type, &l.OrderIndex, &l.Active, &l.Deleted, &l.UpdatedAt)
+	return l, err
+}
+
+// LabelEditAction returns the encoded definition last observed for a label,
+// or nil when this store only has the fields older versions kept.
+func (d *DB) LabelEditAction(id string) ([]byte, error) {
+	var raw []byte
+	err := d.sql.QueryRow(`SELECT edit_action FROM labels WHERE id=?`, id).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return raw, err
+}
+
+// GetLabel returns an observed label, deleted or not.
+func (d *DB) GetLabel(id string) (Label, bool, error) {
+	l, err := scanLabel(d.sql.QueryRow(`SELECT `+labelColumns+` FROM labels WHERE id=?`, id))
+	if err == sql.ErrNoRows {
+		return Label{}, false, nil
+	}
+	return l, err == nil, err
+}
+
+// LabelNameKey is how names are compared: WhatsApp prefixes the built-in
+// Lists' names with invisible direction marks (U+200E "Unread"), so format
+// characters are dropped, then spaces trimmed and case folded.
+func LabelNameKey(name string) string {
+	name = strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, name)
+	return strings.ToLower(strings.TrimSpace(name))
+}
+
+// ResolveLabel finds a non-deleted observed label by exact ID, then by
+// case-insensitive name. Several labels with that name are an error.
+func (d *DB) ResolveLabel(ref string) (Label, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return Label{}, fmt.Errorf("label ID or name is required")
+	}
+	labels, err := d.ListLabels()
+	if err != nil {
+		return Label{}, err
+	}
+	for _, l := range labels {
+		if l.ID == ref {
+			return l, nil
+		}
+	}
+	var matches []Label
+	for _, l := range labels {
+		if LabelNameKey(l.Name) == LabelNameKey(ref) {
+			matches = append(matches, l)
+		}
+	}
+	switch len(matches) {
+	case 1:
+		return matches[0], nil
+	case 0:
+		return Label{}, fmt.Errorf("no observed label with ID or name %q; run `wacli labels list` (labels appear after sync)", ref)
+	default:
+		ids := make([]string, len(matches))
+		for i, l := range matches {
+			ids[i] = l.ID
+		}
+		return Label{}, fmt.Errorf("label name %q matches IDs %s; pass the exact ID", ref, strings.Join(ids, ", "))
+	}
 }
 
 func (d *DB) SetLabelAssociation(id, chat, msg string, labeled bool, timestamp int64) error {
@@ -61,14 +165,14 @@ func (d *DB) ListLabels() ([]Label, error) {
 	if err != nil || !exists {
 		return result, err
 	}
-	rows, err := d.sql.Query(`SELECT id,name,color,type,order_index,active,deleted,updated_at FROM labels WHERE deleted=0 ORDER BY order_index,id`)
+	rows, err := d.sql.Query(`SELECT ` + labelColumns + ` FROM labels WHERE deleted=0 ORDER BY order_index,id`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var l Label
-		if err := rows.Scan(&l.ID, &l.Name, &l.Color, &l.Type, &l.OrderIndex, &l.Active, &l.Deleted, &l.UpdatedAt); err != nil {
+		l, err := scanLabel(rows)
+		if err != nil {
 			return nil, err
 		}
 		result = append(result, l)

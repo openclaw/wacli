@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Lists: add `chats label` / `chats unlabel` and `labels edit` / `labels delete` for Lists this installation has observed, sent as app-state writes after a pre-write sync and delegated to a running `sync --follow`. The cache now keeps each List's full observed definition, so edits resend every field (mute time and predefined ID included); Lists cached by earlier versions are refused until sync sees them again. Creating Lists stays on the phone.
+
 ## 0.28.0 - 2026-12-08
 
 **Highlights:** wait offline for new messages, inspect previous edits and observed labels, probe a running sync, and restore Linux compatibility with baseline x86-64 CPUs.
