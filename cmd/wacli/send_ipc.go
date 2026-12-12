@@ -123,6 +123,7 @@ type sendDelegateResponse struct {
 	PreviewWarning string               `json:"preview_warning,omitempty"`
 	ThumbWarning   string               `json:"thumbnail_warning,omitempty"`
 	VoiceWarning   string               `json:"voice_warning,omitempty"`
+	ReactWarning   string               `json:"reaction_warning,omitempty"`
 	Chat           string               `json:"chat,omitempty"`
 	Action         string               `json:"action,omitempty"`
 	Receipts       *int                 `json:"receipts,omitempty"`
@@ -780,7 +781,7 @@ func executeDelegatedSticker(ctx context.Context, a *app.App, req sendDelegateRe
 }
 
 func executeDelegatedReact(ctx context.Context, a *app.App, req sendDelegateRequest) (sendDelegateResponse, error) {
-	chat, senderJID, err := reactionTarget(req.To, req.Sender)
+	chat, senderJID, ownershipWarning, err := resolveReactionTarget(ctx, a.DB(), a.WA(), req.To, req.Sender, req.ID)
 	if err != nil {
 		return sendDelegateResponse{}, err
 	}
@@ -797,7 +798,7 @@ func executeDelegatedReact(ctx context.Context, a *app.App, req sendDelegateRequ
 	now := time.Now().UTC()
 	storeErr := upsertSentReaction(ctx, a.DB(), a.WA(), chat, sentID, req.ID, req.Reaction, now)
 	waitForPostSendRetryReceipts(ctx, millisDuration(req.PostSendWaitMS, 0))
-	resp := sendDelegateResponse{OK: true, Sent: true, To: chat.String(), ID: string(sentID), Target: req.ID, Reaction: req.Reaction}
+	resp := sendDelegateResponse{OK: true, Sent: true, To: chat.String(), ID: string(sentID), Target: req.ID, Reaction: req.Reaction, ReactWarning: ownershipWarning}
 	if storeErr != nil {
 		resp.StoreWarning = storeErr.Error()
 	}
@@ -808,6 +809,7 @@ func writeDelegatedSendOutput(flags *rootFlags, kind string, resp sendDelegateRe
 	warnLinkPreviewSkipped(os.Stderr, resp.PreviewWarning)
 	warnLinkPreviewThumbnail(os.Stderr, resp.ThumbWarning)
 	warnVoiceNoteMetadata(os.Stderr, resp.VoiceWarning)
+	warnReactionOwnership(os.Stderr, resp.ReactWarning)
 	warnSendStoreFailureMsg(os.Stderr, resp.ID, resp.StoreWarning)
 	if flags.asJSON {
 		body := map[string]any{"sent": resp.Sent, "to": resp.To, "id": resp.ID}

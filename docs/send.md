@@ -54,6 +54,7 @@ wacli polls list [--chat RECIPIENT] [--limit N] [--json]
 - `send react` defaults to thumbs-up.
 - Pass `--reaction ""` to clear a reaction.
 - Sent reactions are stored locally immediately under the canonical phone/LID chat, including reaction target and display text. Sent text replies also retain their quoted display text before the next sync.
+- In direct chats, `send react` uses the target message in the local store to distinguish your messages from the other person’s. If the target is absent, it keeps the own-message default and prints a warning; pass `--sender` for an unsynced incoming message.
 - For group reactions, pass `--sender` for the original message sender.
 - Use `--post-send-wait 0` to disable the retry-receipt grace window for latency-sensitive scripts.
 - If any send command (text, file, voice, sticker, location, contact, status, react, poll, poll vote, select, or message forward) delivers a message but recording it in local history fails (disk full, locked store), the command still succeeds with the delivered id and prints a warning to stderr; JSON output carries the failure in `store_warning`, including for sends delegated to a running `sync --follow` process. Do not retry such a send — the recipient already has the message.
