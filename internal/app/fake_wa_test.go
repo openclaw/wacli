@@ -642,6 +642,9 @@ func (f *fakeWA) JoinGroupWithLink(ctx context.Context, code string) (types.JID,
 }
 
 func (f *fakeWA) LeaveGroup(ctx context.Context, group types.JID) error { return nil }
+func (f *fakeWA) UpdateBlocklist(ctx context.Context, jid types.JID, block bool) (*types.Blocklist, error) {
+	return &types.Blocklist{}, nil
+}
 
 func (f *fakeWA) GetNewsletterInfoWithInvite(ctx context.Context, key string) (*types.NewsletterMetadata, error) {
 	f.mu.Lock()
