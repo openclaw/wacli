@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -102,6 +103,10 @@ func runAuth(flags *rootFlags, opts authOptions) (appPkg.SyncResult, error) {
 	}
 	defer closeApp(a, lk)
 
+	if err := authSessionError(a.StoreDir()); err != nil {
+		return appPkg.SyncResult{}, err
+	}
+
 	mode := appPkg.SyncModeBootstrap
 	if opts.follow {
 		mode = appPkg.SyncModeFollow
@@ -112,7 +117,7 @@ func runAuth(flags *rootFlags, opts authOptions) (appPkg.SyncResult, error) {
 	} else {
 		fmt.Fprintln(os.Stderr, "Starting authentication…")
 	}
-	return a.Sync(ctx, appPkg.SyncOptions{
+	res, err := a.Sync(ctx, appPkg.SyncOptions{
 		Mode:            mode,
 		AllowQR:         true,
 		DownloadMedia:   opts.downloadMedia,
@@ -127,6 +132,21 @@ func runAuth(flags *rootFlags, opts authOptions) (appPkg.SyncResult, error) {
 		MaxDBSizeBytes:  maxDBSize,
 		WarnNoLimits:    true,
 	})
+	if err == nil {
+		err = authSessionError(a.StoreDir())
+	}
+	return res, err
+}
+
+func authSessionError(storeDir string) error {
+	revoked, err := appPkg.SessionRevoked(storeDir)
+	if err != nil {
+		return err
+	}
+	if revoked {
+		return fmt.Errorf("WhatsApp session was revoked; run `wacli auth logout`, then `wacli auth` or `wacli auth --phone NUMBER` to pair again")
+	}
+	return nil
 }
 
 func validateAuthOptions(flags *rootFlags, opts authOptions) (validatedAuthOptions, error) {
@@ -347,14 +367,27 @@ func newAuthLogoutCmd(flags *rootFlags) *cobra.Command {
 			}
 			defer closeApp(a, lk)
 
-			if err := a.EnsureAuthed(ctx); err != nil {
+			revoked, err := appPkg.SessionRevoked(a.StoreDir())
+			if err != nil {
 				return err
 			}
-			if err := a.Connect(ctx, false, nil); err != nil {
-				return err
-			}
-			if err := a.WA().Logout(ctx); err != nil {
-				return err
+			if revoked {
+				if err := wa.DeleteLocalSession(ctx, filepath.Join(a.StoreDir(), "session.db")); err != nil {
+					return err
+				}
+				if err := appPkg.ClearSessionRevoked(a.StoreDir()); err != nil {
+					return err
+				}
+			} else {
+				if err := a.EnsureAuthed(ctx); err != nil {
+					return err
+				}
+				if err := a.Connect(ctx, false, nil); err != nil {
+					return err
+				}
+				if err := a.WA().Logout(ctx); err != nil {
+					return err
+				}
 			}
 
 			if flags.asJSON {

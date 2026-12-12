@@ -44,8 +44,8 @@ func SessionRevoked(storeDir string) (bool, error) {
 	}
 }
 
-// ClearSessionRevoked removes stale logout state only after WhatsApp confirms a
-// new live connection.
+// ClearSessionRevoked removes stale logout state after a confirmed login or
+// explicit deletion of the revoked local session under the store lock.
 func ClearSessionRevoked(storeDir string) error {
 	err := os.Remove(filepath.Join(storeDir, sessionRevokedFilename))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {

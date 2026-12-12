@@ -3765,3 +3765,12 @@ func TestSyncDoesNotRetryNonTransientAuthConnectFailure(t *testing.T) {
 		t.Fatalf("connect calls = %d, want 1", f.connectCalls)
 	}
 }
+
+func TestPhonePairingDisconnectRemainsRetryable(t *testing.T) {
+	if !isRetryableAuthConnectError(fmt.Errorf("phone pairing timed out or the connection closed; retry")) {
+		t.Fatal("phone pairing disconnect must remain retryable")
+	}
+	if isRetryableAuthConnectError(fmt.Errorf("phone pairing failed; use a new code")) {
+		t.Fatal("rejected code must stop pairing")
+	}
+}
