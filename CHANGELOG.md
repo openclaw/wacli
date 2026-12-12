@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Dependencies: refresh WhatsApp, networking, SQLite and SQL tooling modules plus pnpm and Node after the 48-hour cooldown; build with Go 1.27.5 while retaining the Go 1.27.0 and Node 24 minimums.
+
 ## 0.28.0 - 2026-12-08
 
 **Highlights:** wait offline for new messages, inspect previous edits and observed labels, probe a running sync, and restore Linux compatibility with baseline x86-64 CPUs.
