@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Sync: add history sync type, chunk order and progress to `history_sync` events and the `Processing history sync` line in `sync` and `history backfill`. Thanks @nicolasbiondic and @leorsw (#640, #611).
 - Auth: clear confirmed revoked sessions offline without losing the archive, reject revoked authentication results, and stop rejected phone-code waits and identify phone pairing timeouts. Thanks @bpdhuyve and @Alfredao (#617, #636).
 - Send: resolve direct-chat reaction ownership from local history in direct and delegated sends; warn when the target is absent. Thanks @brandon-julio-t (#618, #619).
 - Dependencies: refresh WhatsApp, networking, SQLite and SQL tooling modules plus pnpm and Node after the 48-hour cooldown; build with Go 1.27.5 while retaining the Go 1.27.0 and Node 24 minimums.
