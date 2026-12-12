@@ -38,7 +38,7 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           setup-node: "true"
-          node-version: "26.13.1"
+          node-version: "26.15.0"
           setup-pnpm: "true"
           apt-packages: "build-essential"
 
@@ -49,7 +49,7 @@ jobs:
         run: pnpm lint
 
       - name: Verify exact Go build toolchain
-        run: test "$(go env GOVERSION)" = "go1.27.4"
+        run: test "$(go env GOVERSION)" = "go1.27.5"
 
       - name: govulncheck source
         run: pnpm govulncheck:source
@@ -71,7 +71,8 @@ jobs:
         run: pnpm docs:site
 
   linux-release-builds:
-    runs-on: ubuntu-latest
+    # Keep CGO release builds on the baseline used by the shared release workflow.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - name: Checkout
