@@ -316,6 +316,7 @@ func isRetryableAuthConnectError(err error) bool {
 	msg := strings.ToLower(err.Error())
 	for _, needle := range []string{
 		"qr code timed out",
+		"phone pairing timed out",
 		"qr channel closed",
 		"websocket",
 		"failed to read frame header",

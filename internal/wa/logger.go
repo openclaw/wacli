@@ -1,7 +1,9 @@
 package wa
 
 import (
+	"errors"
 	"fmt"
+	"go.mau.fi/whatsmeow"
 	"io"
 	"os"
 	"strings"
@@ -83,10 +85,11 @@ func safeLibsignalMessage(message string) string {
 }
 
 type whatsmeowLogger struct {
-	module string
-	min    int
-	w      io.Writer
-	mu     *sync.Mutex
+	module  string
+	min     int
+	w       io.Writer
+	mu      *sync.Mutex
+	onError func(string, ...any)
 }
 
 var _ waLog.Logger = (*whatsmeowLogger)(nil)
@@ -115,17 +118,23 @@ func newWhatsmeowLogger(module, minLevel string, w io.Writer) *whatsmeowLogger {
 	}
 }
 
-func (l *whatsmeowLogger) Errorf(msg string, args ...any) { l.outputf("ERROR", msg, args...) }
+func (l *whatsmeowLogger) Errorf(msg string, args ...any) {
+	if l.onError != nil {
+		l.onError(msg, args...)
+	}
+	l.outputf("ERROR", msg, args...)
+}
 func (l *whatsmeowLogger) Warnf(msg string, args ...any)  { l.outputf("WARN", msg, args...) }
 func (l *whatsmeowLogger) Infof(msg string, args ...any)  { l.outputf("INFO", msg, args...) }
 func (l *whatsmeowLogger) Debugf(msg string, args ...any) { l.outputf("DEBUG", msg, args...) }
 
 func (l *whatsmeowLogger) Sub(module string) waLog.Logger {
 	return &whatsmeowLogger{
-		module: fmt.Sprintf("%s/%s", l.module, module),
-		min:    l.min,
-		w:      l.w,
-		mu:     l.mu,
+		module:  fmt.Sprintf("%s/%s", l.module, module),
+		min:     l.min,
+		w:       l.w,
+		mu:      l.mu,
+		onError: l.onError,
 	}
 }
 
@@ -137,4 +146,29 @@ func (l *whatsmeowLogger) outputf(level, msg string, args ...any) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	fmt.Fprintf(l.w, "%s [%s %s] %s\n", time.Now().Format("15:04:05.000"), l.module, level, fmt.Sprintf(msg, args...))
+}
+
+// The pinned SDK reports rejected phone codes as this missing key, without an
+// event. Ignore transient failures sharing the log template; never render details.
+func (c *Client) observePairCodeFailure(format string, args ...any) {
+	if format != "Failed to handle code pair notification: %s" {
+		return
+	}
+	if len(args) != 1 {
+		return
+	}
+	err, ok := args[0].(error)
+	var missing *whatsmeow.ElementMissingError
+	if !ok || !errors.As(err, &missing) || missing.Tag != "link_code_pairing_wrapped_primary_ephemeral_pub" {
+		return
+	}
+	c.mu.Lock()
+	failure := c.pairCodeFailure
+	c.mu.Unlock()
+	if failure != nil {
+		select {
+		case failure <- struct{}{}:
+		default:
+		}
+	}
 }
