@@ -4,6 +4,9 @@
 
 - Sync: settle the upgrade replay for Keep chats archived after one complete `regular_low` snapshot, so stores whose snapshot has no preference mutation or omits a locally archived chat no longer request a full replay (and, on known-broken collections, a phone snapshot) on every start. A snapshot whose mutation failed to persist does not settle; the kept replay applies the original action first. Thanks @nicolasbiondic (#502).
 - Sync: recover the upgrade's missing **Keep chats archived** metadata from a background phone snapshot instead of a full `regular_low` replay, which with the SDK's full sync discards local collection state when the server's snapshot fails verification. No replay intent is recorded for it; until the phone answers with a newer snapshot, archived chats stay archived and incremental sync continues; the request is repeated at most once every six hours.
+- Auth: clear confirmed revoked sessions offline without losing the archive, reject revoked authentication results, and stop rejected phone-code waits and identify phone pairing timeouts. Thanks @bpdhuyve and @Alfredao (#617, #636).
+- Send: resolve direct-chat reaction ownership from local history in direct and delegated sends; warn when the target is absent. Thanks @brandon-julio-t (#618, #619).
+- Dependencies: refresh WhatsApp, networking, SQLite and SQL tooling modules plus pnpm and Node after the 48-hour cooldown; build with Go 1.27.5 while retaining the Go 1.27.0 and Node 24 minimums.
 
 ## 0.28.0 - 2026-12-08
 

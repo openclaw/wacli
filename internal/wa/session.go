@@ -50,6 +50,7 @@ func (c *Client) init() (err error) {
 	// in application order (see ContactStoreJournal).
 	c.contactJournal = journalContactStore(deviceStore)
 	logger := newWhatsmeowLogger("Client", "ERROR", os.Stderr)
+	logger.onError = c.observePairCodeFailure
 	c.client = whatsmeow.NewClient(deviceStore, logger)
 	// FetchAppStateEvents fails closed without this: recovery snapshots must
 	// return every mutation so wacli can rebuild its own database.

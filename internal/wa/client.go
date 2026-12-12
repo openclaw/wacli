@@ -36,10 +36,11 @@ type Client struct {
 	healthProbeInFlight atomic.Bool
 	opts                Options
 
-	mu             sync.Mutex
-	client         *whatsmeow.Client
-	container      *sqlstore.Container
-	contactJournal *ContactStoreJournal
+	mu              sync.Mutex
+	client          *whatsmeow.Client
+	container       *sqlstore.Container
+	contactJournal  *ContactStoreJournal
+	pairCodeFailure chan struct{}
 }
 
 // ContactJournal returns the journal of whatsmeow's contact store writes for
@@ -220,6 +221,21 @@ func (c *Client) Connect(ctx context.Context, opts ConnectOptions) error {
 		return fmt.Errorf("not authenticated; run `wacli auth`")
 	}
 
+	var pairFailure chan struct{}
+	if !authed && opts.PairPhoneNumber != "" {
+		pairFailure = make(chan struct{}, 1)
+		c.mu.Lock()
+		c.pairCodeFailure = pairFailure
+		c.mu.Unlock()
+		defer func() {
+			c.mu.Lock()
+			if c.pairCodeFailure == pairFailure {
+				c.pairCodeFailure = nil
+			}
+			c.mu.Unlock()
+		}()
+	}
+
 	var qrChan <-chan whatsmeow.QRChannelItem
 	if !authed {
 		ch, err := cli.GetQRChannel(ctx)
@@ -277,12 +293,19 @@ func (c *Client) Connect(ctx context.Context, opts ConnectOptions) error {
 		return nil
 	}
 
-	// Wait for QR flow to succeed or fail.
+	return waitForPairing(ctx, opts, qrChan, pairFailure, func() (string, error) {
+		return cli.PairPhone(ctx, opts.PairPhoneNumber, true, whatsmeow.PairClientChrome, "Chrome (Linux)")
+	})
+}
+
+func waitForPairing(ctx context.Context, opts ConnectOptions, qrChan <-chan whatsmeow.QRChannelItem, pairFailure <-chan struct{}, pairPhone func() (string, error)) error {
 	pairCodeRequested := false
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-pairFailure:
+			return fmt.Errorf("phone pairing failed; run `wacli auth --phone NUMBER` again for a new code, or use `wacli auth` to pair by QR")
 		case evt, ok := <-qrChan:
 			if !ok {
 				return fmt.Errorf("QR channel closed")
@@ -293,7 +316,7 @@ func (c *Client) Connect(ctx context.Context, opts ConnectOptions) error {
 					if pairCodeRequested {
 						continue
 					}
-					code, err := cli.PairPhone(ctx, opts.PairPhoneNumber, true, whatsmeow.PairClientChrome, "Chrome (Linux)")
+					code, err := pairPhone()
 					if err != nil {
 						return fmt.Errorf("pair phone: %w", err)
 					}
@@ -309,7 +332,7 @@ func (c *Client) Connect(ctx context.Context, opts ConnectOptions) error {
 			case evt == whatsmeow.QRChannelSuccess:
 				return nil
 			default:
-				if err := qrChannelEventError(evt); err != nil {
+				if err := qrChannelEventError(evt, opts.PairPhoneNumber != ""); err != nil {
 					return err
 				}
 			}
@@ -317,7 +340,10 @@ func (c *Client) Connect(ctx context.Context, opts ConnectOptions) error {
 	}
 }
 
-func qrChannelEventError(evt whatsmeow.QRChannelItem) error {
+func qrChannelEventError(evt whatsmeow.QRChannelItem, phonePairing bool) error {
+	if phonePairing && evt == whatsmeow.QRChannelTimeout {
+		return fmt.Errorf("phone pairing timed out or the connection closed; run `wacli auth --phone NUMBER` again to get a new code")
+	}
 	switch {
 	case evt == whatsmeow.QRChannelTimeout:
 		return fmt.Errorf("QR code timed out; run `wacli auth` again to get a new code")
