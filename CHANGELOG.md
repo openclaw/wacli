@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Send: resolve direct-chat reaction ownership from local history in direct and delegated sends; warn when the target is absent. Thanks @brandon-julio-t (#618, #619).
+
 ## 0.28.0 - 2026-12-08
 
 **Highlights:** wait offline for new messages, inspect previous edits and observed labels, probe a running sync, and restore Linux compatibility with baseline x86-64 CPUs.

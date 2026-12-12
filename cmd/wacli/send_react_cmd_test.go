@@ -4,7 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"io"
+	"errors"
 	"strings"
 	"testing"
 
@@ -68,7 +68,7 @@ func TestResolveReactionTargetUsesStoredSender(t *testing.T) {
 		chat.String() + "/MINE":   {ChatJID: chat.String(), MsgID: "MINE", FromMe: true},
 	}
 	var warn strings.Builder
-	resolve := func(to, sender, id string, _ io.Writer) (types.JID, types.JID) {
+	resolve := func(to, sender, id string) (types.JID, types.JID) {
 		t.Helper()
 		c, s, w, err := resolveReactionTarget(ctx, db, resolver, to, sender, id)
 		if err != nil {
@@ -77,23 +77,23 @@ func TestResolveReactionTargetUsesStoredSender(t *testing.T) {
 		warn.WriteString(w)
 		return c, s
 	}
-	if _, got := resolve(chat.String(), "", "THEIRS", &warn); got != chat {
+	if _, got := resolve(chat.String(), "", "THEIRS"); got != chat {
 		t.Fatalf("their message: sender = %q, want %q", got, chat)
 	}
 	// The store keys direct chats by phone number; a LID --to still finds the target.
-	if c, got := resolve(lid.String(), "", "THEIRS", &warn); got.IsEmpty() || c != lid {
+	if c, got := resolve(lid.String(), "", "THEIRS"); got.IsEmpty() || c != lid {
 		t.Fatalf("their message via LID: chat %q sender %q, want chat %q and a sender", c, got, lid)
 	}
-	if _, got := resolve(chat.String(), "", "MINE", &warn); !got.IsEmpty() {
+	if _, got := resolve(chat.String(), "", "MINE"); !got.IsEmpty() {
 		t.Fatalf("own message: sender = %q, want empty", got)
 	}
 	if warn.Len() != 0 {
 		t.Fatalf("unexpected warning: %q", warn.String())
 	}
-	if _, got := resolve(chat.String(), "", "UNKNOWN", &warn); !got.IsEmpty() || !strings.Contains(warn.String(), "not in the local store") {
+	if _, got := resolve(chat.String(), "", "UNKNOWN"); !got.IsEmpty() || !strings.Contains(warn.String(), "not in the local store") {
 		t.Fatalf("unknown target: sender = %q, warning %q", got, warn.String())
 	}
-	if _, got := resolve(chat.String(), "+15550000000", "THEIRS", io.Discard); got.User != "15550000000" {
+	if _, got := resolve(chat.String(), "+15550000000", "THEIRS"); got.User != "15550000000" {
 		t.Fatalf("explicit sender overridden: %q", got)
 	}
 	if _, _, _, err := resolveReactionTarget(ctx, db, resolver, "12345@g.us", "", "THEIRS"); err == nil {
@@ -150,5 +150,19 @@ func TestDelegatedReactionOwnershipWarningRendersInCaller(t *testing.T) {
 	})
 	if !strings.Contains(stderr, "warning: reaction target UNKNOWN is not in the local store") || !strings.Contains(stderr, "--sender") {
 		t.Fatalf("caller stderr = %q", stderr)
+	}
+}
+
+type failingReactionStore struct{ err error }
+
+func (f failingReactionStore) GetMessage(string, string) (store.Message, error) {
+	return store.Message{}, f.err
+}
+
+func TestResolveReactionTargetRejectsLookupFailures(t *testing.T) {
+	failure := errors.New("database is locked")
+	_, _, warning, err := resolveReactionTarget(context.Background(), failingReactionStore{failure}, nil, "15551234567@s.whatsapp.net", "", "THEIRS")
+	if !errors.Is(err, failure) || warning != "" {
+		t.Fatalf("lookup failure became a fallback: warning=%q err=%v", warning, err)
 	}
 }

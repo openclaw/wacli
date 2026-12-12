@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -130,32 +131,23 @@ func reactionTarget(to, sender string) (types.JID, types.JID, error) {
 	return chat, senderJID, nil
 }
 
-// resolveReactionTarget parses --to and --sender and, for a direct chat with no --sender, fills in
-// the target's sender from the local store. Both the one-shot and the delegated (sync --follow)
-// send paths call it.
-//
-// WhatsApp matches a reaction to its message by chat, ID and whether the message is the reactor's
-// own, and whatsmeow treats an empty sender as "own". Reacting to the other person's message
-// without --sender therefore points at a message that doesn't exist: the server accepts it, the
-// local store records it, and no client shows it. The store keys direct chats by phone number, so
-// a LID --to is resolved before the lookup; own messages keep the "own" key; a target the store
-// doesn't hold keeps the previous behaviour and returns a warning, which the caller prints; a
-// delegated send returns it through IPC so the invoking CLI prints it.
+// An empty sender means an own-message key in whatsmeow. Resolve incoming
+// direct-chat targets before both direct and delegated sends build that key.
 func resolveReactionTarget(ctx context.Context, db reactionMessageGetter, resolver outboundTextResolver, to, sender, msgID string) (types.JID, types.JID, string, error) {
 	chat, senderJID, err := reactionTarget(to, sender)
 	if err != nil {
 		return types.JID{}, types.JID{}, "", err
 	}
-	senderJID, warning := directReactionSender(ctx, db, resolver, chat, senderJID, msgID)
-	return chat, senderJID, warning, nil
+	senderJID, warning, err := directReactionSender(ctx, db, resolver, chat, senderJID, msgID)
+	return chat, senderJID, warning, err
 }
 
-func directReactionSender(ctx context.Context, db reactionMessageGetter, resolver outboundTextResolver, chat, sender types.JID, msgID string) (types.JID, string) {
+func directReactionSender(ctx context.Context, db reactionMessageGetter, resolver outboundTextResolver, chat, sender types.JID, msgID string) (types.JID, string, error) {
 	if !sender.IsEmpty() || chat.Server == types.GroupServer || db == nil {
-		return sender, ""
+		return sender, "", nil
 	}
 	if d, ok := db.(*store.DB); ok && d == nil {
-		return sender, ""
+		return sender, "", nil
 	}
 	lookup := chat
 	if resolver != nil {
@@ -163,12 +155,15 @@ func directReactionSender(ctx context.Context, db reactionMessageGetter, resolve
 	}
 	msg, err := db.GetMessage(lookup.String(), msgID)
 	if err != nil {
-		return sender, fmt.Sprintf("reaction target %s is not in the local store; reacted to it as your own message (pass --sender for someone else's)", msgID)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return types.JID{}, "", fmt.Errorf("look up reaction target: %w", err)
+		}
+		return sender, fmt.Sprintf("reaction target %s is not in the local store; reacted to it as your own message (pass --sender for someone else's)", msgID), nil
 	}
 	if msg.FromMe {
-		return sender, ""
+		return sender, "", nil
 	}
-	return chat, ""
+	return chat, "", nil
 }
 
 func warnReactionOwnership(w io.Writer, msg string) {
