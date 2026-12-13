@@ -19,16 +19,13 @@ import (
 	"sync"
 )
 
-// Soft is a software WebAuthn authenticator: an ES256 key kept in a file next
-// to the store.
+// Soft is a software WebAuthn authenticator used only by this package's
+// tests: an ES256 key kept in a file. It makes the assertion assembly
+// verifiable without hardware or a browser.
 //
-// It exists for two reasons. It makes the assertion assembly in this package
-// verifiable without hardware, and it would complete linking for a credential
-// registered against it. It cannot help with a passkey created on a phone or
-// in a browser: those private keys are not exportable, which is the whole
-// point of WebAuthn.
-//
-// The key file is a secret equal to a linked device. It is written 0600.
+// It is not a CLI mode. WhatsApp offers no way to register a credential
+// against it, so as a public backend it could only create a secret file and
+// then fail the allow-list check.
 type Soft struct {
 	// Path is the key file. Created on first use.
 	Path string

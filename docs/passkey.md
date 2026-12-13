@@ -22,7 +22,6 @@ So the passkey has to live somewhere this machine can reach:
 | Where the passkey was created | Route |
 | --- | --- |
 | A FIDO2 security key plugged into this machine | `--passkey=fido2` |
-| `--passkey=soft`, this fork's software authenticator | `--passkey=soft` |
 | Google Password Manager, iCloud Keychain, a browser | `--passkey=browser` — the browser signs, wacli relays |
 | The WhatsApp app on your phone, phone keystore only | **No route** — the key cannot leave the phone |
 
@@ -87,20 +86,6 @@ wacli checks the pasted client data really answers the current challenge
 before forwarding it, so a stale paste fails here with a clear message rather
 than server-side.
 
-### Software authenticator
-
-```sh
-wacli auth --passkey=soft
-```
-
-The ES256 key is written to `passkey.json` in the **selected account's** store
-directory, mode 0600. A file that already exists with looser permissions is
-narrowed before it is used. Move it with `--passkey-file`.
-
-**That file is as sensitive as a linked device.** Anyone holding it can answer
-the account's passkey challenges. It is useful for testing the flow and for a
-credential registered against it; it does not unlock a phone-created passkey.
-
 ### Origin
 
 wacli claims `https://web.whatsapp.com`, the origin that registers
@@ -130,8 +115,8 @@ Covered by `go test ./internal/passkey/`:
 
 - client data: `webauthn.get`, unpadded base64url challenge, origin, and a
   hash taken over exactly the bytes sent to the server
-- a full assertion through the software authenticator, verified with
-  `ecdsa.VerifyASN1` the way a relying party verifies it
+- a full assertion through a test-only software authenticator, verified
+  with `ecdsa.VerifyASN1` the way a relying party verifies it
 - authenticator data layout: rpIdHash, user-present and user-verified flags,
   an advancing signature counter
 - refusal when the server asks for a credential we do not hold
@@ -147,7 +132,6 @@ Covered by `go test ./internal/passkey/`:
   prose on the stream
 - a discoverable-credential challenge is refused by the FIDO2 backend rather
   than signed with no credential ID
-- a key file left readable by other users is narrowed before it signs
 
 Verified against WhatsApp's servers: `--passkey=browser` completed a real
 passkey-gated link on 6 December 2026, with the passkey held in Google
@@ -160,7 +144,5 @@ Still unconfirmed:
 - `--passkey=fido2`: the code path is tested, but no one has linked an account
   with a security key, because creating the passkey on one depends on what the
   phone's credential manager offers
-- `--passkey=soft`: same, and it needs a credential registered against it,
-  which WhatsApp provides no way to do
 - iCloud Keychain through the browser bridge; only Google Password Manager has
   been tried
