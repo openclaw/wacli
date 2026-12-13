@@ -72,7 +72,7 @@ func TestPhonePairingFailureEndsActiveWait(t *testing.T) {
 	qr <- whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "synthetic"}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	err := waitForPairing(ctx, ConnectOptions{PairPhoneNumber: "15550000001"}, qr, c.pairCodeFailure, func() (string, error) {
+	err := waitForPairing(ctx, nil, ConnectOptions{PairPhoneNumber: "15550000001"}, qr, c.pairCodeFailure, func() (string, error) {
 		logger.Errorf("Failed to handle code pair notification: %s", &whatsmeow.ElementMissingError{Tag: "link_code_pairing_wrapped_primary_ephemeral_pub"})
 		return "TEST-CODE", nil
 	})

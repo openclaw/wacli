@@ -310,12 +310,14 @@ func (c *Client) Connect(ctx context.Context, opts ConnectOptions) error {
 		return nil
 	}
 
-	return waitForPairing(ctx, opts, qrChan, pairFailure, func() (string, error) {
+	return waitForPairing(ctx, cli, opts, qrChan, pairFailure, func() (string, error) {
 		return cli.PairPhone(ctx, opts.PairPhoneNumber, true, whatsmeow.PairClientChrome, "Chrome (Linux)")
 	})
 }
 
-func waitForPairing(ctx context.Context, opts ConnectOptions, qrChan <-chan whatsmeow.QRChannelItem, pairFailure <-chan struct{}, pairPhone func() (string, error)) error {
+// cli answers passkey challenges; it may be nil when no passkey
+// authenticator is configured.
+func waitForPairing(ctx context.Context, cli *whatsmeow.Client, opts ConnectOptions, qrChan <-chan whatsmeow.QRChannelItem, pairFailure <-chan struct{}, pairPhone func() (string, error)) error {
 	pairCodeRequested := false
 	for {
 		select {
