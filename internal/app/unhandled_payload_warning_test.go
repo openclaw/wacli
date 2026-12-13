@@ -139,6 +139,9 @@ func TestSyncProtocolWarningIncludesSubtypeAndRetainsRow(t *testing.T) {
 			if err != nil || row.Text != "" || row.DisplayText != "(message)" || stored.Load() != 1 {
 				t.Fatalf("protocol placeholder not retained: row=%+v stored=%d err=%v", row, stored.Load(), err)
 			}
+			if row.Diagnostic == nil || row.Diagnostic.Kind != "protocol" || row.Diagnostic.Detail != "protocolMessage:APP_STATE_SYNC_KEY_SHARE" {
+				t.Fatalf("stored diagnostic = %+v, want protocol subtype", row.Diagnostic)
+			}
 			var warnings int
 			for line := range strings.SplitSeq(strings.TrimSpace(eventsOut.String()), "\n") {
 				var event struct {
