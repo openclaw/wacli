@@ -190,3 +190,9 @@ A speaker tracker can stay small and non-invasive:
 6. Store counts, first/last seen timestamps, and opt-out state in the tool database.
 
 This pattern keeps `wacli` responsible for WhatsApp sync and keeps the companion tool responsible only for its derived local state.
+
+## Companion tools
+
+Community tools built on the CLI surfaces above. They are maintained outside this repository.
+
+- [nautilus-wacli-send](https://github.com/mjq2027/nautilus-wacli-send): adds "Send via WhatsApp" to the GNOME Files (Nautilus) right-click menu. It picks the account from `accounts list` and the chat from `chats list --json` (run with `WACLI_READONLY=1`), then sends with `send file`. Folders are zipped first.
