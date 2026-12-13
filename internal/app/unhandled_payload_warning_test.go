@@ -166,3 +166,22 @@ func TestSyncProtocolWarningIncludesSubtypeAndRetainsRow(t *testing.T) {
 		})
 	}
 }
+
+func TestHistoryReplayPreservesEarlierDiagnostic(t *testing.T) {
+	a := newTestApp(t)
+	a.wa = newFakeWA()
+	chat := types.NewJID("15550000001", types.DefaultUserServer)
+	if err := a.db.RecordMessageDiagnostic(chat.String(), "existing", "unavailable", "original"); err != nil {
+		t.Fatal(err)
+	}
+	var stored, last atomic.Int64
+	a.handleHistorySync(context.Background(), SyncOptions{}, historySyncOf(chat, &waProto.WebMessageInfo{
+		Key:              &waProto.MessageKey{RemoteJID: proto.String(chat.String()), ID: proto.String("existing")},
+		MessageTimestamp: proto.Uint64(1700000000),
+		Message:          &waProto.Message{ProtocolMessage: &waProto.ProtocolMessage{Type: waProto.ProtocolMessage_APP_STATE_SYNC_KEY_SHARE.Enum()}},
+	}), &stored, &last, func(string, string) {})
+	row, err := a.db.GetMessage(chat.String(), "existing")
+	if err != nil || row.Diagnostic == nil || row.Diagnostic.Kind != "unavailable" || row.Diagnostic.Detail != "original" {
+		t.Fatalf("history overwrote diagnostic: %+v err=%v", row.Diagnostic, err)
+	}
+}
