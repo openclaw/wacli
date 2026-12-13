@@ -227,3 +227,9 @@ func buildAuthenticatorData(rpID string, signCount uint32, userVerified bool) []
 	out = binary.BigEndian.AppendUint32(out, signCount)
 	return out
 }
+
+// RPIDHash is the SHA-256 of the relying party ID, the first 32 bytes of
+// authenticator data.
+func RPIDHash(rpID string) [32]byte {
+	return sha256.Sum256([]byte(rpID))
+}

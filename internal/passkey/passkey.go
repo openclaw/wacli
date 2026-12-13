@@ -202,12 +202,6 @@ func verifyClientData(raw, challenge []byte) error {
 	return nil
 }
 
-// RPIDHash is the SHA-256 of the relying party ID, the first 32 bytes of
-// authenticator data.
-func RPIDHash(rpID string) [32]byte {
-	return sha256.Sum256([]byte(rpID))
-}
-
 // unwrapCBORByteString strips a CBOR major-type-2 (byte string) header, which
 // libfido2 puts around authenticator data. WebAuthn wants the raw bytes.
 // Input that is not a CBOR byte string is returned unchanged.
