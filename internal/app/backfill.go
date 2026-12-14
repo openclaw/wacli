@@ -26,6 +26,8 @@ type BackfillOptions struct {
 	// Before anchors the first request on this stored message instead of the
 	// oldest one, so a gap inside the local history can be requested.
 	Before string
+	// FromLatest anchors one request on the newest stored message.
+	FromLatest bool
 }
 
 const (
@@ -229,7 +231,18 @@ func (a *App) BackfillHistory(ctx context.Context, opts BackfillOptions) (Backfi
 			// Sync can learn mappings and migrate old LID rows while connecting.
 			// Resolve the local identity only after that migration has completed.
 			chatStr := a.canonicalStoreJID(ctx, chat).String()
-			if before := strings.TrimSpace(opts.Before); before != "" {
+			before := strings.TrimSpace(opts.Before)
+			if opts.FromLatest {
+				latest, err := a.db.GetLatestMessageInfo(chatStr)
+				if errors.Is(err, sql.ErrNoRows) {
+					return fmt.Errorf("no messages for %s in local DB; run `wacli sync` first", chatStr)
+				}
+				if err != nil {
+					return err
+				}
+				before = latest.MsgID
+			}
+			if before != "" {
 				return a.backfillBefore(ctx, chatStr, before, requestAnchor)
 			}
 			for i := 0; i < opts.Requests; i++ {
@@ -355,6 +368,9 @@ func normalizeBackfillOptions(opts BackfillOptions) BackfillOptions {
 }
 
 func validateBackfillOptions(opts BackfillOptions) error {
+	if opts.FromLatest && strings.TrimSpace(opts.Before) != "" {
+		return fmt.Errorf("--from-latest and --before are mutually exclusive")
+	}
 	if opts.Count > MaxBackfillCount {
 		return fmt.Errorf("--count must be <= %d (got %d)", MaxBackfillCount, opts.Count)
 	}

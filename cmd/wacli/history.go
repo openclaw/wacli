@@ -132,6 +132,7 @@ func newHistoryBackfillCmd(flags *rootFlags) *cobra.Command {
 	var wait time.Duration
 	var idleExit time.Duration
 	var before string
+	var fromLatest bool
 
 	cmd := &cobra.Command{
 		Use:   "backfill",
@@ -160,6 +161,7 @@ func newHistoryBackfillCmd(flags *rootFlags) *cobra.Command {
 				WaitPerRequest: wait,
 				IdleExit:       idleExit,
 				Before:         before,
+				FromLatest:     fromLatest,
 			})
 			if err != nil {
 				return err
@@ -186,6 +188,8 @@ func newHistoryBackfillCmd(flags *rootFlags) *cobra.Command {
 	cmd.Flags().DurationVar(&wait, "wait", 60*time.Second, "time to wait for an on-demand response per request")
 	cmd.Flags().DurationVar(&idleExit, "idle-exit", 5*time.Second, "exit after being idle (after backfill requests)")
 	cmd.Flags().StringVar(&before, "before", "", "request messages preceding this stored message ID (fills a gap; one request)")
+	cmd.Flags().BoolVar(&fromLatest, "from-latest", false, "request one batch preceding the newest stored message")
+	cmd.MarkFlagsMutuallyExclusive("before", "from-latest")
 	return cmd
 }
 
