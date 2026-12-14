@@ -345,6 +345,8 @@ func (a *App) Connect(ctx context.Context, allowQR bool, qrWriter func(string)) 
 	if err := a.wa.Connect(ctx, wa.ConnectOptions{
 		AllowQR:  allowQR,
 		OnQRCode: qrWriter,
+		// One-off connections should only announce availability when explicitly requested.
+		SuppressInitialAvailablePresence: true,
 	}); err != nil {
 		return err
 	}
