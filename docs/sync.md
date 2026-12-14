@@ -15,8 +15,16 @@ Remote logout stops sync and emits `logged_out`; it retains the existing success
 ## Command
 
 ```bash
-wacli sync [--once] [--follow] [--idle-exit 30s] [--max-reconnect 5m] [--stale-threshold DURATION] [--presence-mode normal|quiet] [--send-spacing DURATION|MIN-MAX] [--max-messages N] [--max-db-size SIZE] [--download-media] [--refresh-contacts] [--refresh-groups] [--refresh-channels] [--events] [--webhook URL] [--webhook-secret SECRET] [--webhook-events LIST]
+wacli sync [--once] [--follow] [--idle-exit 30s] [--max-reconnect 5m] [--stale-threshold DURATION] [--presence-mode normal|quiet] [--send-spacing DURATION|MIN-MAX] [--max-messages N] [--max-db-size SIZE] [--download-media] [--export-bot-replies] [--refresh-contacts] [--refresh-groups] [--refresh-channels] [--events] [--webhook URL] [--webhook-secret SECRET] [--webhook-events LIST]
 ```
+
+## Export rich bot replies
+
+Use `wacli sync --export-bot-replies` when a local client needs attachment references or interactive choices that plain text loses. This is off by default. It applies only to live incoming unified responses in direct bot chats, including replacements. It does not backfill history or download the referenced files.
+
+Each event writes a private JSON file in `bot-replies/` under the store. Read `chat`, `message_id` and `event_id` from the file. For an edit, `message_id` points to the original and `edit_ms` gives the edit time when supplied. File names hash the chat and event IDs, so redelivery replaces the same file. The `response` object preserves the provider's JSON, whose schema may change. Invalid responses and responses over 4 MiB are skipped with a warning.
+
+**Keep exports private.** They can contain message text, internal metadata, media URLs and decryption keys. They are separate from the database and remain after message deletion or database cleanup. Remove files when you no longer need them. The database size limit does not limit this directory.
 
 ## Modes
 

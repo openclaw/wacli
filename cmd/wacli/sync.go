@@ -19,6 +19,7 @@ func newSyncCmd(flags *rootFlags) *cobra.Command {
 	var staleThreshold time.Duration
 	var presenceModeFlag string
 	var downloadMedia bool
+	var exportBotReplies bool
 	var refreshContacts bool
 	var refreshGroups bool
 	var refreshChannels bool
@@ -111,6 +112,7 @@ func newSyncCmd(flags *rootFlags) *cobra.Command {
 				AllowQR:             false,
 				AfterConnect:        afterConnect,
 				DownloadMedia:       downloadMedia,
+				ExportBotReplies:    exportBotReplies,
 				RefreshContacts:     refreshContacts,
 				RefreshGroups:       refreshGroups,
 				RefreshChannels:     refreshChannels,
@@ -147,6 +149,7 @@ func newSyncCmd(flags *rootFlags) *cobra.Command {
 	cmd.Flags().DurationVar(&staleThreshold, "stale-threshold", 0, "force reconnect when keepalive failures last this long in follow mode (1s-<2m20s, 0 = disabled)")
 	cmd.Flags().StringVar(&presenceModeFlag, "presence-mode", string(appPkg.SyncPresenceModeNormal), "global sync presence behavior: normal or quiet")
 	cmd.Flags().StringVar(&sendSpacingFlag, "send-spacing", "", "pace delegated sends in follow mode by a fixed duration or random min-max range (e.g. 2s or 500ms-5s; default: disabled)")
+	cmd.Flags().BoolVar(&exportBotReplies, "export-bot-replies", false, "save live rich bot replies including sensitive media references under STORE/bot-replies")
 	cmd.Flags().BoolVar(&downloadMedia, "download-media", false, "download media in the background during sync")
 	cmd.Flags().BoolVar(&refreshContacts, "refresh-contacts", false, "refresh contacts from session store into local DB")
 	cmd.Flags().BoolVar(&refreshGroups, "refresh-groups", false, "refresh joined groups and participant snapshots (live)")

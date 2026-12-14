@@ -65,6 +65,7 @@ type SyncOptions struct {
 	OnPairCode          func(string)
 	AfterConnect        func(context.Context) error
 	DownloadMedia       bool
+	ExportBotReplies    bool
 	RefreshContacts     bool
 	RefreshGroups       bool
 	RefreshChannels     bool
