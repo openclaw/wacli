@@ -331,7 +331,7 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 		writeDelegateResult(conn, requestCtx, req, resp, err)
 		return
 	}
-	if req.Kind == presenceSubscribeKind || req.Kind == profilePictureInfoKind || req.Kind == syncHealthKind {
+	if req.Kind == presenceSubscribeKind || req.Kind == profilePictureInfoKind || req.Kind == syncHealthKind || req.Kind == groupInfoKind {
 		// Watching presence puts nothing in a chat, and it may wait for an
 		// answer: it neither queues behind sends nor takes a paced send slot,
 		// but it keeps the same budget.
@@ -416,6 +416,9 @@ func executeDelegatedSend(parent context.Context, a *app.App, req sendDelegateRe
 		return executeSyncHealth(ctx, client, req), nil
 	case profilePictureInfoKind:
 		return executeProfilePictureInfo(ctx, a.WA(), req), nil
+	case groupInfoKind:
+		// A lookup, not a chat write: it skips the send queue and pacing.
+		return executeDelegatedGroupInfo(ctx, a.WA(), a.DB(), req)
 	case sendStatusKind:
 		return executeDelegatedStatus(ctx, a, req)
 	case mediaDownloadKind:

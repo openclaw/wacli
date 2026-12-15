@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -15,6 +16,7 @@ import (
 const (
 	groupCreateKind     = "group_create"
 	groupInviteLinkKind = "group_invite_link"
+	groupInfoKind       = "group_info"
 )
 
 // groupDelegateClient is the part of the WhatsApp client that group creation
@@ -23,6 +25,13 @@ type groupDelegateClient interface {
 	groupJIDResolver
 	CreateGroup(context.Context, wa.CreateGroupRequest) (*types.GroupInfo, error)
 	GetGroupInviteLink(context.Context, types.JID, bool) (string, error)
+}
+
+// groupInfoClient is the part of the WhatsApp client that `groups info` uses,
+// on the direct path and inside a running sync.
+type groupInfoClient interface {
+	groupJIDResolver
+	GetGroupInfo(context.Context, types.JID) (*types.GroupInfo, error)
 }
 
 type groupCreateOptions struct {
@@ -156,6 +165,54 @@ func executeDelegatedGroupInviteLink(ctx context.Context, client groupDelegateCl
 		return sendDelegateResponse{}, err
 	}
 	return sendDelegateResponse{OK: true, To: gjid.String(), Link: link}, nil
+}
+
+// lookupGroupInfo asks WhatsApp for the group's current info.
+func lookupGroupInfo(ctx context.Context, client groupInfoClient, gjid types.JID) (*types.GroupInfo, error) {
+	info, err := client.GetGroupInfo(ctx, gjid)
+	if err != nil {
+		return nil, err
+	}
+	if info == nil {
+		return nil, fmt.Errorf("group info not found for %s", gjid.String())
+	}
+	return info, nil
+}
+
+// executeDelegatedGroupInfo runs `groups info` on the follow process, which
+// owns the store lock and the connected session. It is a lookup: like
+// profile picture-info it skips the send queue and pacing (see
+// handleSendDelegateConn) but keeps the caller's deadline.
+func executeDelegatedGroupInfo(ctx context.Context, client groupInfoClient, db *store.DB, req sendDelegateRequest) (sendDelegateResponse, error) {
+	if strings.TrimSpace(req.To) == "" {
+		return sendDelegateResponse{}, fmt.Errorf("--jid is required")
+	}
+	gjid, err := parseGroupJID(req.To)
+	if err != nil {
+		return sendDelegateResponse{}, err
+	}
+	info, err := lookupGroupInfo(ctx, client, gjid)
+	if err != nil {
+		return sendDelegateResponse{}, err
+	}
+	resp := sendDelegateResponse{OK: true, To: gjid.String(), Group: info}
+	// A failed save does not fail the lookup; the caller warns that the
+	// local copy may be stale.
+	if db != nil {
+		if err := persistGroupInfo(ctx, db, client, info); err != nil {
+			resp.StoreWarning = err.Error()
+		}
+	}
+	return resp, nil
+}
+
+// warnGroupInfoStoreFailure reports that the live answer was printed but the
+// local copy could not be updated, so offline reads may still be stale.
+func warnGroupInfoStoreFailure(w io.Writer, msg string) {
+	if msg == "" {
+		return
+	}
+	fmt.Fprintf(w, "warning: group info fetched but the local store was not updated: %s\n", msg)
 }
 
 // explainGroupDelegateError turns an older daemon's rejection into the action to take.
