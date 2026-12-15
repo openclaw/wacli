@@ -92,6 +92,11 @@ wacli claims `https://web.whatsapp.com`, the origin that registers
 linked-device passkeys. WhatsApp checks this server-side. Override with
 `--passkey-origin` if a future client uses another.
 
+The flag only changes the origin wacli writes into client data it builds
+itself, which is the `--passkey=fido2` route. It does not change a browser's
+origin: with `--passkey=browser` the browser writes the origin of the page the
+snippet runs on, so the snippet still has to run on web.whatsapp.com.
+
 ## What happens during linking
 
 1. You scan the QR code.
