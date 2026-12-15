@@ -200,13 +200,3 @@ func TestDecodeB64Any(t *testing.T) {
 		t.Error("expected an error for invalid base64")
 	}
 }
-
-func TestReadLineHonoursContext(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	blocked, _ := (&Browser{}).snippet(AssertRequest{Challenge: []byte("x")})
-	_ = blocked
-	if _, err := readLine(ctx, strings.NewReader("")); err == nil {
-		t.Fatal("expected the cancelled context to abort the read")
-	}
-}

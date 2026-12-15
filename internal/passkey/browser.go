@@ -1,13 +1,14 @@
 package passkey
 
 import (
-	"bufio"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 )
 
 // Browser answers the challenge through a browser already signed in to
@@ -25,11 +26,15 @@ import (
 type Browser struct {
 	// Out receives the instructions and the snippet.
 	Out io.Writer
-	// In supplies the one line of JSON pasted back.
-	In io.Reader
+	// In supplies the one line of JSON pasted back. Lines, when set, is used
+	// instead, so the bridge shares one reader with other prompts.
+	In    io.Reader
+	Lines *LineReader
 	// Events, when enabled, carries the handoff as NDJSON instead of prose
 	// on Out, so --events stays machine-readable for external renderers.
 	Events EventSink
+
+	linesOnce sync.Once
 }
 
 // EventSink is the subset of the NDJSON lifecycle writer this package needs.
@@ -38,10 +43,21 @@ type EventSink interface {
 	Emit(event string, data map[string]any) error
 }
 
+// lines returns the shared reader, wrapping In on first use when no shared
+// reader was given.
+func (b *Browser) lines() *LineReader {
+	b.linesOnce.Do(func() {
+		if b.Lines == nil {
+			b.Lines = NewLineReader(b.In)
+		}
+	})
+	return b.Lines
+}
+
 func (b *Browser) Name() string { return "browser bridge" }
 
 func (b *Browser) Assert(ctx context.Context, req AssertRequest) (*AssertResult, error) {
-	if b.In == nil || (b.Out == nil && !eventsEnabled(b.Events)) {
+	if (b.In == nil && b.Lines == nil) || (b.Out == nil && !eventsEnabled(b.Events)) {
 		return nil, fmt.Errorf("browser bridge has no terminal attached")
 	}
 	snippet, err := b.snippet(req)
@@ -68,7 +84,10 @@ func (b *Browser) Assert(ctx context.Context, req AssertRequest) (*AssertResult,
 		fmt.Fprintf(b.Out, "3. Approve the passkey prompt, then paste the single line it printed here and press Enter:\n")
 	}
 
-	line, err := readLine(ctx, b.In)
+	line, err := b.lines().ReadLine(ctx)
+	if errors.Is(err, ErrInputEnded) {
+		return nil, fmt.Errorf("input ended before an assertion was pasted")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -181,33 +200,4 @@ func decodeB64Any(s string) ([]byte, error) {
 		}
 	}
 	return nil, fmt.Errorf("not valid base64")
-}
-
-// readLine reads one line, giving up if the context is cancelled.
-func readLine(ctx context.Context, r io.Reader) (string, error) {
-	type result struct {
-		line string
-		err  error
-	}
-	ch := make(chan result, 1)
-	go func() {
-		scanner := bufio.NewScanner(r)
-		// An assertion line is a few hundred bytes; allow plenty.
-		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-		if scanner.Scan() {
-			ch <- result{line: scanner.Text()}
-			return
-		}
-		if err := scanner.Err(); err != nil {
-			ch <- result{err: fmt.Errorf("read assertion: %w", err)}
-			return
-		}
-		ch <- result{err: fmt.Errorf("input ended before an assertion was pasted")}
-	}()
-	select {
-	case <-ctx.Done():
-		return "", ctx.Err()
-	case res := <-ch:
-		return res.line, res.err
-	}
 }

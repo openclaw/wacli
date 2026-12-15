@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -11,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"errors"
 	"github.com/mdp/qrterminal/v3"
 	appPkg "github.com/openclaw/wacli/internal/app"
 	"github.com/openclaw/wacli/internal/out"
@@ -18,6 +18,7 @@ import (
 	"github.com/openclaw/wacli/internal/wa"
 	"github.com/spf13/cobra"
 	"go.mau.fi/whatsmeow/types"
+	"sync"
 )
 
 type authOptions struct {
@@ -106,7 +107,7 @@ func resolvePasskeyAuthenticator(opts authOptions, events *out.EventWriter) (pas
 		// The browser holds the key; wacli only relays the challenge and
 		// the assertion. With --events the handoff goes out as NDJSON
 		// instead of prose, so the lifecycle stream stays parseable.
-		return &passkey.Browser{Out: os.Stderr, In: os.Stdin, Events: events}, nil
+		return &passkey.Browser{Out: os.Stderr, Lines: stdinLines(), Events: events}, nil
 	default:
 		return nil, fmt.Errorf("unknown --passkey mode %q: use off, browser or fido2", opts.passkeyMode)
 	}
@@ -165,7 +166,7 @@ func runAuth(flags *rootFlags, opts authOptions) (appPkg.SyncResult, error) {
 		OnPairCode:           authPairCodeWriter(validated.pairPhone, os.Stderr, a.Events()),
 		PasskeyAuthenticator: validated.passkeyAuth,
 		PasskeyOrigin:        opts.passkeyOrigin,
-		ConfirmPasskeyCode:   authPasskeyConfirmer(os.Stderr, os.Stdin, a.Events()),
+		ConfirmPasskeyCode:   authPasskeyConfirmer(os.Stderr, stdinLines(), a.Events()),
 		MaxMessages:          maxMessages,
 		MaxDBSizeBytes:       maxDBSize,
 		WarnNoLimits:         true,
@@ -317,7 +318,7 @@ func authPairCodeWriter(phone string, stderr io.Writer, events *out.EventWriter)
 // Returning false stops linking before the pairing material is sent, so this
 // is the user's last chance to reject a code that does not match. It reads a
 // line rather than a key press: the answer has to be deliberate.
-func authPasskeyConfirmer(stderr io.Writer, in io.Reader, events *out.EventWriter) func(context.Context, string) (bool, error) {
+func authPasskeyConfirmer(stderr io.Writer, lines *passkey.LineReader, events *out.EventWriter) func(context.Context, string) (bool, error) {
 	return func(ctx context.Context, code string) (bool, error) {
 		if events.Enabled() {
 			_ = events.Emit("passkey_code", map[string]any{
@@ -330,9 +331,13 @@ func authPasskeyConfirmer(stderr io.Writer, in io.Reader, events *out.EventWrite
 			fmt.Fprint(stderr, "Do they match? [y/N]: ")
 		}
 
-		answer, err := readConfirmLine(ctx, in)
+		answer, err := lines.ReadLine(ctx)
+		if errors.Is(err, passkey.ErrInputEnded) {
+			// No input at all: a refusal, never an acceptance.
+			return false, nil
+		}
 		if err != nil {
-			return false, err
+			return false, fmt.Errorf("read confirmation: %w", err)
 		}
 		switch strings.ToLower(strings.TrimSpace(answer)) {
 		case "y", "yes":
@@ -343,34 +348,12 @@ func authPasskeyConfirmer(stderr io.Writer, in io.Reader, events *out.EventWrite
 	}
 }
 
-// readConfirmLine reads one line, giving up if the context is cancelled so a
-// signal still ends the wait.
-func readConfirmLine(ctx context.Context, in io.Reader) (string, error) {
-	type result struct {
-		line string
-		err  error
-	}
-	ch := make(chan result, 1)
-	go func() {
-		scanner := bufio.NewScanner(in)
-		if scanner.Scan() {
-			ch <- result{line: scanner.Text()}
-			return
-		}
-		if err := scanner.Err(); err != nil {
-			ch <- result{err: fmt.Errorf("read confirmation: %w", err)}
-			return
-		}
-		// No input at all: treat it as a refusal, never as acceptance.
-		ch <- result{line: ""}
-	}()
-	select {
-	case <-ctx.Done():
-		return "", ctx.Err()
-	case res := <-ch:
-		return res.line, res.err
-	}
-}
+// stdinLines is the one reader every passkey prompt in this process shares,
+// so a prompt that WhatsApp closed cannot leave a reader behind that takes
+// the answer meant for the next one.
+var stdinLines = sync.OnceValue(func() *passkey.LineReader {
+	return passkey.NewLineReader(os.Stdin)
+})
 
 func newAuthStatusCmd(flags *rootFlags) *cobra.Command {
 	return &cobra.Command{

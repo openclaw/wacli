@@ -319,10 +319,37 @@ func (c *Client) Connect(ctx context.Context, opts ConnectOptions) error {
 // authenticator is configured.
 func waitForPairing(ctx context.Context, cli *whatsmeow.Client, opts ConnectOptions, qrChan <-chan whatsmeow.QRChannelItem, pairFailure <-chan struct{}, pairPhone func() (string, error)) error {
 	pairCodeRequested := false
+	// A passkey prompt waits on the user, so it runs beside this loop: the
+	// loop keeps reading the channel and a timeout or disconnect from
+	// WhatsApp still ends the attempt. Ending the attempt, or a new challenge
+	// replacing the old one, cancels the prompt and waits for it to stop
+	// reading input before anything else is asked.
+	var prompt *pairingPrompt
+	stopPrompt := func() {
+		if prompt != nil {
+			prompt.stop()
+			prompt = nil
+		}
+	}
+	defer stopPrompt()
+	startPrompt := func(run func(context.Context) error) {
+		stopPrompt()
+		prompt = startPairingPrompt(ctx, run)
+	}
 	for {
+		var promptDone <-chan error
+		if prompt != nil {
+			promptDone = prompt.done
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case err := <-promptDone:
+			prompt.finished()
+			prompt = nil
+			if err != nil {
+				return err
+			}
 		case <-pairFailure:
 			return fmt.Errorf("phone pairing failed; run `wacli auth --phone NUMBER` again for a new code, or use `wacli auth` to pair by QR")
 		case evt, ok := <-qrChan:
@@ -351,19 +378,51 @@ func waitForPairing(ctx context.Context, cli *whatsmeow.Client, opts ConnectOpti
 			case evt == whatsmeow.QRChannelSuccess:
 				return nil
 			case evt.Event == whatsmeow.QRChannelEventPasskeyRequest && opts.PasskeyAuthenticator != nil:
-				if err := answerPasskeyChallenge(ctx, cli, opts, evt.PasskeyRequest); err != nil {
-					return err
-				}
+				req := evt.PasskeyRequest
+				startPrompt(func(pctx context.Context) error {
+					return answerPasskeyChallenge(pctx, cli, opts, req)
+				})
 			case evt.Event == whatsmeow.QRChannelEventPasskeyResponse && opts.PasskeyAuthenticator != nil:
-				if err := confirmPasskeyLinking(ctx, cli, opts, evt.PasskeyConfirmation); err != nil {
-					return err
-				}
+				confirmation := evt.PasskeyConfirmation
+				startPrompt(func(pctx context.Context) error {
+					return confirmPasskeyLinking(pctx, cli, opts, confirmation)
+				})
 			default:
 				if err := qrChannelEventError(evt, opts.PairPhoneNumber != ""); err != nil {
 					return err
 				}
 			}
 		}
+	}
+}
+
+// pairingPrompt is one passkey prompt running beside the pairing loop.
+type pairingPrompt struct {
+	cancel context.CancelFunc
+	done   chan error
+	ended  bool
+}
+
+func startPairingPrompt(ctx context.Context, run func(context.Context) error) *pairingPrompt {
+	pctx, cancel := context.WithCancel(ctx)
+	p := &pairingPrompt{cancel: cancel, done: make(chan error, 1)}
+	go func() { p.done <- run(pctx) }()
+	return p
+}
+
+// finished records that the loop has taken the prompt's result.
+func (p *pairingPrompt) finished() {
+	p.ended = true
+	p.cancel()
+}
+
+// stop cancels the prompt and waits until it has returned, so its input
+// read has ended before the next prompt or a retry asks for input.
+func (p *pairingPrompt) stop() {
+	p.cancel()
+	if !p.ended {
+		<-p.done
+		p.ended = true
 	}
 }
 

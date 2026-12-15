@@ -82,7 +82,7 @@ func TestResolvePasskeyAuthenticatorBrowser(t *testing.T) {
 		}
 		// The bridge must have a terminal both ways, or it cannot show the
 		// snippet or read the assertion back.
-		if bridge.Out == nil || bridge.In == nil {
+		if bridge.Out == nil || bridge.Lines == nil {
 			t.Errorf("mode %q left the bridge without a terminal", mode)
 		}
 	}
@@ -110,7 +110,7 @@ func TestPasskeyConfirmerNeedsADeliberateYes(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(strings.TrimSpace(tc.answer), func(t *testing.T) {
 			var stderr bytes.Buffer
-			confirm := authPasskeyConfirmer(&stderr, strings.NewReader(tc.answer),
+			confirm := authPasskeyConfirmer(&stderr, passkey.NewLineReader(strings.NewReader(tc.answer)),
 				out.NewEventWriter(io.Discard, false))
 			got, err := confirm(context.Background(), "ABCD-EFGH")
 			if err != nil {
@@ -129,7 +129,7 @@ func TestPasskeyConfirmerNeedsADeliberateYes(t *testing.T) {
 // TestPasskeyConfirmerEmitsEventInsteadOfPrompt keeps --events parseable.
 func TestPasskeyConfirmerEmitsEventInsteadOfPrompt(t *testing.T) {
 	var stderr, stream bytes.Buffer
-	confirm := authPasskeyConfirmer(&stderr, strings.NewReader("y\n"),
+	confirm := authPasskeyConfirmer(&stderr, passkey.NewLineReader(strings.NewReader("y\n")),
 		out.NewEventWriter(&stream, true))
 	got, err := confirm(context.Background(), "ABCD-EFGH")
 	if err != nil {
@@ -157,7 +157,7 @@ func TestPasskeyConfirmerEmitsEventInsteadOfPrompt(t *testing.T) {
 func TestPasskeyConfirmerStopsOnCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	confirm := authPasskeyConfirmer(io.Discard, strings.NewReader(""),
+	confirm := authPasskeyConfirmer(io.Discard, passkey.NewLineReader(strings.NewReader("")),
 		out.NewEventWriter(io.Discard, false))
 	if _, err := confirm(ctx, "ABCD-EFGH"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("error = %v, want context.Canceled", err)
