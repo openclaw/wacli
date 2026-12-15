@@ -43,7 +43,8 @@ func (f *FIDO2) tokenBin() string {
 	return "fido2-token"
 }
 
-// Devices lists the hidraw paths of attached FIDO2 tokens.
+// Devices lists the identifiers of attached FIDO2 tokens, as fido2-token
+// prints them: a hidraw path on Linux, an ioreg:// URL on macOS.
 func (f *FIDO2) Devices(ctx context.Context) ([]string, error) {
 	out, err := exec.CommandContext(ctx, f.tokenBin(), "-L").Output()
 	if err != nil {
@@ -55,9 +56,11 @@ func (f *FIDO2) Devices(ctx context.Context) ([]string, error) {
 		if line == "" {
 			continue
 		}
-		// Lines look like: /dev/hidraw3: vendor=0x1050, product=0x0407 (...)
-		path, _, ok := strings.Cut(line, ":")
-		if ok && strings.HasPrefix(path, "/dev/") {
+		// Lines look like "/dev/hidraw3: vendor=0x1050, product=0x0407 (...)"
+		// or "ioreg://4294971123: vendor=...". libfido2 separates the
+		// identifier with ": ", so cutting there keeps an ioreg:// URL whole.
+		path, _, ok := strings.Cut(line, ": ")
+		if path = strings.TrimSpace(path); ok && path != "" {
 			devices = append(devices, path)
 		}
 	}
@@ -104,20 +107,20 @@ func (f *FIDO2) Assert(ctx context.Context, req AssertRequest) (*AssertResult, e
 		)
 	}
 
-	// Try the server's credentials in order. A key that does not hold a
-	// credential fails the assertion, so we move on to the next.
-	var lastErr error
+	// Try the server's credentials in order. Only a key that reports it
+	// does not hold a credential moves us on to the next; any other failure
+	// (tool missing, wrong PIN, cancelled, unreadable output) is returned
+	// as it is, so the user sees what actually went wrong.
 	for _, credID := range req.CredentialIDs {
 		res, err := f.assertOne(ctx, device, req, credID)
 		if err == nil {
 			return res, nil
 		}
-		lastErr = err
+		if !errors.Is(err, errCredentialMiss) {
+			return nil, err
+		}
 	}
-	if lastErr != nil {
-		return nil, &ErrNoCredential{Backend: f.Name(), RPID: req.RPID, Asked: len(req.CredentialIDs)}
-	}
-	return nil, fmt.Errorf("fido2: no credential tried")
+	return nil, &ErrNoCredential{Backend: f.Name(), RPID: req.RPID, Asked: len(req.CredentialIDs)}
 }
 
 func (f *FIDO2) assertOne(ctx context.Context, device string, req AssertRequest, credID []byte) (*AssertResult, error) {
@@ -144,9 +147,23 @@ func (f *FIDO2) assertOne(ctx context.Context, device string, req AssertRequest,
 	cmd.Stdout = &out
 	cmd.Stderr = &errOut
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("fido2-assert: %w: %s", err, strings.TrimSpace(errOut.String()))
+		detail := strings.TrimSpace(errOut.String())
+		if isCredentialMiss(detail) {
+			return nil, fmt.Errorf("%w: %s", errCredentialMiss, detail)
+		}
+		return nil, fmt.Errorf("fido2-assert: %w: %s", err, detail)
 	}
 	return parseAssertOutput(out.Bytes(), credID)
+}
+
+// errCredentialMiss marks an assertion the key refused because it holds no
+// credential with the requested ID; only then is the next ID worth trying.
+var errCredentialMiss = errors.New("fido2-assert: key holds no such credential")
+
+// isCredentialMiss reports whether fido2-assert's stderr names libfido2's
+// no-credentials result, the CTAP2 error a key returns for an unknown ID.
+func isCredentialMiss(stderr string) bool {
+	return strings.Contains(stderr, "FIDO_ERR_NO_CREDENTIALS")
 }
 
 // parseAssertOutput reads fido2-assert's output blocks:
