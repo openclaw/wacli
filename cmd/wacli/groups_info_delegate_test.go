@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openclaw/wacli/internal/app"
 	"github.com/openclaw/wacli/internal/out"
 	"github.com/openclaw/wacli/internal/store"
 	"go.mau.fi/whatsmeow/types"
@@ -55,13 +56,41 @@ func groupInfoFixture() *types.GroupInfo {
 	}
 }
 
-func groupInfoExecutor(client *fakeGroupInfoClient, db *store.DB) sendDelegateExecutor {
+// fakeGroupInfoOwner stands in for the sync's group-info owner: it asks the
+// fake client and saves into db, or reports that the group changed while the
+// lookup was in flight. internal/app tests the real ordering.
+type fakeGroupInfoOwner struct {
+	client     *fakeGroupInfoClient
+	db         *store.DB
+	superseded bool
+}
+
+func (o *fakeGroupInfoOwner) LookupGroupInfoLive(ctx context.Context, jid types.JID) (app.LiveGroupInfo, error) {
+	info, err := lookupGroupInfo(ctx, o.client, jid)
+	if err != nil {
+		return app.LiveGroupInfo{}, err
+	}
+	if o.superseded {
+		return app.LiveGroupInfo{Info: info, StoreErr: app.ErrGroupInfoSuperseded}, nil
+	}
+	var storeErr error
+	if o.db != nil {
+		storeErr = persistGroupInfo(ctx, o.db, o.client, info)
+	}
+	return app.LiveGroupInfo{Info: info, StoreErr: storeErr}, nil
+}
+
+func groupInfoOwnerExecutor(owner *fakeGroupInfoOwner) sendDelegateExecutor {
 	return func(ctx context.Context, req sendDelegateRequest) (sendDelegateResponse, error) {
 		if req.Version != sendDelegateVersion || req.Kind != groupInfoKind {
 			return sendDelegateResponse{}, fmt.Errorf("unexpected request version=%d kind=%q", req.Version, req.Kind)
 		}
-		return executeDelegatedGroupInfo(ctx, client, db, req)
+		return executeDelegatedGroupInfo(ctx, owner, req)
 	}
+}
+
+func groupInfoExecutor(client *fakeGroupInfoClient, db *store.DB) sendDelegateExecutor {
+	return groupInfoOwnerExecutor(&fakeGroupInfoOwner{client: client, db: db})
 }
 
 func groupInfoArgs(dir string, extra ...string) []string {
@@ -227,7 +256,7 @@ func TestDelegatedGroupInfoWarnsWhenTheStoreIsNotUpdated(t *testing.T) {
 	}
 	client := &fakeGroupInfoClient{info: groupInfoFixture()}
 
-	resp, err := executeDelegatedGroupInfo(context.Background(), client, db, sendDelegateRequest{Version: sendDelegateVersion, Kind: groupInfoKind, To: testGroupJID})
+	resp, err := executeDelegatedGroupInfo(context.Background(), &fakeGroupInfoOwner{client: client, db: db}, sendDelegateRequest{Version: sendDelegateVersion, Kind: groupInfoKind, To: testGroupJID})
 	if err != nil || !resp.OK || resp.Group == nil || resp.StoreWarning == "" {
 		t.Fatalf("want the live answer plus a store warning: resp=%+v err=%v", resp, err)
 	}
@@ -237,8 +266,10 @@ func TestDelegatedGroupInfoWarnsWhenTheStoreIsNotUpdated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a failed local save must not fail the lookup: %v stderr=%q", err, stderr)
 	}
-	if !strings.Contains(stderr, "local store was not updated") {
-		t.Fatalf("stderr %q lacks the stale-store warning", stderr)
+	for _, want := range []string{"local store was not updated", "hint:", "store directory is writable", "wacli groups info --jid " + testGroupJID} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("stderr %q lacks %q", stderr, want)
+		}
 	}
 	var decoded map[string]any
 	if err := json.Unmarshal([]byte(commandStdout(stdout)), &decoded); err != nil {
@@ -246,6 +277,48 @@ func TestDelegatedGroupInfoWarnsWhenTheStoreIsNotUpdated(t *testing.T) {
 	}
 	if _, ok := decoded["store_warning"]; ok {
 		t.Fatal("the warning must stay on stderr so the JSON shape is unchanged")
+	}
+}
+
+// The running sync did not store the answer because the group changed while
+// it was in flight. The CLI still prints the live answer it got, warns on
+// stderr with a next step, and the newer stored copy stays in place.
+func TestGroupsInfoDelegatedSupersededAnswerKeepsNewerStoreAndWarns(t *testing.T) {
+	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
+	db := openGroupDelegateTestDB(t)
+	seedStaleGroupInfo(t, db)
+	before, err := db.ListGroupParticipants(testGroupJID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &fakeGroupInfoClient{info: groupInfoFixture()}
+	dir := startLockedGroupDelegate(t, groupInfoOwnerExecutor(&fakeGroupInfoOwner{client: client, db: db, superseded: true}))
+
+	stdout, stderr, err := runPresenceDelegateHelper(t, groupInfoArgs(dir, "--json"))
+	if err != nil {
+		t.Fatalf("a superseded save must not fail the lookup: %v stderr=%q", err, stderr)
+	}
+	var want bytes.Buffer
+	if err := out.WriteJSON(&want, client.info); err != nil {
+		t.Fatal(err)
+	}
+	if commandStdout(stdout) != want.String() {
+		t.Fatalf("stdout must be the live answer:\n got %q\nwant %q", commandStdout(stdout), want.String())
+	}
+	for _, want := range []string{"group changed while this lookup was in flight", "hint:", "wacli groups info --jid " + testGroupJID} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("stderr %q lacks %q", stderr, want)
+		}
+	}
+	if strings.Contains(stderr, "store directory is writable") {
+		t.Fatalf("a superseded save is not a store failure: %q", stderr)
+	}
+	after, err := db.ListGroupParticipants(testGroupJID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before, after) {
+		t.Fatal("superseded answer changed the stored participants")
 	}
 }
 

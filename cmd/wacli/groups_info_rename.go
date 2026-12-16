@@ -49,7 +49,8 @@ func newGroupsInfoCmd(flags *rootFlags) *cobra.Command {
 				if resp.Group == nil {
 					return fmt.Errorf("group info not found for %s", gjid.String())
 				}
-				warnGroupInfoStoreFailure(os.Stderr, resp.StoreWarning)
+				warnGroupInfoStoreFailure(os.Stderr, gjid.String(), resp.StoreWarning)
+				warnGroupInfoSuperseded(os.Stderr, gjid.String(), resp.GroupInfoSuperseded)
 				return writeGroupInfoResult(flags, resp.Group)
 			}
 			defer closeApp(a, lk)
@@ -66,7 +67,7 @@ func newGroupsInfoCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 			if err := persistGroupInfo(ctx, a.DB(), a.WA(), info); err != nil {
-				warnGroupInfoStoreFailure(os.Stderr, err.Error())
+				warnGroupInfoStoreFailure(os.Stderr, gjid.String(), err.Error())
 			}
 			return writeGroupInfoResult(flags, info)
 		},

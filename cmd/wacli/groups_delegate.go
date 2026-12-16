@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 
+	"github.com/openclaw/wacli/internal/app"
 	"github.com/openclaw/wacli/internal/out"
 	"github.com/openclaw/wacli/internal/store"
 	"github.com/openclaw/wacli/internal/wa"
@@ -179,11 +181,19 @@ func lookupGroupInfo(ctx context.Context, client groupInfoClient, gjid types.JID
 	return info, nil
 }
 
+// liveGroupInfoOwner is the running sync's group-info owner. It fetches the
+// group live, never from its reuse cache, and stores the answer in the same
+// order as group-change invalidation, so a reply that was in flight across a
+// change cannot overwrite the newer stored roster.
+type liveGroupInfoOwner interface {
+	LookupGroupInfoLive(context.Context, types.JID) (app.LiveGroupInfo, error)
+}
+
 // executeDelegatedGroupInfo runs `groups info` on the follow process, which
 // owns the store lock and the connected session. It is a lookup: like
 // profile picture-info it skips the send queue and pacing (see
 // handleSendDelegateConn) but keeps the caller's deadline.
-func executeDelegatedGroupInfo(ctx context.Context, client groupInfoClient, db *store.DB, req sendDelegateRequest) (sendDelegateResponse, error) {
+func executeDelegatedGroupInfo(ctx context.Context, owner liveGroupInfoOwner, req sendDelegateRequest) (sendDelegateResponse, error) {
 	if strings.TrimSpace(req.To) == "" {
 		return sendDelegateResponse{}, fmt.Errorf("--jid is required")
 	}
@@ -191,28 +201,41 @@ func executeDelegatedGroupInfo(ctx context.Context, client groupInfoClient, db *
 	if err != nil {
 		return sendDelegateResponse{}, err
 	}
-	info, err := lookupGroupInfo(ctx, client, gjid)
+	live, err := owner.LookupGroupInfoLive(ctx, gjid)
 	if err != nil {
 		return sendDelegateResponse{}, err
 	}
-	resp := sendDelegateResponse{OK: true, To: gjid.String(), Group: info}
-	// A failed save does not fail the lookup; the caller warns that the
-	// local copy may be stale.
-	if db != nil {
-		if err := persistGroupInfo(ctx, db, client, info); err != nil {
-			resp.StoreWarning = err.Error()
-		}
+	resp := sendDelegateResponse{OK: true, To: gjid.String(), Group: live.Info}
+	// An answer that was not stored still answers the lookup; the caller
+	// warns that the local copy was not updated.
+	switch {
+	case errors.Is(live.StoreErr, app.ErrGroupInfoSuperseded):
+		resp.GroupInfoSuperseded = true
+	case live.StoreErr != nil:
+		resp.StoreWarning = live.StoreErr.Error()
 	}
 	return resp, nil
 }
 
 // warnGroupInfoStoreFailure reports that the live answer was printed but the
-// local copy could not be updated, so offline reads may still be stale.
-func warnGroupInfoStoreFailure(w io.Writer, msg string) {
+// local copy could not be updated, so offline reads may still be stale, and
+// says what to do next.
+func warnGroupInfoStoreFailure(w io.Writer, jid, msg string) {
 	if msg == "" {
 		return
 	}
 	fmt.Fprintf(w, "warning: group info fetched but the local store was not updated: %s\n", msg)
+	fmt.Fprintf(w, "hint: offline reads such as `wacli groups participants list` may be stale; check that the store directory is writable and has free disk space, then run `wacli groups info --jid %s` again\n", jid)
+}
+
+// warnGroupInfoSuperseded reports a delegated answer that the running sync
+// did not store because the group changed while it was in flight.
+func warnGroupInfoSuperseded(w io.Writer, jid string, superseded bool) {
+	if !superseded {
+		return
+	}
+	fmt.Fprintf(w, "warning: the group changed while this lookup was in flight; the running sync kept its newer local copy and the output above may already be outdated\n")
+	fmt.Fprintf(w, "hint: run `wacli groups info --jid %s` again for the current state\n", jid)
 }
 
 // explainGroupDelegateError turns an older daemon's rejection into the action to take.

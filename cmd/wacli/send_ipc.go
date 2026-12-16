@@ -104,36 +104,39 @@ type sendDelegateRequest struct {
 }
 
 type sendDelegateResponse struct {
-	Health         *syncHealthResult    `json:"health,omitempty"`
-	OK             bool                 `json:"ok"`
-	Error          string               `json:"error,omitempty"`
-	ErrorCode      string               `json:"error_code,omitempty"`
-	ProfilePicture *profilePictureInfo  `json:"profile_picture,omitempty"`
-	Sent           bool                 `json:"sent,omitempty"`
-	To             string               `json:"to,omitempty"`
-	ID             string               `json:"id,omitempty"`
-	Target         string               `json:"target,omitempty"`
-	Reaction       string               `json:"reaction,omitempty"`
-	Question       string               `json:"question,omitempty"`
-	Options        []string             `json:"options,omitempty"`
-	Selected       []string             `json:"selected,omitempty"`
-	SelectedOption *selectOption        `json:"selected_option,omitempty"`
-	File           map[string]string    `json:"file,omitempty"`
-	StoreWarning   string               `json:"store_warning,omitempty"`
-	PreviewWarning string               `json:"preview_warning,omitempty"`
-	ThumbWarning   string               `json:"thumbnail_warning,omitempty"`
-	VoiceWarning   string               `json:"voice_warning,omitempty"`
-	ReactWarning   string               `json:"reaction_warning,omitempty"`
-	Chat           string               `json:"chat,omitempty"`
-	Action         string               `json:"action,omitempty"`
-	Receipts       *int                 `json:"receipts,omitempty"`
-	ReceiptType    string               `json:"receipt_type,omitempty"`
-	Contacts       []contactCheckResult `json:"contacts,omitempty"`
-	Contact        *contactSaveResult   `json:"contact,omitempty"`
-	Presence       *app.PresenceState   `json:"presence,omitempty"`
-	Media          *mediaDownloadResult `json:"media,omitempty"`
-	Group          *types.GroupInfo     `json:"group,omitempty"`
-	Link           string               `json:"link,omitempty"`
+	Health         *syncHealthResult   `json:"health,omitempty"`
+	OK             bool                `json:"ok"`
+	Error          string              `json:"error,omitempty"`
+	ErrorCode      string              `json:"error_code,omitempty"`
+	ProfilePicture *profilePictureInfo `json:"profile_picture,omitempty"`
+	Sent           bool                `json:"sent,omitempty"`
+	To             string              `json:"to,omitempty"`
+	ID             string              `json:"id,omitempty"`
+	Target         string              `json:"target,omitempty"`
+	Reaction       string              `json:"reaction,omitempty"`
+	Question       string              `json:"question,omitempty"`
+	Options        []string            `json:"options,omitempty"`
+	Selected       []string            `json:"selected,omitempty"`
+	SelectedOption *selectOption       `json:"selected_option,omitempty"`
+	File           map[string]string   `json:"file,omitempty"`
+	StoreWarning   string              `json:"store_warning,omitempty"`
+	// GroupInfoSuperseded marks a delegated group info answer that the sync
+	// did not store because the group changed while it was in flight.
+	GroupInfoSuperseded bool                 `json:"group_info_superseded,omitempty"`
+	PreviewWarning      string               `json:"preview_warning,omitempty"`
+	ThumbWarning        string               `json:"thumbnail_warning,omitempty"`
+	VoiceWarning        string               `json:"voice_warning,omitempty"`
+	ReactWarning        string               `json:"reaction_warning,omitempty"`
+	Chat                string               `json:"chat,omitempty"`
+	Action              string               `json:"action,omitempty"`
+	Receipts            *int                 `json:"receipts,omitempty"`
+	ReceiptType         string               `json:"receipt_type,omitempty"`
+	Contacts            []contactCheckResult `json:"contacts,omitempty"`
+	Contact             *contactSaveResult   `json:"contact,omitempty"`
+	Presence            *app.PresenceState   `json:"presence,omitempty"`
+	Media               *mediaDownloadResult `json:"media,omitempty"`
+	Group               *types.GroupInfo     `json:"group,omitempty"`
+	Link                string               `json:"link,omitempty"`
 }
 
 type sendDelegateExecutor func(context.Context, sendDelegateRequest) (sendDelegateResponse, error)
@@ -418,7 +421,7 @@ func executeDelegatedSend(parent context.Context, a *app.App, req sendDelegateRe
 		return executeProfilePictureInfo(ctx, a.WA(), req), nil
 	case groupInfoKind:
 		// A lookup, not a chat write: it skips the send queue and pacing.
-		return executeDelegatedGroupInfo(ctx, a.WA(), a.DB(), req)
+		return executeDelegatedGroupInfo(ctx, a, req)
 	case sendStatusKind:
 		return executeDelegatedStatus(ctx, a, req)
 	case mediaDownloadKind:
