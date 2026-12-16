@@ -155,7 +155,14 @@ func TestDelegatedGroupInfoReplacesStoredParticipants(t *testing.T) {
 
 func TestGroupsInfoRejectsNonGroupJIDBeforeDelegating(t *testing.T) {
 	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
-	for name, jid := range map[string]string{"user": "15550000001@s.whatsapp.net", "garbage": "not a jid@"} {
+	for name, jid := range map[string]string{
+		"user":            "15550000001@s.whatsapp.net",
+		"garbage":         "not a jid@",
+		"bare server":     "g.us",
+		"no identifier":   "@g.us",
+		"extra at":        "120363000000000001@g.us@extra",
+		"bare identifier": "120363000000000001",
+	} {
 		t.Run(name, func(t *testing.T) {
 			client := &fakeGroupInfoClient{info: groupInfoFixture()}
 			received := make(chan string, 4)

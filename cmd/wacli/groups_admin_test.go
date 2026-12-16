@@ -36,6 +36,14 @@ func TestParseGroupJIDRejectsNonGroup(t *testing.T) {
 	}
 }
 
+func TestParseGroupJIDRejectsMalformedTargets(t *testing.T) {
+	for _, raw := range []string{"g.us", "@g.us", " @g.us ", "120363000000000001", "120363000000000001@g.us@extra", "@@g.us"} {
+		if jid, err := parseGroupJID(raw); err == nil {
+			t.Fatalf("parseGroupJID(%q) = %s, want an error", raw, jid)
+		}
+	}
+}
+
 func TestParseGroupUserJIDsAcceptsPhonesAndJIDs(t *testing.T) {
 	jids, err := parseGroupUserJIDs([]string{"+1 (234) 567-8900", "111@s.whatsapp.net"})
 	if err != nil {
