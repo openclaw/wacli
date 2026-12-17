@@ -200,9 +200,6 @@ type ConnectOptions struct {
 	// requires a passkey to finish linking. Left nil, wacli fails closed on
 	// a passkey challenge, as it did before passkey support existed.
 	PasskeyAuthenticator passkey.Authenticator
-	// PasskeyOrigin overrides the WebAuthn origin wacli claims. Empty uses
-	// passkey.DefaultOrigin.
-	PasskeyOrigin string
 	// ConfirmPasskeyCode shows the linking confirmation code and returns
 	// whether the user accepted it as matching their phone.
 	//
@@ -432,7 +429,7 @@ func answerPasskeyChallenge(ctx context.Context, cli *whatsmeow.Client, opts Con
 	if req == nil || req.PublicKey == nil {
 		return fmt.Errorf("passkey challenge arrived without a public key request")
 	}
-	resp, err := passkey.Respond(ctx, opts.PasskeyAuthenticator, req.PublicKey, opts.PasskeyOrigin)
+	resp, err := passkey.Respond(ctx, opts.PasskeyAuthenticator, req.PublicKey)
 	if err != nil {
 		return fmt.Errorf("sign passkey challenge: %w", err)
 	}

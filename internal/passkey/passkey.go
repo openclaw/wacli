@@ -8,10 +8,10 @@
 //
 // IMPORTANT LIMITATION: WebAuthn private keys never leave the authenticator
 // that created them. This package can only sign with a credential whose key
-// material is reachable from this machine - a FIDO2 security key, or the
-// software authenticator below. A passkey created inside the WhatsApp phone
-// app (or in Chrome's / Google Password Manager's store) cannot be used here,
-// because its private key is not exportable. See docs/passkey.md.
+// material something on this machine can use. The supported route is a browser
+// (Browser), which can use a passkey in Google Password Manager or iCloud
+// Keychain. A passkey held only in the phone's keystore cannot be used here.
+// See docs/passkey.md.
 package passkey
 
 import (
@@ -34,8 +34,7 @@ const DefaultOrigin = "https://web.whatsapp.com"
 // Authenticator signs a WebAuthn assertion over the given client data hash.
 //
 // rpID and credentialIDs come from the server's challenge. An implementation
-// must pick a credential it actually holds; it returns ErrNoCredential if it
-// holds none of them.
+// must pick a credential it actually holds, or return an error.
 type Authenticator interface {
 	// Name identifies the backend in log and error messages.
 	Name() string
@@ -61,8 +60,7 @@ type AssertRequest struct {
 
 // AssertResult is what an Authenticator signed.
 type AssertResult struct {
-	// AuthenticatorData is the raw WebAuthn authenticator data, with any
-	// CBOR byte-string wrapper already stripped.
+	// AuthenticatorData is the raw WebAuthn authenticator data.
 	AuthenticatorData []byte
 	Signature         []byte
 	CredentialID      []byte
@@ -72,23 +70,6 @@ type AssertResult struct {
 	// client data instead of signing the hash it was given. Respond then
 	// forwards these bytes, because they are what was signed.
 	ClientDataJSON []byte
-}
-
-// ErrNoCredential reports that the authenticator holds none of the credentials
-// the server asked for. It is the expected failure for a passkey that lives on
-// a phone or in a browser's password manager.
-type ErrNoCredential struct {
-	Backend string
-	RPID    string
-	Asked   int
-}
-
-func (e *ErrNoCredential) Error() string {
-	return fmt.Sprintf(
-		"%s holds none of the %d credential(s) WhatsApp asked for (relying party %q); "+
-			"the passkey's private key is not on this machine",
-		e.Backend, e.Asked, e.RPID,
-	)
 }
 
 // ClientData is the WebAuthn client data wacli signs over. Field order matters
@@ -126,14 +107,14 @@ func BuildClientData(challenge []byte, origin string) ([]byte, [32]byte, error) 
 
 // Respond turns a server challenge into the response whatsmeow sends back via
 // Client.SendPasskeyResponse.
-func Respond(ctx context.Context, auth Authenticator, pub *types.WebAuthnPublicKey, origin string) (*types.WebAuthnResponse, error) {
+func Respond(ctx context.Context, auth Authenticator, pub *types.WebAuthnPublicKey) (*types.WebAuthnResponse, error) {
 	if auth == nil {
 		return nil, fmt.Errorf("no passkey authenticator configured")
 	}
 	if pub == nil {
 		return nil, fmt.Errorf("passkey challenge is missing")
 	}
-	clientDataJSON, clientDataHash, err := BuildClientData(pub.Challenge, origin)
+	clientDataJSON, clientDataHash, err := BuildClientData(pub.Challenge, DefaultOrigin)
 	if err != nil {
 		return nil, err
 	}
@@ -200,37 +181,4 @@ func verifyClientData(raw, challenge []byte) error {
 		return fmt.Errorf("answers a different challenge")
 	}
 	return nil
-}
-
-// unwrapCBORByteString strips a CBOR major-type-2 (byte string) header, which
-// libfido2 puts around authenticator data. WebAuthn wants the raw bytes.
-// Input that is not a CBOR byte string is returned unchanged.
-func unwrapCBORByteString(b []byte) []byte {
-	if len(b) == 0 {
-		return b
-	}
-	major := b[0] >> 5
-	if major != 2 {
-		return b
-	}
-	info := b[0] & 0x1f
-	var hdr int
-	var n int
-	switch {
-	case info < 24:
-		hdr, n = 1, int(info)
-	case info == 24 && len(b) >= 2:
-		hdr, n = 2, int(b[1])
-	case info == 25 && len(b) >= 3:
-		hdr, n = 3, int(b[1])<<8|int(b[2])
-	case info == 26 && len(b) >= 5:
-		hdr, n = 5, int(b[1])<<24|int(b[2])<<16|int(b[3])<<8|int(b[4])
-	default:
-		return b
-	}
-	if n != len(b)-hdr {
-		// Not a single self-contained byte string; leave it alone.
-		return b
-	}
-	return b[hdr:]
 }

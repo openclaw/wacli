@@ -67,7 +67,6 @@ type SyncOptions struct {
 	// PasskeyAuthenticator signs WhatsApp's WebAuthn challenge when the
 	// account requires a passkey to finish linking. Nil fails closed.
 	PasskeyAuthenticator passkey.Authenticator
-	PasskeyOrigin        string
 	// ConfirmPasskeyCode asks the user whether the linking code matches
 	// their phone. Nil refuses the confirmation rather than sending it.
 	ConfirmPasskeyCode  func(context.Context, string) (bool, error)
@@ -281,7 +280,6 @@ func (a *App) connectForSync(ctx context.Context, opts SyncOptions) error {
 		PairPhoneNumber:                  opts.PairPhoneNumber,
 		OnPairCode:                       opts.OnPairCode,
 		PasskeyAuthenticator:             opts.PasskeyAuthenticator,
-		PasskeyOrigin:                    opts.PasskeyOrigin,
 		ConfirmPasskeyCode:               opts.ConfirmPasskeyCode,
 		SuppressInitialAvailablePresence: !opts.PresenceMode.SendsAvailablePresence(),
 		// Only detach for already-authenticated sync, not for auth

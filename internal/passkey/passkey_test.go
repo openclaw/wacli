@@ -72,7 +72,7 @@ func TestRespondProducesVerifiableAssertion(t *testing.T) {
 		}},
 	}
 
-	resp, err := Respond(context.Background(), soft, pub, "")
+	resp, err := Respond(context.Background(), soft, pub)
 	if err != nil {
 		t.Fatalf("Respond: %v", err)
 	}
@@ -130,7 +130,7 @@ func TestSoftRefusesUnknownCredential(t *testing.T) {
 			Type: "public-key",
 		}},
 	}
-	_, err := Respond(context.Background(), soft, pub, "")
+	_, err := Respond(context.Background(), soft, pub)
 	if err == nil {
 		t.Fatal("expected a refusal for a credential we do not hold")
 	}
@@ -173,63 +173,6 @@ func TestSoftSignCountIncrements(t *testing.T) {
 	}
 	if slices.Equal(first.AuthenticatorData[33:], second.AuthenticatorData[33:]) {
 		t.Error("signature counter did not advance")
-	}
-}
-
-func TestUnwrapCBORByteString(t *testing.T) {
-	payload := make([]byte, 37)
-	for i := range payload {
-		payload[i] = byte(i)
-	}
-	cases := []struct {
-		name string
-		in   []byte
-		want []byte
-	}{
-		{"raw authdata is untouched", payload, payload},
-		{"short header", append([]byte{0x40 | 5}, payload[:5]...), payload[:5]},
-		{"one byte length", append([]byte{0x58, 37}, payload...), payload},
-		{"two byte length", append([]byte{0x59, 0x00, 37}, payload...), payload},
-		{"length mismatch left alone", []byte{0x58, 99, 0x01}, []byte{0x58, 99, 0x01}},
-		{"empty", nil, nil},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := unwrapCBORByteString(tc.in); !slices.Equal(got, tc.want) {
-				t.Errorf("got %x, want %x", got, tc.want)
-			}
-		})
-	}
-}
-
-func TestParseAssertOutput(t *testing.T) {
-	authData := make([]byte, 37)
-	authData[32] = 0x05
-	sig := []byte("signature-bytes")
-	credID := []byte("credential-id")
-	std := base64.StdEncoding
-	out := "deadbeef\n" + "web.whatsapp.com\n" +
-		std.EncodeToString(append([]byte{0x58, 37}, authData...)) + "\n" +
-		std.EncodeToString(sig) + "\n"
-
-	res, err := parseAssertOutput([]byte(out), credID)
-	if err != nil {
-		t.Fatalf("parseAssertOutput: %v", err)
-	}
-	if !slices.Equal(res.AuthenticatorData, authData) {
-		t.Error("CBOR wrapper was not stripped from authenticator data")
-	}
-	if !slices.Equal(res.Signature, sig) {
-		t.Error("signature mismatch")
-	}
-	if !slices.Equal(res.CredentialID, credID) {
-		t.Error("credential id mismatch")
-	}
-}
-
-func TestParseAssertOutputTooShort(t *testing.T) {
-	if _, err := parseAssertOutput([]byte("one\ntwo\n"), nil); err == nil {
-		t.Fatal("expected an error for truncated output")
 	}
 }
 

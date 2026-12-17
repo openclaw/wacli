@@ -74,7 +74,7 @@ func TestBrowserBridgeForwardsBrowserClientData(t *testing.T) {
 			ID:   jsonbytes.UnpaddedURLBytes(credID),
 			Type: "public-key",
 		}},
-	}, "")
+	})
 	if err != nil {
 		t.Fatalf("Respond: %v", err)
 	}
@@ -122,7 +122,7 @@ func TestBrowserBridgeRejectsWrongChallenge(t *testing.T) {
 		AllowCredentials: []types.AllowedCredential{{
 			ID: jsonbytes.UnpaddedURLBytes(credID),
 		}},
-	}, "")
+	})
 	if err == nil {
 		t.Fatal("a replayed assertion should be refused")
 	}

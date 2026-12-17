@@ -28,43 +28,20 @@ func TestResolvePasskeyAuthenticatorDefaultsOff(t *testing.T) {
 	}
 }
 
-func TestResolvePasskeyAuthenticatorFIDO2(t *testing.T) {
-	auth, err := resolvePasskeyAuthenticator(authOptions{
-		passkeyMode:   "fido2",
-		passkeyDevice: "/dev/hidraw9",
-		passkeyPIN:    true,
-	}, nil)
-	if err != nil {
-		t.Fatalf("resolve: %v", err)
-	}
-	key, ok := auth.(*passkey.FIDO2)
-	if !ok {
-		t.Fatalf("got %T, want *passkey.FIDO2", auth)
-	}
-	if key.Device != "/dev/hidraw9" {
-		t.Errorf("device = %q, want /dev/hidraw9", key.Device)
-	}
-	if !key.RequirePIN {
-		t.Error("RequirePIN not carried through")
-	}
-}
-
 func TestResolvePasskeyAuthenticatorRejectsUnknownMode(t *testing.T) {
-	_, err := resolvePasskeyAuthenticator(authOptions{passkeyMode: "yubikey"}, nil)
+	_, err := resolvePasskeyAuthenticator(authOptions{passkeyMode: "fido2"}, nil)
 	if err == nil {
 		t.Fatal("expected an error for an unknown mode")
 	}
-	if !strings.Contains(err.Error(), "off, browser or fido2") {
+	if !strings.Contains(err.Error(), "off or browser") {
 		t.Errorf("error %q should list the valid modes", err)
 	}
 }
 
 func TestAuthPasskeyFlagsRegistered(t *testing.T) {
 	cmd := newAuthCmd(&rootFlags{})
-	for _, name := range []string{"passkey", "passkey-device", "passkey-origin", "passkey-pin"} {
-		if cmd.Flags().Lookup(name) == nil {
-			t.Errorf("flag --%s is not registered", name)
-		}
+	if cmd.Flags().Lookup("passkey") == nil {
+		t.Fatal("flag --passkey is not registered")
 	}
 	if got := cmd.Flags().Lookup("passkey").DefValue; got != "off" {
 		t.Errorf("--passkey default = %q, want off", got)

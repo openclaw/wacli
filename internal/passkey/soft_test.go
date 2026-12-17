@@ -233,3 +233,20 @@ func buildAuthenticatorData(rpID string, signCount uint32, userVerified bool) []
 func RPIDHash(rpID string) [32]byte {
 	return sha256.Sum256([]byte(rpID))
 }
+
+// ErrNoCredential reports that the authenticator holds none of the credentials
+// the server asked for. It is the expected failure for a passkey that lives on
+// a phone or in a browser's password manager.
+type ErrNoCredential struct {
+	Backend string
+	RPID    string
+	Asked   int
+}
+
+func (e *ErrNoCredential) Error() string {
+	return fmt.Sprintf(
+		"%s holds none of the %d credential(s) WhatsApp asked for (relying party %q); "+
+			"the passkey's private key is not on this machine",
+		e.Backend, e.Asked, e.RPID,
+	)
+}

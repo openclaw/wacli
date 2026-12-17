@@ -90,24 +90,6 @@ func TestBrowserBridgePrintsWhenEventsAreOff(t *testing.T) {
 	}
 }
 
-// TestFIDO2RefusesDiscoverableCredentials covers the empty-rawId regression:
-// fido2-assert reports no credential ID for a resident key, so an assertion
-// made that way would reach WhatsApp with an empty ID and fail obscurely.
-func TestFIDO2RefusesDiscoverableCredentials(t *testing.T) {
-	key := &FIDO2{Device: "/dev/hidraw9", AssertBin: "/nonexistent", TokenBin: "/nonexistent"}
-	_, err := key.Assert(context.Background(), AssertRequest{
-		RPID:           "web.whatsapp.com",
-		ClientDataHash: make([]byte, 32),
-		// No CredentialIDs: the server would accept any resident credential.
-	})
-	if err == nil {
-		t.Fatal("expected a refusal rather than an assertion with no credential id")
-	}
-	if !strings.Contains(err.Error(), "discoverable") {
-		t.Errorf("error = %v, want it to name the discoverable-credential case", err)
-	}
-}
-
 // TestSoftNarrowsPermissiveKeyFile covers the file-mode regression: os.WriteFile
 // keeps the mode of a file that already exists, so a key restored from a
 // backup could stay readable by other local users.

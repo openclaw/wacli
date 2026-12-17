@@ -32,9 +32,6 @@ type authOptions struct {
 	fullHistory    bool
 	historySizeMB  int
 	passkeyMode    string
-	passkeyDevice  string
-	passkeyOrigin  string
-	passkeyPIN     bool
 }
 
 type validatedAuthOptions struct {
@@ -86,35 +83,24 @@ func addAuthFlags(cmd *cobra.Command, opts *authOptions) {
 	cmd.Flags().IntVar(&opts.historyPerChat, "history-max-per-chat", 0, "cap the messages each chat brings while pairing (0 = no cap)")
 	cmd.Flags().BoolVar(&opts.fullHistory, "full-history", false, "ask the phone for a full history sync instead of its recent window (--history-days then sets how far back)")
 	cmd.Flags().IntVar(&opts.historySizeMB, "history-size-mb", 0, "megabytes the phone may put into the full history sync (0 = what the phone decides; needs --full-history)")
-	cmd.Flags().StringVar(&opts.passkeyMode, "passkey", "off", "authenticator to answer a WhatsApp passkey challenge with: off, browser or fido2")
-	cmd.Flags().StringVar(&opts.passkeyDevice, "passkey-device", "", "hidraw path of the FIDO2 key to use (default: the only one attached)")
-	cmd.Flags().StringVar(&opts.passkeyOrigin, "passkey-origin", passkey.DefaultOrigin, "WebAuthn origin to claim when signing")
-	cmd.Flags().BoolVar(&opts.passkeyPIN, "passkey-pin", false, "ask the FIDO2 key for a PIN even when only user presence is required")
+	cmd.Flags().StringVar(&opts.passkeyMode, "passkey", "off", "how to answer a WhatsApp passkey challenge: off or browser")
 }
 
-// resolvePasskeyAuthenticator turns the --passkey flags into an authenticator.
+// resolvePasskeyAuthenticator turns the --passkey flag into an authenticator.
 // The default, "off", keeps wacli's fail-closed behaviour on a challenge.
 func resolvePasskeyAuthenticator(opts authOptions, events *out.EventWriter) (passkey.Authenticator, error) {
 	switch strings.ToLower(strings.TrimSpace(opts.passkeyMode)) {
 	case "", "off", "none":
 		return nil, nil
-	case "fido2", "key", "hardware":
-		return &FIDO2Authenticator{
-			Device:     opts.passkeyDevice,
-			RequirePIN: opts.passkeyPIN,
-		}, nil
 	case "browser", "chrome", "bridge":
 		// The browser holds the key; wacli only relays the challenge and
 		// the assertion. With --events the handoff goes out as NDJSON
 		// instead of prose, so the lifecycle stream stays parseable.
 		return &passkey.Browser{Out: os.Stderr, Lines: stdinLines(), Events: events}, nil
 	default:
-		return nil, fmt.Errorf("unknown --passkey mode %q: use off, browser or fido2", opts.passkeyMode)
+		return nil, fmt.Errorf("unknown --passkey mode %q: use off or browser", opts.passkeyMode)
 	}
 }
-
-// FIDO2Authenticator is an alias kept so the flag plumbing reads clearly.
-type FIDO2Authenticator = passkey.FIDO2
 
 func runAuth(flags *rootFlags, opts authOptions) (appPkg.SyncResult, error) {
 	if err := flags.requireWritable(); err != nil {
@@ -165,7 +151,6 @@ func runAuth(flags *rootFlags, opts authOptions) (appPkg.SyncResult, error) {
 		PairPhoneNumber:      validated.pairPhone,
 		OnPairCode:           authPairCodeWriter(validated.pairPhone, os.Stderr, a.Events()),
 		PasskeyAuthenticator: validated.passkeyAuth,
-		PasskeyOrigin:        opts.passkeyOrigin,
 		ConfirmPasskeyCode:   authPasskeyConfirmer(os.Stderr, stdinLines(), a.Events()),
 		MaxMessages:          maxMessages,
 		MaxDBSizeBytes:       maxDBSize,
