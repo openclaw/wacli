@@ -15,7 +15,7 @@ var ErrInputEnded = errors.New("input ended")
 // LineReader hands lines from one input (the terminal) to whichever prompt
 // is waiting for them, so successive prompts share a single reader.
 //
-// A line only goes to a prompt that is waiting when it arrives. A line typed
+// A line only goes to a prompt that is expecting it when it arrives. A line typed
 // after its prompt was cancelled (WhatsApp closed the pairing attempt, or a
 // retry replaced the challenge) is dropped, so an answer meant for an old
 // prompt can never be taken as the answer to a new one.
@@ -66,28 +66,36 @@ func (l *LineReader) deliver(res lineResult) {
 	}
 }
 
-// ReadLine waits for the next line typed while it waits, or until ctx ends.
-func (l *LineReader) ReadLine(ctx context.Context) (string, error) {
+// Expect starts waiting for a line now and returns the function that collects
+// it. A prompt calls it before showing itself, so that a reply sent the moment
+// the prompt appears is not dropped.
+func (l *LineReader) Expect() func(context.Context) (string, error) {
 	ch := make(chan lineResult, 1)
 	l.mu.Lock()
-	if l.ended != nil {
-		err := l.ended
+	if err := l.ended; err != nil {
 		l.mu.Unlock()
-		return "", err
+		return func(context.Context) (string, error) { return "", err }
 	}
 	l.active = ch
 	l.mu.Unlock()
 	l.start.Do(func() { go l.pump() })
 
-	select {
-	case res := <-ch:
-		return res.line, res.err
-	case <-ctx.Done():
-		l.mu.Lock()
-		if l.active == ch {
-			l.active = nil
+	return func(ctx context.Context) (string, error) {
+		select {
+		case res := <-ch:
+			return res.line, res.err
+		case <-ctx.Done():
+			l.mu.Lock()
+			if l.active == ch {
+				l.active = nil
+			}
+			l.mu.Unlock()
+			return "", ctx.Err()
 		}
-		l.mu.Unlock()
-		return "", ctx.Err()
 	}
+}
+
+// ReadLine waits for the next line typed while it waits, or until ctx ends.
+func (l *LineReader) ReadLine(ctx context.Context) (string, error) {
+	return l.Expect()(ctx)
 }

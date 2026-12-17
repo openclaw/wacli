@@ -1,14 +1,14 @@
 # Passkey linking
 
-Some WhatsApp accounts now require a passkey to link a new device. On stock
-wacli that ends the attempt:
+Some WhatsApp accounts now require a passkey to link a new device. By default
+that ends the attempt:
 
 ```
 WhatsApp requires passkey verification, which wacli cannot safely complete yet
 ```
 
-This fork can complete that step, but only in one case. Read the limitation
-first, because it decides whether any of this helps you.
+With `--passkey`, `wacli auth` can complete that step, but only in one case. Read
+the limitation first, because it decides whether any of this helps you.
 
 ## The limitation
 

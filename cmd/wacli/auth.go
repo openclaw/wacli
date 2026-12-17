@@ -320,6 +320,8 @@ func authPairCodeWriter(phone string, stderr io.Writer, events *out.EventWriter)
 // line rather than a key press: the answer has to be deliberate.
 func authPasskeyConfirmer(stderr io.Writer, lines *passkey.LineReader, events *out.EventWriter) func(context.Context, string) (bool, error) {
 	return func(ctx context.Context, code string) (bool, error) {
+		// Wait before showing the code: a renderer may answer at once.
+		reply := lines.Expect()
 		if events.Enabled() {
 			_ = events.Emit("passkey_code", map[string]any{
 				"code":   code,
@@ -331,7 +333,7 @@ func authPasskeyConfirmer(stderr io.Writer, lines *passkey.LineReader, events *o
 			fmt.Fprint(stderr, "Do they match? [y/N]: ")
 		}
 
-		answer, err := lines.ReadLine(ctx)
+		answer, err := reply(ctx)
 		if errors.Is(err, passkey.ErrInputEnded) {
 			// No input at all: a refusal, never an acceptance.
 			return false, nil

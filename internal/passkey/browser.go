@@ -65,6 +65,9 @@ func (b *Browser) Assert(ctx context.Context, req AssertRequest) (*AssertResult,
 		return nil, err
 	}
 
+	// Wait before showing the prompt: a renderer may answer at once.
+	reply := b.lines().Expect()
+
 	if eventsEnabled(b.Events) {
 		// One structured event carries everything a renderer needs to put
 		// the handoff in front of the user and collect the answer.
@@ -84,7 +87,7 @@ func (b *Browser) Assert(ctx context.Context, req AssertRequest) (*AssertResult,
 		fmt.Fprintf(b.Out, "3. Approve the passkey prompt, then paste the single line it printed here and press Enter:\n")
 	}
 
-	line, err := b.lines().ReadLine(ctx)
+	line, err := reply(ctx)
 	if errors.Is(err, ErrInputEnded) {
 		return nil, fmt.Errorf("input ended before an assertion was pasted")
 	}

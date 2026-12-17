@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/openclaw/wacli/internal/out"
 	"github.com/openclaw/wacli/internal/passkey"
@@ -161,5 +162,36 @@ func TestPasskeyConfirmerStopsOnCancel(t *testing.T) {
 		out.NewEventWriter(io.Discard, false))
 	if _, err := confirm(ctx, "ABCD-EFGH"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("error = %v, want context.Canceled", err)
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+func TestPasskeyConfirmerAcceptsReplySentAsCodeIsPublished(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	lines := passkey.NewLineReader(pr)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	// An earlier prompt has already started the reader.
+	go func() { _, _ = io.WriteString(pw, "earlier\n") }()
+	if _, err := lines.ReadLine(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	events := out.NewEventWriter(writerFunc(func(p []byte) (int, error) {
+		if _, err := io.WriteString(pw, "y\n"); err != nil {
+			return 0, err
+		}
+		time.Sleep(20 * time.Millisecond) // let the reader hand the line on
+		return len(p), nil
+	}), true)
+
+	ok, err := authPasskeyConfirmer(io.Discard, lines, events)(ctx, "ABCD-1234")
+	if err != nil || !ok {
+		t.Fatalf("confirm = %v, %v; want the reply to be taken", ok, err)
 	}
 }
