@@ -265,7 +265,7 @@ func (c *Client) LeaveGroup(ctx context.Context, group types.JID) error {
 	cli := c.client
 	c.mu.Unlock()
 	if cli == nil || !cli.IsConnected() {
-		return fmt.Errorf("not connected")
+		return ErrNotConnected
 	}
 	return cli.LeaveGroup(ctx, group)
 }

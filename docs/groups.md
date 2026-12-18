@@ -58,7 +58,7 @@ wacli groups prune [--days N] [--left-only=false|--include-active] [--dry-run] [
 - `photo set` sets the picture of a group or community the account administers. The image (JPEG or PNG) is center-cropped to a square, then resized to at most 640px and sent as JPEG. `photo remove` removes it. WhatsApp announces both changes in the group.
 - `community groups` lists a community's groups live; `community link` moves an existing group the account administers into a community, and `community unlink` takes it out (the group itself stays).
 - `requests` lists, approves, or rejects pending join requests for groups with join approval enabled.
-- `leave` marks the group left locally after WhatsApp confirms.
+- `leave` marks the group left locally after WhatsApp confirms. A program can leave through a running `sync --follow` process instead, with the delegate kind `leave_group` ([chats](chats.md#blocking-a-contact-and-leaving-a-group)).
 - `prune` only deletes local group/chat/message rows from `wacli.db`. It does not leave WhatsApp groups or delete anything from WhatsApp servers.
 - `prune` defaults to groups marked left locally. `--days N` limits left-group pruning to groups left more than `N` days ago.
 - `prune --include-active --days N` also targets active groups whose last known local message is older than `N` days. Groups with no known local activity timestamp are skipped.
