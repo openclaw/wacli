@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/mdp/qrterminal/v3"
+
+	"github.com/openclaw/wacli/internal/passkey"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
 	waProto "go.mau.fi/whatsmeow/binary/proto"
@@ -194,6 +196,18 @@ type ConnectOptions struct {
 	// presence update for callers that need a quiet linked-device session.
 	// The default false preserves normal WhatsApp linked-device behavior.
 	SuppressInitialAvailablePresence bool
+	// PasskeyAuthenticator signs the WebAuthn assertion when WhatsApp
+	// requires a passkey to finish linking. Left nil, wacli fails closed on
+	// a passkey challenge, as it did before passkey support existed.
+	PasskeyAuthenticator passkey.Authenticator
+	// ConfirmPasskeyCode shows the linking confirmation code and returns
+	// whether the user accepted it as matching their phone.
+	//
+	// whatsmeow only routes a confirmation here when the user check cannot
+	// be skipped, so this is that check: returning false, or an error,
+	// stops linking before the encrypted pairing request is sent. Nil
+	// refuses the confirmation, since nobody is there to accept it.
+	ConfirmPasskeyCode func(ctx context.Context, code string) (bool, error)
 	// DetachSocket, when true, connects the websocket with a detached
 	// context so it is not closed when the caller's context is cancelled.
 	// This allows graceful shutdown to send a final PresenceUnavailable
@@ -293,17 +307,46 @@ func (c *Client) Connect(ctx context.Context, opts ConnectOptions) error {
 		return nil
 	}
 
-	return waitForPairing(ctx, opts, qrChan, pairFailure, func() (string, error) {
+	return waitForPairing(ctx, cli, opts, qrChan, pairFailure, func() (string, error) {
 		return cli.PairPhone(ctx, opts.PairPhoneNumber, true, whatsmeow.PairClientChrome, "Chrome (Linux)")
 	})
 }
 
-func waitForPairing(ctx context.Context, opts ConnectOptions, qrChan <-chan whatsmeow.QRChannelItem, pairFailure <-chan struct{}, pairPhone func() (string, error)) error {
+// cli answers passkey challenges; it may be nil when no passkey
+// authenticator is configured.
+func waitForPairing(ctx context.Context, cli *whatsmeow.Client, opts ConnectOptions, qrChan <-chan whatsmeow.QRChannelItem, pairFailure <-chan struct{}, pairPhone func() (string, error)) error {
 	pairCodeRequested := false
+	// A passkey prompt waits on the user, so it runs beside this loop: the
+	// loop keeps reading the channel and a timeout or disconnect from
+	// WhatsApp still ends the attempt. Ending the attempt, or a new challenge
+	// replacing the old one, cancels the prompt and waits for it to stop
+	// reading input before anything else is asked.
+	var prompt *pairingPrompt
+	stopPrompt := func() {
+		if prompt != nil {
+			prompt.stop()
+			prompt = nil
+		}
+	}
+	defer stopPrompt()
+	startPrompt := func(run func(context.Context) error) {
+		stopPrompt()
+		prompt = startPairingPrompt(ctx, run)
+	}
 	for {
+		var promptDone <-chan error
+		if prompt != nil {
+			promptDone = prompt.done
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case err := <-promptDone:
+			prompt.finished()
+			prompt = nil
+			if err != nil {
+				return err
+			}
 		case <-pairFailure:
 			return fmt.Errorf("phone pairing failed; run `wacli auth --phone NUMBER` again for a new code, or use `wacli auth` to pair by QR")
 		case evt, ok := <-qrChan:
@@ -331,6 +374,16 @@ func waitForPairing(ctx context.Context, opts ConnectOptions, qrChan <-chan what
 				}
 			case evt == whatsmeow.QRChannelSuccess:
 				return nil
+			case evt.Event == whatsmeow.QRChannelEventPasskeyRequest && opts.PasskeyAuthenticator != nil:
+				req := evt.PasskeyRequest
+				startPrompt(func(pctx context.Context) error {
+					return answerPasskeyChallenge(pctx, cli, opts, req)
+				})
+			case evt.Event == whatsmeow.QRChannelEventPasskeyResponse && opts.PasskeyAuthenticator != nil:
+				confirmation := evt.PasskeyConfirmation
+				startPrompt(func(pctx context.Context) error {
+					return confirmPasskeyLinking(pctx, cli, opts, confirmation)
+				})
 			default:
 				if err := qrChannelEventError(evt, opts.PairPhoneNumber != ""); err != nil {
 					return err
@@ -338,6 +391,83 @@ func waitForPairing(ctx context.Context, opts ConnectOptions, qrChan <-chan what
 			}
 		}
 	}
+}
+
+// pairingPrompt is one passkey prompt running beside the pairing loop.
+type pairingPrompt struct {
+	cancel context.CancelFunc
+	done   chan error
+	ended  bool
+}
+
+func startPairingPrompt(ctx context.Context, run func(context.Context) error) *pairingPrompt {
+	pctx, cancel := context.WithCancel(ctx)
+	p := &pairingPrompt{cancel: cancel, done: make(chan error, 1)}
+	go func() { p.done <- run(pctx) }()
+	return p
+}
+
+// finished records that the loop has taken the prompt's result.
+func (p *pairingPrompt) finished() {
+	p.ended = true
+	p.cancel()
+}
+
+// stop cancels the prompt and waits until it has returned, so its input
+// read has ended before the next prompt or a retry asks for input.
+func (p *pairingPrompt) stop() {
+	p.cancel()
+	if !p.ended {
+		<-p.done
+		p.ended = true
+	}
+}
+
+// answerPasskeyChallenge signs WhatsApp's WebAuthn challenge and sends the
+// assertion back, which is the second stage of linking.
+func answerPasskeyChallenge(ctx context.Context, cli *whatsmeow.Client, opts ConnectOptions, req *events.PairPasskeyRequest) error {
+	if req == nil || req.PublicKey == nil {
+		return fmt.Errorf("passkey challenge arrived without a public key request")
+	}
+	resp, err := passkey.Respond(ctx, opts.PasskeyAuthenticator, req.PublicKey)
+	if err != nil {
+		return fmt.Errorf("sign passkey challenge: %w", err)
+	}
+	if err := cli.SendPasskeyResponse(ctx, resp); err != nil {
+		return fmt.Errorf("send passkey response: %w", err)
+	}
+	return nil
+}
+
+// confirmPasskeyLinking asks the user whether the pairing code matches their
+// phone, and only then confirms.
+//
+// whatsmeow handles a skippable handoff itself and routes everything else
+// here, so a confirmation reaching this point is one the user still has to
+// accept. Sending it on their behalf would hand over the companion pairing
+// material before they could reject a code that does not match.
+func confirmPasskeyLinking(ctx context.Context, cli *whatsmeow.Client, opts ConnectOptions, confirmation *events.PairPasskeyConfirmation) error {
+	if confirmation == nil {
+		return fmt.Errorf("passkey confirmation arrived empty")
+	}
+	if opts.ConfirmPasskeyCode == nil {
+		return fmt.Errorf(
+			"passkey linking needs the code %s checked against your phone, "+
+				"and this session cannot ask: run `wacli auth` on a terminal",
+			confirmation.Code,
+		)
+	}
+	accepted, err := opts.ConfirmPasskeyCode(ctx, confirmation.Code)
+	if err != nil {
+		return fmt.Errorf("confirm passkey code: %w", err)
+	}
+	if !accepted {
+		return fmt.Errorf("passkey linking stopped: the code %s was not accepted", confirmation.Code)
+	}
+	if err := cli.SendPasskeyConfirmation(ctx); err != nil {
+		return fmt.Errorf("send passkey confirmation: %w", err)
+	}
+	return nil
 }
 
 func qrChannelEventError(evt whatsmeow.QRChannelItem, phonePairing bool) error {

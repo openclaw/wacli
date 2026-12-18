@@ -10,12 +10,15 @@ import (
 	"strings"
 	"time"
 
+	"errors"
 	"github.com/mdp/qrterminal/v3"
 	appPkg "github.com/openclaw/wacli/internal/app"
 	"github.com/openclaw/wacli/internal/out"
+	"github.com/openclaw/wacli/internal/passkey"
 	"github.com/openclaw/wacli/internal/wa"
 	"github.com/spf13/cobra"
 	"go.mau.fi/whatsmeow/types"
+	"sync"
 )
 
 type authOptions struct {
@@ -28,12 +31,14 @@ type authOptions struct {
 	historyPerChat int
 	fullHistory    bool
 	historySizeMB  int
+	passkeyMode    string
 }
 
 type validatedAuthOptions struct {
 	qrFormat      string
 	pairPhone     string
 	historyLimits wa.HistorySyncLimits
+	passkeyAuth   passkey.Authenticator
 }
 
 func newAuthCmd(flags *rootFlags) *cobra.Command {
@@ -78,6 +83,23 @@ func addAuthFlags(cmd *cobra.Command, opts *authOptions) {
 	cmd.Flags().IntVar(&opts.historyPerChat, "history-max-per-chat", 0, "cap the messages each chat brings while pairing (0 = no cap)")
 	cmd.Flags().BoolVar(&opts.fullHistory, "full-history", false, "ask the phone for a full history sync instead of its recent window (--history-days then sets how far back)")
 	cmd.Flags().IntVar(&opts.historySizeMB, "history-size-mb", 0, "megabytes the phone may put into the full history sync (0 = what the phone decides; needs --full-history)")
+	cmd.Flags().StringVar(&opts.passkeyMode, "passkey", "off", "how to answer a WhatsApp passkey challenge: off or browser")
+}
+
+// resolvePasskeyAuthenticator turns the --passkey flag into an authenticator.
+// The default, "off", keeps wacli's fail-closed behaviour on a challenge.
+func resolvePasskeyAuthenticator(opts authOptions, events *out.EventWriter) (passkey.Authenticator, error) {
+	switch strings.ToLower(strings.TrimSpace(opts.passkeyMode)) {
+	case "", "off", "none":
+		return nil, nil
+	case "browser", "chrome", "bridge":
+		// The browser holds the key; wacli only relays the challenge and
+		// the assertion. With --events the handoff goes out as NDJSON
+		// instead of prose, so the lifecycle stream stays parseable.
+		return &passkey.Browser{Out: os.Stderr, Lines: stdinLines(), Events: events}, nil
+	default:
+		return nil, fmt.Errorf("unknown --passkey mode %q: use off or browser", opts.passkeyMode)
+	}
 }
 
 func runAuth(flags *rootFlags, opts authOptions) (appPkg.SyncResult, error) {
@@ -118,19 +140,21 @@ func runAuth(flags *rootFlags, opts authOptions) (appPkg.SyncResult, error) {
 		fmt.Fprintln(os.Stderr, "Starting authentication…")
 	}
 	res, err := a.Sync(ctx, appPkg.SyncOptions{
-		Mode:            mode,
-		AllowQR:         true,
-		DownloadMedia:   opts.downloadMedia,
-		RefreshContacts: true,
-		RefreshGroups:   true,
-		RefreshChannels: true,
-		IdleExit:        opts.idleExit,
-		OnQRCode:        authQRWriter(validated.qrFormat, os.Stdout, os.Stderr, a.Events()),
-		PairPhoneNumber: validated.pairPhone,
-		OnPairCode:      authPairCodeWriter(validated.pairPhone, os.Stderr, a.Events()),
-		MaxMessages:     maxMessages,
-		MaxDBSizeBytes:  maxDBSize,
-		WarnNoLimits:    true,
+		Mode:                 mode,
+		AllowQR:              true,
+		DownloadMedia:        opts.downloadMedia,
+		RefreshContacts:      true,
+		RefreshGroups:        true,
+		RefreshChannels:      true,
+		IdleExit:             opts.idleExit,
+		OnQRCode:             authQRWriter(validated.qrFormat, os.Stdout, os.Stderr, a.Events()),
+		PairPhoneNumber:      validated.pairPhone,
+		OnPairCode:           authPairCodeWriter(validated.pairPhone, os.Stderr, a.Events()),
+		PasskeyAuthenticator: validated.passkeyAuth,
+		ConfirmPasskeyCode:   authPasskeyConfirmer(os.Stderr, stdinLines(), a.Events()),
+		MaxMessages:          maxMessages,
+		MaxDBSizeBytes:       maxDBSize,
+		WarnNoLimits:         true,
 	})
 	if err == nil {
 		err = authSessionError(a.StoreDir())
@@ -165,7 +189,16 @@ func validateAuthOptions(flags *rootFlags, opts authOptions) (validatedAuthOptio
 	if err != nil {
 		return validatedAuthOptions{}, err
 	}
-	return validatedAuthOptions{qrFormat: qrFormat, pairPhone: pairPhone, historyLimits: historyLimits}, nil
+	passkeyAuth, err := resolvePasskeyAuthenticator(opts, out.NewEventWriter(os.Stderr, flags.events))
+	if err != nil {
+		return validatedAuthOptions{}, err
+	}
+	return validatedAuthOptions{
+		qrFormat:      qrFormat,
+		pairPhone:     pairPhone,
+		historyLimits: historyLimits,
+		passkeyAuth:   passkeyAuth,
+	}, nil
 }
 
 // normalizeHistoryLimits checks both limits fit the pairing field before they
@@ -264,6 +297,50 @@ func authPairCodeWriter(phone string, stderr io.Writer, events *out.EventWriter)
 		fmt.Fprintln(stderr, "Enter the code above and keep this command running until authentication completes.")
 	}
 }
+
+// authPasskeyConfirmer asks whether the linking code matches the phone.
+//
+// Returning false stops linking before the pairing material is sent, so this
+// is the user's last chance to reject a code that does not match. It reads a
+// line rather than a key press: the answer has to be deliberate.
+func authPasskeyConfirmer(stderr io.Writer, lines *passkey.LineReader, events *out.EventWriter) func(context.Context, string) (bool, error) {
+	return func(ctx context.Context, code string) (bool, error) {
+		// Wait before showing the code: a renderer may answer at once.
+		reply := lines.Expect()
+		if events.Enabled() {
+			_ = events.Emit("passkey_code", map[string]any{
+				"code":   code,
+				"prompt": "Answer yes only if this code matches the one on the phone.",
+			})
+		} else {
+			fmt.Fprintf(stderr, "\nPasskey linking code: %s\n", code)
+			fmt.Fprintln(stderr, "Your phone is showing a code. Link only if they match.")
+			fmt.Fprint(stderr, "Do they match? [y/N]: ")
+		}
+
+		answer, err := reply(ctx)
+		if errors.Is(err, passkey.ErrInputEnded) {
+			// No input at all: a refusal, never an acceptance.
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("read confirmation: %w", err)
+		}
+		switch strings.ToLower(strings.TrimSpace(answer)) {
+		case "y", "yes":
+			return true, nil
+		default:
+			return false, nil
+		}
+	}
+}
+
+// stdinLines is the one reader every passkey prompt in this process shares,
+// so a prompt that WhatsApp closed cannot leave a reader behind that takes
+// the answer meant for the next one.
+var stdinLines = sync.OnceValue(func() *passkey.LineReader {
+	return passkey.NewLineReader(os.Stdin)
+})
 
 func newAuthStatusCmd(flags *rootFlags) *cobra.Command {
 	return &cobra.Command{
