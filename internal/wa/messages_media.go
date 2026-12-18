@@ -39,6 +39,20 @@ func extractBusinessHeaderMedia(m *waProto.Message, pm *ParsedMessage) {
 }
 
 func extractMedia(m *waProto.Message, pm *ParsedMessage) {
+	// A group history share carries a downloadable bundle and a separate notice.
+	if b := m.GetMessageHistoryBundle(); b != nil {
+		pm.Media = &Media{
+			Type:          "group-history",
+			MimeType:      b.GetMimetype(),
+			DirectPath:    b.GetDirectPath(),
+			MediaKey:      clone(b.GetMediaKey()),
+			FileSHA256:    clone(b.GetFileSHA256()),
+			FileEncSHA256: clone(b.GetFileEncSHA256()),
+		}
+	}
+	if m.GetMessageHistoryNotice() != nil && pm.Text == "" {
+		pm.Text = "[Group history notice]"
+	}
 	if img := m.GetImageMessage(); img != nil {
 		if pm.Text == "" {
 			pm.Text = img.GetCaption()
