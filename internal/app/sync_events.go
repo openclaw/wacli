@@ -676,6 +676,11 @@ func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *ev
 	}
 	if err := a.storeParsedMessageForSync(ctx, pm, storeOptions, limits...); err == nil {
 		stored = true
+		if opts.ExportBotReplies {
+			if err := a.exportBotReply(v); err != nil {
+				a.emitWarning("bot_reply_export_failed", "warning: could not export rich bot reply: "+err.Error(), nil)
+			}
+		}
 		if incrementUnread {
 			a.incrementLiveUnread(ctx, pm)
 		}
