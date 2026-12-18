@@ -358,7 +358,19 @@ func parseOnOffFlags(cmd *cobra.Command, on, off bool) (bool, error) {
 }
 
 func parseGroupJID(raw string) (types.JID, error) {
-	jid, err := types.ParseJID(strings.TrimSpace(raw))
+	raw = strings.TrimSpace(raw)
+	// ParseJID reads "g.us" as a JID with no user and drops anything after a
+	// second "@", so check the shape before it normalizes the input.
+	user, _, hasAt := strings.Cut(raw, "@")
+	switch {
+	case !hasAt:
+		return types.JID{}, fmt.Errorf("expected group JID ending in @g.us, got %q", raw)
+	case strings.TrimSpace(user) == "":
+		return types.JID{}, fmt.Errorf("group JID %q has no group identifier before @g.us", raw)
+	case strings.Count(raw, "@") > 1:
+		return types.JID{}, fmt.Errorf("group JID %q has more than one @", raw)
+	}
+	jid, err := types.ParseJID(raw)
 	if err != nil {
 		return types.JID{}, err
 	}

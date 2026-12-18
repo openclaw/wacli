@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -137,6 +139,64 @@ func (a *App) storeGroupChat(ctx context.Context, pm wa.ParsedMessage) (string, 
 		c.mu.Unlock()
 		return name, err
 	}
+}
+
+// ErrGroupInfoSuperseded reports a live answer that was returned but not
+// stored: WhatsApp announced a change to the group while it was in flight, so
+// the stored copy may already be newer than this answer.
+var ErrGroupInfoSuperseded = errors.New("the group changed while its info was being fetched; the local copy was left to the newer update")
+
+// LiveGroupInfo is an explicit lookup's answer. StoreErr is set when the
+// answer was not stored; the answer itself is still live.
+type LiveGroupInfo struct {
+	Info     *types.GroupInfo
+	StoreErr error
+}
+
+// LookupGroupInfoLive asks WhatsApp for the group's info now and never
+// answers from the reuse cache. It takes the group's cache slot for the
+// lookup, so message storage waits for and reuses this answer instead of
+// storing an older one, and it stores the answer under the cache mutex like
+// storeGroupChat. A change announced while the lookup is in flight discards
+// the slot, so a late answer cannot overwrite a newer stored snapshot.
+func (a *App) LookupGroupInfoLive(ctx context.Context, jid types.JID) (LiveGroupInfo, error) {
+	c := &a.groupInfo
+	ans := &groupInfoAnswer{ready: make(chan struct{})}
+	c.mu.Lock()
+	if old := c.answers[jid]; old != nil {
+		old.finish()
+	}
+	if c.answers == nil {
+		c.answers = make(map[types.JID]*groupInfoAnswer)
+	}
+	c.answers[jid] = ans
+	c.mu.Unlock()
+
+	info, err := a.wa.GetGroupInfo(ctx, jid)
+	if err == nil && info == nil {
+		err = fmt.Errorf("group info not found for %s", jid.String())
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	current := c.answers[jid] == ans
+	if err != nil {
+		if current {
+			delete(c.answers, jid)
+		}
+		ans.finish()
+		return LiveGroupInfo{}, err
+	}
+	if !current {
+		ans.finish()
+		return LiveGroupInfo{Info: info, StoreErr: ErrGroupInfoSuperseded}, nil
+	}
+	ans.info, ans.expires = info, nowUTC().Add(groupInfoReuse)
+	ans.finish()
+	// A failed write leaves the answer unstored, so the group's next message
+	// tries again, as storeGroupChat does.
+	storeErr := a.storeGroupInfo(ctx, info)
+	ans.stored = storeErr == nil
+	return LiveGroupInfo{Info: info, StoreErr: storeErr}, nil
 }
 
 func (a *App) forgetGroupInfo(jid types.JID) {

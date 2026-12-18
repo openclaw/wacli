@@ -257,6 +257,7 @@ func TestGroupsDelegationRespectsReadOnly(t *testing.T) {
 		"create": {"groups", "create", "--name", "Team"},
 		"revoke": {"groups", "invite", "link", "revoke", "--jid", testGroupJID},
 		"get":    {"groups", "invite", "link", "get", "--jid", testGroupJID},
+		"info":   {"groups", "info", "--jid", testGroupJID},
 	}
 	for name, command := range commands {
 		for _, mode := range []string{"flag", "environment"} {
@@ -296,6 +297,7 @@ func TestGroupsDelegationExplainsOlderDaemon(t *testing.T) {
 	commands := map[string][]string{
 		"groups create":      {"groups", "create", "--name", "Team"},
 		"groups invite link": {"groups", "invite", "link", "get", "--jid", testGroupJID},
+		"groups info":        {"groups", "info", "--jid", testGroupJID},
 	}
 	for want, command := range commands {
 		t.Run(want, func(t *testing.T) {
