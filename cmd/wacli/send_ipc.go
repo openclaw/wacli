@@ -96,6 +96,8 @@ type sendDelegateRequest struct {
 	TimeoutMS            int64    `json:"timeout_ms,omitempty"`
 	DeadlineUnixMS       int64    `json:"deadline_unix_ms,omitempty"`
 	RetryOnPhone         bool     `json:"retry_on_phone,omitempty"`
+	PinSeconds           uint32   `json:"pin_seconds,omitempty"`
+	Unpin                bool     `json:"unpin,omitempty"`
 	// Seconds and Waveform are a voice note's length and its 64 levels
 	// (0..100) as the caller measured them. Each one given is used as is and
 	// spares the daemon its ffprobe or ffmpeg run; each one left out is probed.
@@ -452,6 +454,8 @@ func executeDelegatedSend(parent context.Context, a *app.App, req sendDelegateRe
 		return executeDelegatedPresenceSubscribe(ctx, a, req)
 	case "edit", editMentionsKind:
 		return executeDelegatedEdit(ctx, a, req)
+	case pinMessageKind:
+		return executeDelegatedPin(ctx, a, req)
 	case markReadKind:
 		return executeDelegatedMarkRead(ctx, a, req)
 	case markReadThroughKind:
