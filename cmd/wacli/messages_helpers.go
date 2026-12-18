@@ -81,15 +81,11 @@ func resolveMessageSenderNamesInView(ctx context.Context, a *app.App, db *store.
 	return withQuotes(ctx, a, db, resolveSenderNamesInView(ctx, a, db, msgs))
 }
 
-// withQuotes fills each reply's quote, for every view and --json alike: sync
-// stored the quote without its author, and a media message as its placeholder
-// alone ("> Sent image"). Who wrote the quoted message and what it says come
-// from the original in the store ("me" for the account's own; a media
-// message's caption, a document's file name); without it, the quote sync
-// stored and the quoted sender's name (a contact's, else the number).
-func withQuotes(ctx context.Context, a *app.App, db *store.DB, msgs []store.Message) []store.Message {
+// jidNamer names a chat member as the archive knows them: a contact's alias or
+// name, else the number. Lookups are cached per call.
+func jidNamer(ctx context.Context, a *app.App, db *store.DB) func(string) string {
 	names := map[string]string{}
-	name := func(jid string) string {
+	return func(jid string) string {
 		jid = strings.TrimSpace(jid)
 		if n, ok := names[jid]; ok || jid == "" {
 			return n
@@ -106,6 +102,16 @@ func withQuotes(ctx context.Context, a *app.App, db *store.DB, msgs []store.Mess
 		names[jid] = n
 		return n
 	}
+}
+
+// withQuotes fills each reply's quote, for every view and --json alike: sync
+// stored the quote without its author, and a media message as its placeholder
+// alone ("> Sent image"). Who wrote the quoted message and what it says come
+// from the original in the store ("me" for the account's own; a media
+// message's caption, a document's file name); without it, the quote sync
+// stored and the quoted sender's name (a contact's, else the number).
+func withQuotes(ctx context.Context, a *app.App, db *store.DB, msgs []store.Message) []store.Message {
+	name := jidNamer(ctx, a, db)
 	for i := range msgs {
 		m := &msgs[i]
 		if m.Revoked || m.DeletedForMe {

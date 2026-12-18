@@ -152,7 +152,7 @@ Malformed receipt entries are skipped while valid entries in the same batch are 
 
 Some group receipts arrive without naming the message they report on. They are skipped with a single `message_receipt_unattributed` warning per sync and do not hold back freshness: no message can be identified from those entries. Malformed chat or sender identities and storage errors still suppress freshness.
 
-`messages show` reports the same two counts, and an identity migration from a `@lid` chat to its phone number carries the reports with their messages, counting a recipient that reported under both identities once.
+`messages show` reports the same two counts plus `Receipts`: each recipient's name, JID, furthest state (`delivered`, `read` or `played`) and when they reported it, so you can see who in a group has read a message. A member with no row has reported nothing yet. An identity migration from a `@lid` chat to its phone number carries the reports with their messages, counting a recipient that reported under both identities once.
 
 Only reports that arrive while `sync` is connected are kept: WhatsApp announces each one once and does not repeat it. Messages sent before a store started keeping them, or while nothing was connected, stay at zero on both counts, which means "sent, nothing reported" rather than "not delivered". Your own notes chat receives no report at all, since the only recipient is the account itself. Reports about incoming messages are not kept: they say nothing about your own.
 

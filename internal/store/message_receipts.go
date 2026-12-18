@@ -57,3 +57,39 @@ func (d *DB) MessageReceipts(chatJID, msgID string) (MessageReceiptCounts, error
 	}
 	return counts, nil
 }
+
+// MessageReceipt is the furthest state one recipient reported for a message.
+type MessageReceipt struct {
+	RecipientJID  string
+	RecipientName string `json:",omitempty"`
+	Status        string
+	Timestamp     time.Time
+}
+
+// MessageReceiptList reports each recipient's state for one message, oldest
+// report first, so a group message shows who has and has not read it.
+func (d *DB) MessageReceiptList(chatJID, msgID string) ([]MessageReceipt, error) {
+	if !d.receiptsEnabled {
+		return nil, nil
+	}
+	rows, err := d.sql.QueryContext(storeCtx(), `
+		SELECT recipient_jid, status, ts
+		FROM message_receipts WHERE chat_jid = ? AND msg_id = ?
+		ORDER BY ts, recipient_jid
+	`, strings.TrimSpace(chatJID), strings.TrimSpace(msgID))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var receipts []MessageReceipt
+	for rows.Next() {
+		var r MessageReceipt
+		var ts int64
+		if err := rows.Scan(&r.RecipientJID, &r.Status, &ts); err != nil {
+			return nil, err
+		}
+		r.Timestamp = fromUnix(ts)
+		receipts = append(receipts, r)
+	}
+	return receipts, rows.Err()
+}

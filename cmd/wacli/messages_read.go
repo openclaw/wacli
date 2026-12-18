@@ -290,6 +290,13 @@ func newMessagesShowCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 			m = resolveMessageSenderNames(ctx, a, []store.Message{m})[0]
+			if m.Receipts, err = a.DB().MessageReceiptList(m.ChatJID, m.MsgID); err != nil {
+				return err
+			}
+			name := jidNamer(ctx, a, a.DB())
+			for i := range m.Receipts {
+				m.Receipts[i].RecipientName = name(m.Receipts[i].RecipientJID)
+			}
 
 			if flags.asJSON {
 				return out.WriteJSON(os.Stdout, m)
