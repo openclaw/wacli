@@ -48,6 +48,16 @@ func migrateMessageDiagnostics(d *DB) error {
 
 // One content-free classification per identity; retention is seven days and 1000 entries.
 func (d *DB) RecordMessageDiagnostic(chat, id, kind, detail string) error {
+	return d.recordMessageDiagnostic(chat, id, kind, detail, true)
+}
+
+// History can fill a missing classification but replay must not replace an
+// earlier observation or extend its retention window.
+func (d *DB) RecordHistoryMessageDiagnostic(chat, id, kind, detail string) error {
+	return d.recordMessageDiagnostic(chat, id, kind, detail, false)
+}
+
+func (d *DB) recordMessageDiagnostic(chat, id, kind, detail string, replace bool) error {
 	if chat == "" || id == "" {
 		return nil
 	}
@@ -66,7 +76,7 @@ func (d *DB) RecordMessageDiagnostic(chat, id, kind, detail string) error {
  WHERE NOT EXISTS(SELECT 1 FROM message_payload_purges WHERE chat_jid=? AND msg_id=?)
  AND NOT EXISTS(SELECT 1 FROM messages WHERE chat_jid=? AND msg_id=? AND
  (deleted_at IS NOT NULL OR payload_purged_at IS NOT NULL OR revoked!=0 OR deleted_for_me!=0 OR COALESCE(text,'')!='' OR COALESCE(media_type,'')!='' OR COALESCE(display_text,'') NOT IN ('','(message)')))
- ON CONFLICT(chat_jid,msg_id) DO UPDATE SET kind=excluded.kind,detail=excluded.detail,observed_at=excluded.observed_at`, chat, id, kind, detail, nowUTC().Unix(), chat, id, chat, id)
+ ON CONFLICT(chat_jid,msg_id) DO UPDATE SET kind=excluded.kind,detail=excluded.detail,observed_at=excluded.observed_at WHERE ?`, chat, id, kind, detail, nowUTC().Unix(), chat, id, chat, id, replace)
 	if err != nil {
 		return err
 	}

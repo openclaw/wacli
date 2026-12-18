@@ -433,6 +433,7 @@ func (a *App) keepStoredChatName(pm wa.ParsedMessage, name string) string {
 }
 
 type messageStoreOptions struct {
+	historySync              bool
 	archiveIncoming          bool
 	archiveObservedMS        int64
 	archiveSettingObservedMS int64
@@ -597,11 +598,17 @@ func (a *App) storeParsedMessage(ctx context.Context, pm wa.ParsedMessage, optio
 		return err
 	}
 	if pm.UnhandledPayload != "" {
-		if err := a.db.RecordMessageDiagnostic(chatJID, pm.ID, store.DiagnosticKind(pm.UnhandledPayload), pm.UnhandledPayload); err != nil {
+		record := a.db.RecordMessageDiagnostic
+		if options.historySync {
+			record = a.db.RecordHistoryMessageDiagnostic
+		}
+		if err := record(chatJID, pm.ID, store.DiagnosticKind(pm.UnhandledPayload), pm.UnhandledPayload); err != nil {
 			return err
 		}
 	}
-	a.warnUnhandledPayload(pm)
+	if !options.historySync {
+		a.warnUnhandledPayload(pm)
+	}
 	if pm.Location != nil {
 		if err := a.db.UpsertMessageLocation(store.MessageLocation{
 			ChatJID:   chatJID,

@@ -139,6 +139,9 @@ func TestSyncProtocolWarningIncludesSubtypeAndRetainsRow(t *testing.T) {
 			if err != nil || row.Text != "" || row.DisplayText != "(message)" || stored.Load() != 1 {
 				t.Fatalf("protocol placeholder not retained: row=%+v stored=%d err=%v", row, stored.Load(), err)
 			}
+			if row.Diagnostic == nil || row.Diagnostic.Kind != "protocol" || row.Diagnostic.Detail != "protocolMessage:APP_STATE_SYNC_KEY_SHARE" {
+				t.Fatalf("stored diagnostic = %+v, want protocol subtype", row.Diagnostic)
+			}
 			var warnings int
 			for line := range strings.SplitSeq(strings.TrimSpace(eventsOut.String()), "\n") {
 				var event struct {
@@ -161,5 +164,24 @@ func TestSyncProtocolWarningIncludesSubtypeAndRetainsRow(t *testing.T) {
 				t.Fatalf("got %d protocol warnings, want 1: %s", warnings, eventsOut.String())
 			}
 		})
+	}
+}
+
+func TestHistoryReplayPreservesEarlierDiagnostic(t *testing.T) {
+	a := newTestApp(t)
+	a.wa = newFakeWA()
+	chat := types.NewJID("15550000001", types.DefaultUserServer)
+	if err := a.db.RecordMessageDiagnostic(chat.String(), "existing", "unavailable", "original"); err != nil {
+		t.Fatal(err)
+	}
+	var stored, last atomic.Int64
+	a.handleHistorySync(context.Background(), SyncOptions{}, historySyncOf(chat, &waProto.WebMessageInfo{
+		Key:              &waProto.MessageKey{RemoteJID: proto.String(chat.String()), ID: proto.String("existing")},
+		MessageTimestamp: proto.Uint64(1700000000),
+		Message:          &waProto.Message{ProtocolMessage: &waProto.ProtocolMessage{Type: waProto.ProtocolMessage_APP_STATE_SYNC_KEY_SHARE.Enum()}},
+	}), &stored, &last, func(string, string) {})
+	row, err := a.db.GetMessage(chat.String(), "existing")
+	if err != nil || row.Diagnostic == nil || row.Diagnostic.Kind != "unavailable" || row.Diagnostic.Detail != "original" {
+		t.Fatalf("history overwrote diagnostic: %+v err=%v", row.Diagnostic, err)
 	}
 }

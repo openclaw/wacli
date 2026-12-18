@@ -138,3 +138,31 @@ func TestDiagnosticIdentityDoesNotReclassifyReadableMessage(t *testing.T) {
 		t.Fatalf("readable reclassified: %+v %v", m, err)
 	}
 }
+
+func TestHistoryDiagnosticDoesNotRenewObservation(t *testing.T) {
+	d := openTestDB(t)
+	const chat = "123@s.whatsapp.net"
+	if err := d.UpsertChatMetadata(chat, "dm", "Test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.UpsertMessage(UpsertMessageParams{ChatJID: chat, MsgID: "m", Timestamp: time.Now(), DisplayText: "(message)"}); err != nil {
+		t.Fatal(err)
+	}
+	oldNow := nowUTC
+	t.Cleanup(func() { nowUTC = oldNow })
+	observed := time.Unix(1700000000, 0)
+	nowUTC = func() time.Time { return observed }
+	if err := d.RecordMessageDiagnostic(chat, "m", "protocol", "original"); err != nil {
+		t.Fatal(err)
+	}
+	for _, detail := range []string{"original", "changed"} {
+		observed = observed.Add(time.Second)
+		if err := d.RecordHistoryMessageDiagnostic(chat, "m", "protocol", detail); err != nil {
+			t.Fatal(err)
+		}
+		row, err := d.GetMessage(chat, "m")
+		if err != nil || row.Diagnostic == nil || row.Diagnostic.ObservedAt != 1700000000 || row.Diagnostic.Detail != "original" {
+			t.Fatalf("replayed diagnostic: %+v err=%v", row.Diagnostic, err)
+		}
+	}
+}
