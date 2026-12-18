@@ -50,3 +50,40 @@ func TestBackfillHistoryBeforeRejectsUnknownMessage(t *testing.T) {
 		t.Fatalf("error = %v, want unknown anchor error", err)
 	}
 }
+
+func TestBackfillFromLatest(t *testing.T) {
+	a, f, chat, base := newBackfillRetryTest(t, "first", "last")
+	var anchors []string
+	f.onDemandHistory = func(info types.MessageInfo, count int) *events.HistorySync {
+		anchors = append(anchors, string(info.ID))
+		return backfillTestResponse(chat, "missing", base.Add(-time.Second))
+	}
+	opts := backfillRetryOptions(chat)
+	opts.FromLatest = true
+	opts.Requests = 3
+	res, err := a.BackfillHistory(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(anchors, []string{"last"}) || res.MessagesAdded != 1 {
+		t.Fatalf("anchors = %v, result = %+v", anchors, res)
+	}
+}
+
+func TestBackfillFromLatestRejectsEmptyChatAndConflictingAnchor(t *testing.T) {
+	a, f, chat, _ := newBackfillRetryTest(t)
+	f.onDemandHistory = func(info types.MessageInfo, count int) *events.HistorySync {
+		t.Errorf("unexpected request %+v", info)
+		return nil
+	}
+	opts := backfillRetryOptions(chat)
+	opts.FromLatest = true
+	opts.Before = "specific"
+	if _, err := a.BackfillHistory(context.Background(), opts); err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
+		t.Fatalf("conflict error = %v", err)
+	}
+	opts.Before = ""
+	if _, err := a.BackfillHistory(context.Background(), opts); err == nil || !strings.Contains(err.Error(), "no messages") {
+		t.Fatalf("empty chat error = %v", err)
+	}
+}
