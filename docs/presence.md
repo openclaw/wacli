@@ -14,6 +14,7 @@ wacli presence subscribe --to PHONE_OR_JID [--wait 10s]
 
 ## Notes
 
+- One-off commands no longer announce online status just by connecting. Explicit presence subscriptions and the sync presence mode still control availability.
 - `typing` sends a composing indicator.
 - `typing --media audio` sends a recording indicator.
 - `paused` clears the composing indicator.
