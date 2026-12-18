@@ -272,3 +272,20 @@ func TestRichResponseTextFromLiveAndHistory(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectBotReplyEditKeepsIncomingIdentity(t *testing.T) {
+	bot, _ := types.ParseJID("123@bot")
+	change := &waProto.Message{ProtocolMessage: &waE2E.ProtocolMessage{
+		Type:          waE2E.ProtocolMessage_MESSAGE_EDIT.Enum(),
+		Key:           &waCommon.MessageKey{RemoteJID: proto.String("456@lid"), FromMe: proto.Bool(true), ID: proto.String("original")},
+		EditedMessage: &waProto.Message{Conversation: proto.String("The complete reply.")},
+	}}
+	event := liveEvent(change)
+	event.Info.Chat, event.Info.Sender = bot, bot
+	historical := &waProto.WebMessageInfo{Key: &waCommon.MessageKey{RemoteJID: proto.String(bot.String()), ID: proto.String("update")}, Message: change}
+	for _, got := range []ParsedMessage{ParseLiveMessage(event), ParseHistoryMessage(bot.String(), historical)} {
+		if got.Chat != bot || got.SenderJID != bot.String() || got.FromMe || !got.Edited || got.ID != "original" || got.Text != "The complete reply." {
+			t.Fatalf("bot reply edit = %+v", got)
+		}
+	}
+}

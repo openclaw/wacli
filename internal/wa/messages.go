@@ -318,7 +318,16 @@ func extractProtocolMutation(m *waProto.Message, pm *ParsedMessage) (*waProto.Me
 	}
 	switch protocol.GetType() {
 	case waProto.ProtocolMessage_MESSAGE_EDIT:
-		applyProtocolKey(protocol.GetKey(), pm)
+		// Direct bots can address the replacement from their own perspective.
+		// Only the target ID belongs to our copy of the original message.
+		key := protocol.GetKey()
+		if pm.Chat.Server == types.BotServer && !pm.FromMe && pm.SenderJID == pm.Chat.String() {
+			if id := strings.TrimSpace(key.GetID()); id != "" {
+				pm.ID = id
+			}
+		} else {
+			applyProtocolKey(key, pm)
+		}
 		pm.Edited = true
 		return protocol.GetEditedMessage(), true
 	case waProto.ProtocolMessage_REVOKE:
