@@ -639,9 +639,6 @@ func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *ev
 	if historySyncNotificationFromMessage(v) != nil {
 		return
 	}
-	if a.excludedFromSync(ctx, opts.Exclusions, v.Info.Chat, "") {
-		return
-	}
 	observedArchiveMS, observedSettingMS, archiveDisabled := a.observedArchiveBoundary(ctx, v.Info.Chat)
 	var ok bool
 	v, ok = a.decryptSecretEdit(ctx, v)
@@ -649,7 +646,8 @@ func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *ev
 		return
 	}
 	pm := wa.ParseLiveMessage(v)
-	if pm.Chat != v.Info.Chat && a.excludedFromSync(ctx, opts.Exclusions, pm.Chat, "") {
+	// Linked devices may transport an outgoing message through the self chat.
+	if a.excludedFromSync(ctx, opts.Exclusions, pm.Chat, "") {
 		return
 	}
 	if pm.ReactionToID != "" && pm.ReactionEmoji == "" && v.Message != nil && v.Message.GetEncReactionMessage() != nil {
@@ -793,21 +791,25 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 		if chatID == "" {
 			continue
 		}
+		skipMetadata := false
 		if len(opts.Exclusions.chats)+len(opts.Exclusions.communities) > 0 {
 			chat, err := types.ParseJID(chatID)
-			if err != nil || a.excludedFromSync(ctx, opts.Exclusions, chat, conv.GetParentGroupID()) {
+			if err != nil {
 				continue
 			}
+			skipMetadata = a.excludedFromSync(ctx, opts.Exclusions, chat, conv.GetParentGroupID())
 		}
-		if err := a.storeHistoryMemberLabels(ctx, conv); err != nil {
-			a.emitWarning("member_label_store_failed", err.Error(), nil)
-			for _, limit := range limits {
-				if limit != nil {
-					limit.persistenceFailed.Store(true)
+		if !skipMetadata {
+			if err := a.storeHistoryMemberLabels(ctx, conv); err != nil {
+				a.emitWarning("member_label_store_failed", err.Error(), nil)
+				for _, limit := range limits {
+					if limit != nil {
+						limit.persistenceFailed.Store(true)
+					}
 				}
 			}
+			a.storeHistoryUnreadCount(ctx, chatID, conv)
 		}
-		a.storeHistoryUnreadCount(ctx, chatID, conv)
 		var pendingPolls []historyPollSideEffect
 		for _, m := range conv.Messages {
 			lastEvent.Store(nowUTC().UnixNano())
@@ -818,6 +820,18 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 			if pm.ID == "" || pm.Chat.IsEmpty() {
 				continue
 			}
+			// Conversation metadata belongs to the transport chat, but the
+			// message belongs to its parsed destination.
+			excluded := func(j types.JID) bool {
+				if j.String() == chatID {
+					return skipMetadata
+				}
+				return a.excludedFromSync(ctx, opts.Exclusions, j, "")
+			}
+			if excluded(pm.Chat) {
+				continue
+			}
+			initialChat := pm.Chat
 			unwrapped := (&events.Message{RawMessage: m.Message.GetMessage()}).UnwrapRaw()
 			if isSecretEdit(unwrapped.Message) {
 				evt, err := a.wa.ParseWebMessage(pm.Chat, m.Message)
@@ -840,6 +854,9 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 				pm = normalized
 				pollEvt = evt
 			}
+			if pm.Chat != initialChat && excluded(pm.Chat) {
+				continue
+			}
 			if pm.ReactionToID != "" && pm.ReactionEmoji == "" && unwrapped.Message.GetEncReactionMessage() != nil {
 				evt, err := a.wa.ParseWebMessage(pm.Chat, m.Message)
 				if err != nil {
@@ -851,9 +868,6 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 				} else {
 					a.decryptEncryptedReaction(ctx, &pm, evt)
 				}
-			}
-			if pm.Chat.String() != chatID && a.excludedFromSync(ctx, opts.Exclusions, pm.Chat, "") {
-				continue
 			}
 			storedPM := pm
 			storedPM.UnhandledPayload = ""

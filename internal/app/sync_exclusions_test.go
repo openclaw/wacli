@@ -82,3 +82,34 @@ func TestSyncExclusionsBeforeMessageSideEffects(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSyncExclusionsDeviceSentLive(t *testing.T) {
+	self := types.NewJID("111", types.DefaultUserServer)
+	dest := types.NewJID("222", types.DefaultUserServer)
+	for _, excluded := range []types.JID{self, dest} {
+		t.Run(excluded.String(), func(t *testing.T) {
+			a := newTestApp(t)
+			a.wa = newFakeWA()
+			x, err := ParseSyncExclusions([]string{excluded.String()}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v := &events.Message{Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: self, Sender: self}, DeviceSentMeta: &types.DeviceSentMeta{DestinationJID: dest.String()}, ID: "linked", Timestamp: time.Unix(1700000000, 0)}, Message: &waE2E.Message{Conversation: proto.String("linked")}}
+			var stored atomic.Int64
+			hooks := 0
+			a.handleLiveSyncMessage(context.Background(), SyncOptions{Exclusions: x}, v, &stored, nil, func(pm wa.ParsedMessage) {
+				hooks++
+				if pm.Chat != dest {
+					t.Fatal("wrong webhook destination")
+				}
+			})
+			want := 0
+			if excluded == self {
+				want = 1
+			}
+			if int(stored.Load()) != want || hooks != want {
+				t.Fatalf("stores=%d webhooks=%d want %d", stored.Load(), hooks, want)
+			}
+		})
+	}
+}

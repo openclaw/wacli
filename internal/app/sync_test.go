@@ -284,6 +284,11 @@ func TestHistorySyncStoresConversationUnreadCount(t *testing.T) {
 }
 
 func TestHistorySyncStoresDeviceSentMessagesInDestinationChat(t *testing.T) {
+	for _, excluded := range []string{"", "1111111111@s.whatsapp.net", "15551234567@s.whatsapp.net"} {
+		t.Run("exclude-"+excluded, func(t *testing.T) { checkDeviceHistory(t, excluded) })
+	}
+}
+func checkDeviceHistory(t *testing.T, excluded string) {
 	a := newTestApp(t)
 	f := newFakeWA()
 	a.wa = f
@@ -315,9 +320,22 @@ func TestHistorySyncStoresDeviceSentMessagesInDestinationChat(t *testing.T) {
 
 	var messagesStored atomic.Int64
 	var lastEvent atomic.Int64
-	a.handleHistorySync(context.Background(), SyncOptions{}, history, &messagesStored, &lastEvent, func(string, string) {})
+	x, err := ParseSyncExclusions(nil, nil)
+	if excluded != "" {
+		x, err = ParseSyncExclusions([]string{excluded}, nil)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.handleHistorySync(context.Background(), SyncOptions{Exclusions: x}, history, &messagesStored, &lastEvent, func(string, string) {})
 
 	stored, err := a.db.GetMessage(dest.String(), "device-sent-1")
+	if excluded == dest.String() {
+		if !errors.Is(err, sql.ErrNoRows) || messagesStored.Load() != 0 {
+			t.Fatal("stored excluded destination")
+		}
+		return
+	}
 	if err != nil {
 		t.Fatalf("GetMessage destination: %v", err)
 	}
