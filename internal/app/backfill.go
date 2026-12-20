@@ -18,6 +18,7 @@ import (
 )
 
 type BackfillOptions struct {
+	Exclusions     SyncExclusions
 	ChatJID        string
 	Count          int
 	Requests       int
@@ -127,7 +128,7 @@ func (a *App) BackfillHistory(ctx context.Context, opts BackfillOptions) (Backfi
 				return
 			}
 			hs := &events.HistorySync{Data: data}
-			a.handleHistorySync(ctx, SyncOptions{}, hs, &manualMessagesStored, &manualLastEvent, func(string, string) {})
+			a.handleHistorySync(ctx, SyncOptions{Exclusions: opts.Exclusions}, hs, &manualMessagesStored, &manualLastEvent, func(string, string) {})
 			handleOnDemand(hs)
 		}
 	})
@@ -221,11 +222,15 @@ func (a *App) BackfillHistory(ctx context.Context, opts BackfillOptions) (Backfi
 	}
 
 	syncRes, err := a.Sync(ctx, SyncOptions{
+		Exclusions:       opts.Exclusions,
 		Mode:             SyncModeOnce,
 		AllowQR:          false,
 		IdleExit:         opts.IdleExit,
 		afterHistorySync: handleOnDemand,
 		AfterConnect: func(ctx context.Context) error {
+			if a.excludedFromSync(ctx, opts.Exclusions, chat, "") {
+				return fmt.Errorf("cannot backfill an excluded chat")
+			}
 			// Sync can learn mappings and migrate old LID rows while connecting.
 			// Resolve the local identity only after that migration has completed.
 			chatStr := a.canonicalStoreJID(ctx, chat).String()

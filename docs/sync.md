@@ -15,8 +15,20 @@ Remote logout stops sync and emits `logged_out`; it retains the existing success
 ## Command
 
 ```bash
-wacli sync [--once] [--follow] [--idle-exit 30s] [--max-reconnect 5m] [--stale-threshold DURATION] [--presence-mode normal|quiet] [--send-spacing DURATION|MIN-MAX] [--max-messages N] [--max-db-size SIZE] [--download-media] [--refresh-contacts] [--refresh-groups] [--refresh-channels] [--events] [--webhook URL] [--webhook-secret SECRET] [--webhook-events LIST]
+wacli sync [--once] [--follow] [--idle-exit 30s] [--max-reconnect 5m] [--stale-threshold DURATION] [--presence-mode normal|quiet] [--send-spacing DURATION|MIN-MAX] [--max-messages N] [--max-db-size SIZE] [--download-media] [--exclude-chat JID] [--exclude-community JID] [--refresh-contacts] [--refresh-groups] [--refresh-channels] [--events] [--webhook URL] [--webhook-secret SECRET] [--webhook-events LIST]
 ```
+
+## Exclude incoming messages
+
+Both `sync` and `history backfill` accept repeatable exclusions:
+
+```bash
+wacli sync --once --download-media --exclude-chat 15551234567@s.whatsapp.net --exclude-community 120363000000000000@g.us
+```
+
+Use full chat JIDs, not display names. A chat exclusion also matches known phone/LID aliases. A community exclusion matches the parent and its linked groups. It uses history parent information and cached group lookups, including for newly encountered groups. If membership cannot be verified, the group is skipped with a warning. This can omit unrelated messages; later syncs may not replay them.
+
+Excluded messages are not saved, sent to message webhooks, or queued for media downloads. The flags apply **only to that invocation**. Repeat them on every sync and manual history backfill. They do not delete existing data, stop WhatsApp from delivering events or history bundles, or filter separate commands, call logs, contacts, group metadata, app state, or copies quoted in allowed chats.
 
 ## Modes
 

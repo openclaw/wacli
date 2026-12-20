@@ -126,6 +126,7 @@ func newHistoryFillCmd(flags *rootFlags) *cobra.Command {
 }
 
 func newHistoryBackfillCmd(flags *rootFlags) *cobra.Command {
+	var exclusions syncExclusionFlags
 	var chat string
 	var count int
 	var requests int
@@ -144,6 +145,10 @@ func newHistoryBackfillCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
+			policy, err := exclusions.parse()
+			if err != nil {
+				return err
+			}
 			ctx, stop := signalContextWithEvents(out.NewEventWriter(os.Stderr, flags.events))
 			defer stop()
 
@@ -154,6 +159,7 @@ func newHistoryBackfillCmd(flags *rootFlags) *cobra.Command {
 			defer closeApp(a, lk)
 
 			res, err := a.BackfillHistory(ctx, app.BackfillOptions{
+				Exclusions:     policy,
 				ChatJID:        chat,
 				Count:          count,
 				Requests:       requests,
@@ -180,6 +186,7 @@ func newHistoryBackfillCmd(flags *rootFlags) *cobra.Command {
 		},
 	}
 
+	exclusions.bind(cmd)
 	cmd.Flags().StringVar(&chat, "chat", "", "chat JID")
 	cmd.Flags().IntVar(&count, "count", app.DefaultBackfillCount, "number of messages to request per on-demand sync")
 	cmd.Flags().IntVar(&requests, "requests", app.DefaultBackfillRequests, "number of history batches to request (each may retry once after a timeout)")

@@ -12,6 +12,7 @@ import (
 )
 
 func newSyncCmd(flags *rootFlags) *cobra.Command {
+	var exclusions syncExclusionFlags
 	var once bool
 	var follow bool
 	var idleExit time.Duration
@@ -65,6 +66,10 @@ func newSyncCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			policy, err := exclusions.parse()
+			if err != nil {
+				return err
+			}
 			ctx, stop := signalContextWithEvents(out.NewEventWriter(os.Stderr, flags.events))
 			defer stop()
 
@@ -106,6 +111,7 @@ func newSyncCmd(flags *rootFlags) *cobra.Command {
 			}
 
 			res, err := a.Sync(ctx, appPkg.SyncOptions{
+				Exclusions:          policy,
 				Mode:                mode,
 				PresenceMode:        presenceMode,
 				AllowQR:             false,
@@ -147,6 +153,7 @@ func newSyncCmd(flags *rootFlags) *cobra.Command {
 	cmd.Flags().DurationVar(&staleThreshold, "stale-threshold", 0, "force reconnect when keepalive failures last this long in follow mode (1s-<2m20s, 0 = disabled)")
 	cmd.Flags().StringVar(&presenceModeFlag, "presence-mode", string(appPkg.SyncPresenceModeNormal), "global sync presence behavior: normal or quiet")
 	cmd.Flags().StringVar(&sendSpacingFlag, "send-spacing", "", "pace delegated sends in follow mode by a fixed duration or random min-max range (e.g. 2s or 500ms-5s; default: disabled)")
+	exclusions.bind(cmd)
 	cmd.Flags().BoolVar(&downloadMedia, "download-media", false, "download media in the background during sync")
 	cmd.Flags().BoolVar(&refreshContacts, "refresh-contacts", false, "refresh contacts from session store into local DB")
 	cmd.Flags().BoolVar(&refreshGroups, "refresh-groups", false, "refresh joined groups and participant snapshots (live)")
@@ -159,4 +166,14 @@ func newSyncCmd(flags *rootFlags) *cobra.Command {
 	cmd.Flags().StringVar(&storage.maxDBSize, "max-db-size", "", "maximum wacli.db disk usage before sync stops, e.g. 500MB or 2GB (default: WACLI_SYNC_MAX_DB_SIZE or unlimited)")
 	cmd.AddCommand(newSyncHealthCmd(flags))
 	return cmd
+}
+
+type syncExclusionFlags struct{ chats, communities []string }
+
+func (f *syncExclusionFlags) bind(cmd *cobra.Command) {
+	cmd.Flags().StringArrayVar(&f.chats, "exclude-chat", nil, "skip messages for this chat JID (repeatable)")
+	cmd.Flags().StringArrayVar(&f.communities, "exclude-community", nil, "skip messages for this community JID and its groups (repeatable; skips unverifiable groups)")
+}
+func (f syncExclusionFlags) parse() (appPkg.SyncExclusions, error) {
+	return appPkg.ParseSyncExclusions(f.chats, f.communities)
 }

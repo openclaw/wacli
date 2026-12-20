@@ -57,6 +57,7 @@ func (m SyncPresenceMode) SendsAvailablePresence() bool {
 }
 
 type SyncOptions struct {
+	Exclusions          SyncExclusions
 	Mode                SyncMode
 	PresenceMode        SyncPresenceMode
 	AllowQR             bool

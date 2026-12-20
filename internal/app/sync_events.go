@@ -134,6 +134,9 @@ func (a *App) addSyncEventHandler(ctx context.Context, opts SyncOptions, message
 			}
 		case *events.Receipt:
 			lastEvent.Store(nowUTC().UnixNano())
+			if a.excludedFromSync(ctx, opts.Exclusions, v.Chat, "") {
+				return
+			}
 			a.handleReceiptPersistenceEvent(ctx, v)
 			unattributed, err := a.handleOutgoingReceiptEvent(ctx, v)
 			if err != nil && limits != nil {
@@ -148,6 +151,9 @@ func (a *App) addSyncEventHandler(ctx context.Context, opts SyncOptions, message
 				}
 			}
 		case *events.ChatPresence:
+			if a.excludedFromSync(ctx, opts.Exclusions, v.Chat, "") {
+				return
+			}
 			// Deliberately does not touch lastEvent: typing notifications must
 			// not keep an idle-exit sync alive.
 			if opts.WebhookEvents.Enabled(SyncWebhookEventChatPresence) {
@@ -179,6 +185,9 @@ func (a *App) addSyncEventHandler(ctx context.Context, opts SyncOptions, message
 			// hole in a chat is never silent, and say which recovery this event
 			// actually gets: they are not the same.
 			lastEvent.Store(nowUTC().UnixNano())
+			if a.excludedFromSync(ctx, opts.Exclusions, v.Info.Chat, "") {
+				return
+			}
 			kind := "undecryptable"
 			if v.IsUnavailable {
 				kind = "unavailable"
@@ -630,6 +639,9 @@ func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *ev
 	if historySyncNotificationFromMessage(v) != nil {
 		return
 	}
+	if a.excludedFromSync(ctx, opts.Exclusions, v.Info.Chat, "") {
+		return
+	}
 	observedArchiveMS, observedSettingMS, archiveDisabled := a.observedArchiveBoundary(ctx, v.Info.Chat)
 	var ok bool
 	v, ok = a.decryptSecretEdit(ctx, v)
@@ -637,6 +649,9 @@ func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *ev
 		return
 	}
 	pm := wa.ParseLiveMessage(v)
+	if pm.Chat != v.Info.Chat && a.excludedFromSync(ctx, opts.Exclusions, pm.Chat, "") {
+		return
+	}
 	if pm.ReactionToID != "" && pm.ReactionEmoji == "" && v.Message != nil && v.Message.GetEncReactionMessage() != nil {
 		a.decryptEncryptedReaction(ctx, &pm, v)
 	}
@@ -778,6 +793,12 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 		if chatID == "" {
 			continue
 		}
+		if len(opts.Exclusions.chats)+len(opts.Exclusions.communities) > 0 {
+			chat, err := types.ParseJID(chatID)
+			if err != nil || a.excludedFromSync(ctx, opts.Exclusions, chat, conv.GetParentGroupID()) {
+				continue
+			}
+		}
 		if err := a.storeHistoryMemberLabels(ctx, conv); err != nil {
 			a.emitWarning("member_label_store_failed", err.Error(), nil)
 			for _, limit := range limits {
@@ -830,6 +851,9 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 				} else {
 					a.decryptEncryptedReaction(ctx, &pm, evt)
 				}
+			}
+			if pm.Chat.String() != chatID && a.excludedFromSync(ctx, opts.Exclusions, pm.Chat, "") {
+				continue
 			}
 			storedPM := pm
 			storedPM.UnhandledPayload = ""
