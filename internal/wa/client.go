@@ -118,6 +118,17 @@ func (c *Client) LinkedLID() string {
 	return lid.ToNonAD().String()
 }
 
+// Release the wrapper lock before calling the SDK.
+func (c *Client) connectedClient() *whatsmeow.Client {
+	c.mu.Lock()
+	cli := c.client
+	c.mu.Unlock()
+	if cli == nil || !cli.IsConnected() {
+		return nil
+	}
+	return cli
+}
+
 func (c *Client) IsConnected() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -421,10 +432,8 @@ func (c *Client) DeleteHistorySyncMedia(ctx context.Context, notif *waE2E.Histor
 }
 
 func (c *Client) DecryptReaction(ctx context.Context, reaction *events.Message) (*waProto.ReactionMessage, error) {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return nil, fmt.Errorf("not connected")
 	}
 	return cli.DecryptReaction(ctx, reaction)
@@ -459,10 +468,8 @@ func (c *Client) DownloadHistorySync(ctx context.Context, notif *waE2E.HistorySy
 }
 
 func (c *Client) RequestHistorySyncOnDemand(ctx context.Context, lastKnown types.MessageInfo, count int) (types.MessageID, error) {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return "", fmt.Errorf("not connected")
 	}
 	if count <= 0 {
@@ -489,10 +496,8 @@ func (c *Client) RequestHistorySyncOnDemand(ctx context.Context, lastKnown types
 }
 
 func (c *Client) RequestAppStateRecovery(ctx context.Context, name string) (types.MessageID, error) {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return "", fmt.Errorf("not connected")
 	}
 	name = strings.TrimSpace(name)
@@ -508,10 +513,8 @@ func (c *Client) RequestAppStateRecovery(ctx context.Context, name string) (type
 }
 
 func (c *Client) FetchAppState(ctx context.Context, name string, fullSync, onlyIfNotSynced bool) error {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return fmt.Errorf("not connected")
 	}
 	name = strings.TrimSpace(name)
@@ -525,10 +528,8 @@ func (c *Client) FetchAppState(ctx context.Context, name string, fullSync, onlyI
 // resulting events, so callers can persist that exact collection atomically
 // with their own recovery marker protocol.
 func (c *Client) FetchAppStateEvents(ctx context.Context, name string, fullSync, onlyIfNotSynced bool) ([]any, error) {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return nil, fmt.Errorf("not connected")
 	}
 	name = strings.TrimSpace(name)
@@ -542,10 +543,8 @@ func (c *Client) FetchAppStateEvents(ctx context.Context, name string, fullSync,
 }
 
 func (c *Client) GetGroupInfo(ctx context.Context, jid types.JID) (*types.GroupInfo, error) {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return nil, fmt.Errorf("not connected")
 	}
 	return cli.GetGroupInfo(ctx, jid)
@@ -553,10 +552,8 @@ func (c *Client) GetGroupInfo(ctx context.Context, jid types.JID) (*types.GroupI
 
 // SendChatPresence sends a typing or paused indicator to a chat.
 func (c *Client) SendChatPresence(ctx context.Context, jid types.JID, state types.ChatPresence, media types.ChatPresenceMedia) error {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return fmt.Errorf("not connected")
 	}
 	return cli.SendChatPresence(ctx, jid, state, media)
@@ -574,10 +571,8 @@ func sendInitialAvailablePresence(ctx context.Context, cli *whatsmeow.Client) {
 
 // SendPresence updates the authenticated account's global presence status.
 func (c *Client) SendPresence(ctx context.Context, presence types.Presence) error {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return fmt.Errorf("not connected")
 	}
 	return cli.SendPresence(ctx, presence)
@@ -586,10 +581,8 @@ func (c *Client) SendPresence(ctx context.Context, presence types.Presence) erro
 // SubscribePresence asks WhatsApp to send a user's presence (online, last
 // seen) to this connection. The subscription ends with the connection.
 func (c *Client) SubscribePresence(ctx context.Context, jid types.JID) error {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return fmt.Errorf("not connected")
 	}
 	return cli.SubscribePresence(ctx, jid)

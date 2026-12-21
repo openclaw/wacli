@@ -136,29 +136,6 @@ func TestReadOnlyLocalResolverReadsSessionLIDMap(t *testing.T) {
 	assertNoAppSQLiteSidecars(t, sessionPath)
 }
 
-func TestReadOnlySessionURIEscapesPathDelimiters(t *testing.T) {
-	uri := readOnlySessionURI(filepath.Join(t.TempDir(), "session?prod#1.db"))
-	if strings.Contains(uri, "session?prod#1.db") {
-		t.Fatalf("readOnlySessionURI = %q, want escaped path delimiters", uri)
-	}
-	if !strings.Contains(uri, "session%3Fprod%231.db") {
-		t.Fatalf("readOnlySessionURI = %q, want escaped session filename", uri)
-	}
-	if !strings.Contains(uri, "?_foreign_keys=on") {
-		t.Fatalf("readOnlySessionURI = %q, want SQLite query params", uri)
-	}
-}
-
-func TestReadOnlySessionURIWindowsPath(t *testing.T) {
-	uri := readOnlySessionURI(`C:\Users\me\.wacli\session.db`)
-	if !strings.HasPrefix(uri, "file:///C:/Users/me/.wacli/session.db?") {
-		t.Fatalf("readOnlySessionURI = %q, want absolute Windows file URI", uri)
-	}
-	if !strings.Contains(uri, "mode=ro") {
-		t.Fatalf("readOnlySessionURI = %q, want read-only query parameter", uri)
-	}
-}
-
 func TestReadOnlyLocalResolverUsesExactPercentEscapedStorePath(t *testing.T) {
 	storeDir := filepath.Join(t.TempDir(), "store%3fprod%23one")
 	writer, err := New(Options{StoreDir: storeDir})

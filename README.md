@@ -1,4 +1,4 @@
-# wacli 🗃️ — WhatsApp from your terminal
+# wacli — WhatsApp from your terminal
 
 ![wacli banner](docs/assets/readme-banner.jpg)
 
@@ -108,8 +108,7 @@ Development uses the Go 1.27.5 toolchain selected by `go.mod`, Node.js 24 or new
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm build
-pnpm format:check && pnpm lint && pnpm test
+pnpm format:check && pnpm lint && pnpm lint:deadcode && pnpm test && pnpm build && pnpm docs:site && git diff --check
 ```
 
 ## Credits

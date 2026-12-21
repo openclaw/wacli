@@ -136,7 +136,7 @@ func newSendTextCmd(flags *rootFlags) *cobra.Command {
 			}
 
 			preview, previewWarning := fetchLinkPreview(ctx, message, noPreview)
-			msgID, storeErr, err := sendTextWithHistory(ctx, a, reconnectForSend(a), toJID, message, replyTo, replyToSender, preview, mentionedJIDs, ephemeralOpts, textSendOptions{allowSelf: allowSelf, warn: func(msg string) { warnLinkPreviewThumbnail(os.Stderr, msg) }})
+			msgID, storeErr, err := sendTextWithHistory(ctx, a, reconnectForSend(a), toJID, message, replyTo, replyToSender, preview, mentionedJIDs, ephemeralOpts, textSendOptions{allowSelf: allowSelf, warn: func(msg string) { warnSend(os.Stderr, msg) }})
 			if err != nil {
 				return err
 			}
@@ -512,9 +512,7 @@ func warnLinkPreviewSkipped(w io.Writer, msg string) {
 	fmt.Fprintf(w, "warning: %s (%s)\n", out.SanitizeHuman(msg), linkPreviewSkippedHint)
 }
 
-// warnVoiceNoteMetadata reports on the human channel what a sent voice note
-// went without.
-func warnVoiceNoteMetadata(w io.Writer, msg string) {
+func warnSend(w io.Writer, msg string) {
 	if msg == "" {
 		return
 	}
@@ -536,7 +534,7 @@ func warnDelegatedVoiceNoteMetadata(events *out.EventWriter, w io.Writer, msg st
 		_ = events.Emit("warning", map[string]any{"code": voiceNoteMetadataWarningCode, "message": msg})
 		return
 	}
-	warnVoiceNoteMetadata(w, msg)
+	warnSend(w, msg)
 }
 
 func decodeMessageEscapes(s string) (string, error) {

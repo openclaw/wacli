@@ -99,7 +99,7 @@ func newSendVoiceCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			warnVoiceNoteMetadata(os.Stderr, res.voiceWarning)
+			warnSend(os.Stderr, res.voiceWarning)
 			warnSendStoreFailure(os.Stderr, res.id, res.storeWarning)
 
 			waitForPostSendRetryReceipts(ctx, postSendWait)

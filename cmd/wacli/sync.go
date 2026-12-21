@@ -93,13 +93,9 @@ func newSyncCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			mode := appPkg.SyncModeFollow
-			if once {
-				mode = appPkg.SyncModeOnce
-			} else if follow {
+			mode := appPkg.SyncModeOnce
+			if follow && !once {
 				mode = appPkg.SyncModeFollow
-			} else {
-				mode = appPkg.SyncModeOnce
 			}
 
 			var stopSendDelegate func()

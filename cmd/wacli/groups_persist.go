@@ -7,13 +7,6 @@ import (
 	"go.mau.fi/whatsmeow/types"
 )
 
-func canonicalCLIJID(jid types.JID) types.JID {
-	if jid.Server == types.DefaultUserServer {
-		return jid.ToNonAD()
-	}
-	return jid
-}
-
 type groupJIDResolver interface {
 	ResolveLIDToPN(context.Context, types.JID) types.JID
 }

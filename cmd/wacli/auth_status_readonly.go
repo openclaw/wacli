@@ -31,7 +31,7 @@ func readOnlyAuthStatus(storeDir string) (bool, string, error) {
 	if strings.ContainsAny(sessionPath, "?#") {
 		return false, "", fmt.Errorf("session path must not contain '?' or '#'")
 	}
-	db, err := sql.Open("sqlite3", readOnlySessionSQLiteURI(sessionPath))
+	db, err := sql.Open("sqlite3", sqliteutil.ReadOnlyURI(sessionPath, false))
 	if err != nil {
 		return false, "", fmt.Errorf("open session db: %w", err)
 	}
@@ -55,21 +55,4 @@ func readOnlyAuthStatus(storeDir string) (bool, string, error) {
 	default:
 		return false, "", fmt.Errorf("read auth status: %w", err)
 	}
-}
-
-func readOnlySessionSQLiteURI(path string) string {
-	params := "mode=ro&_query_only=1&readonly_shm=1&_busy_timeout=5000"
-	if !sqliteSessionSidecarsExist(path) {
-		params += "&immutable=1"
-	}
-	return sqliteutil.FileURI(path, params)
-}
-
-func sqliteSessionSidecarsExist(path string) bool {
-	for _, suffix := range []string{"-journal", "-wal", "-shm"} {
-		if _, err := os.Stat(path + suffix); err == nil {
-			return true
-		}
-	}
-	return false
 }

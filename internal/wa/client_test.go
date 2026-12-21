@@ -16,6 +16,19 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+func TestDisconnectedGroupAndPresenceOperations(t *testing.T) {
+	c := &Client{}
+	if _, err := c.GetJoinedGroups(t.Context()); err == nil || err.Error() != "not connected" {
+		t.Fatalf("groups: %v", err)
+	}
+	if err := c.SendPresence(t.Context(), types.PresenceAvailable); err == nil || err.Error() != "not connected" {
+		t.Fatalf("presence: %v", err)
+	}
+	if _, err := c.GroupInfoSnapshot(t.Context(), types.EmptyJID); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("snapshot: %v", err)
+	}
+}
+
 func TestNewEnablesRetryMessageStore(t *testing.T) {
 	c, err := New(Options{StorePath: filepath.Join(t.TempDir(), "session.db")})
 	if err != nil {

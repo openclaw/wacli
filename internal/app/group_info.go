@@ -12,18 +12,10 @@ import (
 	"go.mau.fi/whatsmeow/types"
 )
 
-// Storing a group message asked WhatsApp's servers for the group's info
-// twice, once for the chat name and once to refresh the stored group, and
-// rewrote every participant each time, so a history chunk of a few thousand
-// group messages spent minutes on round trips. The answer is now kept for a
-// while and stored once.
+// Reuse a roster across a history chunk. Membership changes invalidate
+// it immediately. A failed fetch should not block retries for as long.
 const (
-	// groupInfoReuse is how long a group's info is reused. A change to the
-	// group that this device is told about ends it early.
-	groupInfoReuse = 10 * time.Minute
-	// groupInfoFailureReuse is how long a failed lookup is reused: a group
-	// this account has left is not asked about for every message it has in
-	// the history, and a passing failure clears quickly.
+	groupInfoReuse        = 10 * time.Minute
 	groupInfoFailureReuse = time.Minute
 )
 

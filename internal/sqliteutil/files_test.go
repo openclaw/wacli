@@ -41,6 +41,27 @@ func TestChmodFilesIgnoresMissingSidecars(t *testing.T) {
 	}
 }
 
+func TestReadOnlyURIUsesLockingForLiveDatabases(t *testing.T) {
+	for _, foreignKeys := range []bool{false, true} {
+		query := "_busy_timeout=5000&mode=ro&_query_only=1&readonly_shm=1"
+		if foreignKeys {
+			query = "_foreign_keys=on&" + query
+		}
+		for _, suffix := range []string{"", "-journal", "-wal", "-shm"} {
+			path := filepath.Join(t.TempDir(), "session.db")
+			want := query
+			if suffix == "" {
+				want += "&immutable=1"
+			} else if err := os.WriteFile(path+suffix, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if got := ReadOnlyURI(path, foreignKeys); got != FileURI(path, want) {
+				t.Errorf("sidecar %q: %s", suffix, got)
+			}
+		}
+	}
+}
+
 func TestFileURIEscapesPathDelimiters(t *testing.T) {
 	uri := FileURI(filepath.Join(t.TempDir(), "store%3fprod", "session?prod#1.db"), "_foreign_keys=on")
 	if filepath.Base(uri) == "session?prod#1.db?_foreign_keys=on" {

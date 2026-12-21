@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 	"time"
@@ -69,7 +68,7 @@ func newSendReactCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			warnReactionOwnership(os.Stderr, ownershipWarning)
+			warnSend(os.Stderr, ownershipWarning)
 			chat = warmupRecipient(ctx, a.WA(), chat, os.Stderr)
 			if err := warnRapidSendIfNeeded(a.StoreDir(), time.Now().UTC(), os.Stderr); err != nil {
 				return err
@@ -164,13 +163,6 @@ func directReactionSender(ctx context.Context, db reactionMessageGetter, resolve
 		return sender, "", nil
 	}
 	return chat, "", nil
-}
-
-func warnReactionOwnership(w io.Writer, msg string) {
-	if msg == "" {
-		return
-	}
-	fmt.Fprintf(w, "warning: %s\n", out.SanitizeHuman(msg))
 }
 
 type reactionMessageGetter interface {
