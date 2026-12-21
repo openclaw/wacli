@@ -42,7 +42,6 @@ wacli contacts tags rm --jid JID --tag TAG
 - Display precedence is local alias, imported system name, then WhatsApp names.
 - Use `import-system --dry-run` before writing. Use `import-system --clear` to remove imported system names.
 - See [contacts import-system](contacts-import-system.md) for the full import workflow, JSON shape, file format, and verification steps.
-- Tags are local grouping metadata for scripts and future workflows.
 
 ## Examples
 
@@ -50,7 +49,7 @@ wacli contacts tags rm --jid JID --tag TAG
 wacli contacts search Alice
 wacli contacts show --jid 1234567890@s.whatsapp.net
 wacli contacts resolve 123456789@lid 987654321@lid --json
-wacli contacts check +43 664 12345678 --json
+wacli contacts check "+1 555 010 1010" --json
 wacli contacts refresh
 wacli contacts import-system --dry-run
 wacli contacts save --account-wide --jid +1234567890 --name "Alice Smith"

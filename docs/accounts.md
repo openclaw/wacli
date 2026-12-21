@@ -1,7 +1,5 @@
 # accounts
 
-Read when: using more than one WhatsApp account, choosing the active account, or migrating from manual `--store` directories.
-
 `wacli accounts` manages named accounts. Each account is an isolated store directory with its own WhatsApp linked-device session, local mirror database, media files, and lock.
 
 ## Commands
@@ -23,7 +21,10 @@ wacli --account personal send text --to 1234567890 --message "hi"
 
 ## Config
 
-The default config path is `<base>/config.yaml`, where `<base>` is the default store root (`~/.wacli` on macOS and existing legacy Linux installs, otherwise `~/.local/state/wacli` on Linux).
+The default config file is `config.yaml` in the platform state directory.
+
+- On Linux, an absolute `XDG_STATE_HOME` selects `$XDG_STATE_HOME/wacli`. Otherwise the default is `~/.local/state/wacli`. An existing `~/.wacli` is reused only when the default directory is absent.
+- Other platforms use `~/.wacli`.
 
 Set `WACLI_CONFIG` to select a different account config file for every command, including `accounts add`, `list`, and `use`. For example:
 
@@ -49,13 +50,11 @@ Relative `store` paths resolve from the config directory. Absolute paths are all
 
 ## Selection Rules
 
-Store selection is intentionally explicit:
-
 1. `--store DIR` uses that exact store and cannot be combined with `--account`.
 2. `--account NAME` resolves `NAME` from `config.yaml`.
-3. `WACLI_STORE_DIR` keeps its existing override behavior for scripts and one-off stores.
+3. `WACLI_STORE_DIR` overrides the configured default account.
 4. If `default_account` is set, commands use that account.
-5. Otherwise existing single-store behavior remains: XDG state dir on Linux, or `~/.wacli` elsewhere.
+5. Otherwise commands use the platform state directory.
 
 Account names may contain letters, digits, `.`, `_`, and `-`, and must start with a letter or digit.
 
@@ -63,5 +62,5 @@ Account names may contain letters, digits, `.`, `_`, and `-`, and must start wit
 
 - `accounts add NAME` creates the isolated store and then runs the normal auth/bootstrap flow for that account. Use `--no-auth` to only write config and create the store.
 - Locks are per account store, so `wacli --account personal sync --follow` and `wacli --account work chats list` do not block each other unless they share the same store path.
-- Cross-account search or status should be explicit aggregate commands, not accidental shared database queries.
+- `accounts remove NAME` removes the registry entry and leaves the store on disk. Removing the default account clears the default.
 - Use `--store DIR` for one-off migration/debugging against an old manual store.

@@ -5,7 +5,7 @@ description: "Install wacli via Homebrew tap, prebuilt release archives, or a lo
 
 # Install
 
-`wacli` ships as a single binary. Local builds need cgo (because of `go-sqlite3` with FTS5); release artifacts and the Homebrew tap take care of that for you.
+`wacli` ships as a single binary. Homebrew and release archives include SQLite with FTS5 search.
 
 ## Homebrew (macOS, Linux)
 
@@ -21,7 +21,7 @@ brew update
 brew reinstall openclaw/tap/wacli
 ```
 
-## GitHub releases (raw binaries)
+## GitHub release archives
 
 Download the matching archive from the [latest release](https://github.com/openclaw/wacli/releases) and put `wacli` (or `wacli.exe` on Windows) on your `PATH`.
 
@@ -33,14 +33,12 @@ Download the matching archive from the [latest release](https://github.com/openc
 - Debian / Ubuntu: `sudo apt install build-essential`.
 - Fedora / RHEL: `sudo dnf groupinstall "Development Tools"`.
 
-Then:
-
 ```bash
 CGO_ENABLED=1 CGO_CFLAGS="-Wno-error=missing-braces" \
   go install -tags sqlite_fts5 github.com/openclaw/wacli/cmd/wacli@latest
 ```
 
-For local development:
+## Local development
 
 Install Node.js 24 or newer and the pnpm version pinned in `package.json`.
 Corepack users can run `corepack pnpm install --frozen-lockfile`
@@ -49,8 +47,8 @@ from the checkout to download and verify that pinned version.
 ```bash
 git clone https://github.com/openclaw/wacli.git
 cd wacli
+pnpm install --frozen-lockfile
 make build
-make check
 ./dist/wacli --version
 ```
 
@@ -58,8 +56,7 @@ The `sqlite_fts5` build tag is required for `messages search` to use the FTS5 in
 
 GCC 15 has stricter brace-init warnings; the `-Wno-error=missing-braces` flag keeps the `go-sqlite3` build green there. macOS / clang and older GCC do not need it.
 
-The Makefile is a thin wrapper over the existing pnpm scripts. `make build`
-writes `./dist/wacli`; `make check` runs the complete local CI gate.
+`make build` writes `./dist/wacli`. The full `make check` gate also needs GoReleaser on `PATH` or a `GORELEASER` executable path to validate both release configurations.
 
 Repository development, CI, and Docker builds select Go 1.27.5 for its compiler, runtime, cgo, and standard-library security fixes. The `toolchain` directive in `go.mod` selects that build version without raising the Go 1.27.0 source minimum; normal Go toolchain auto-selection downloads it when needed.
 
@@ -71,7 +68,7 @@ wacli doctor
 wacli --help
 ```
 
-`wacli doctor` checks the store directory, database integrity, FTS5 availability, and (with `--connect`) live connectivity to WhatsApp. See [Doctor](doctor.md).
+[Doctor](doctor.md) reports the selected store directory, lock, authentication state, row counts and FTS5 availability. Add `--connect` for a live login check when the store is free.
 
 ## Updating
 
@@ -79,12 +76,11 @@ wacli --help
 - **GitHub release archives**: download the new tarball / ZIP and replace the binary.
 - **Source builds**: `git pull && make build` (or `pnpm build`). Local builds use the version compiled into the source tree; release artifacts inject the tag during GoReleaser builds.
 
-The local store format is forward-compatible across point releases; routine upgrades do not require re-pairing.
+Back up the store before upgrading. Routine upgrades reuse the paired session.
 
 ## Storage
 
-- Default store directory: `~/.local/state/wacli` on Linux (XDG state dir), `~/.wacli` on macOS / Windows. Existing Linux `~/.wacli` directories keep working.
-- Override with `--store DIR` or `WACLI_STORE_DIR`.
+- See [Accounts](accounts.md) for platform defaults, the legacy Linux path and overrides.
 - The store contains `session.db` (whatsmeow keys), `wacli.db` (messages + FTS), `media/`, and a `LOCK` file. See [Spec](spec.md#storage-layout) for the layout.
 - Permissions are owner-only (`0700` on the directory, `0600` on files). Do not relax these — they protect your WhatsApp session keys.
 
