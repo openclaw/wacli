@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -45,36 +44,18 @@ func doctorConnectionState(authed, connected, lockHeld, connect, sessionRevoked 
 	}
 }
 
-type doctorStoreStats struct {
-	StatsKnown     bool   `json:"-"`
-	Messages       int64  `json:"messages"`
-	Chats          int64  `json:"chats"`
-	Contacts       int64  `json:"contacts"`
-	Groups         int64  `json:"groups"`
-	LastSyncAt     string `json:"last_sync_at,omitempty"`
-	LastActivityAt string `json:"last_activity_at,omitempty"`
+type DoctorCounts struct {
+	Messages int64 `json:"messages"`
+	Chats    int64 `json:"chats"`
+	Contacts int64 `json:"contacts"`
+	Groups   int64 `json:"groups"`
 }
 
-func (s doctorStoreStats) MarshalJSON() ([]byte, error) {
-	type storeStatsJSON struct {
-		Messages       *int64 `json:"messages,omitempty"`
-		Chats          *int64 `json:"chats,omitempty"`
-		Contacts       *int64 `json:"contacts,omitempty"`
-		Groups         *int64 `json:"groups,omitempty"`
-		LastSyncAt     string `json:"last_sync_at,omitempty"`
-		LastActivityAt string `json:"last_activity_at,omitempty"`
-	}
-	out := storeStatsJSON{
-		LastSyncAt:     s.LastSyncAt,
-		LastActivityAt: s.LastActivityAt,
-	}
-	if s.StatsKnown {
-		out.Messages = &s.Messages
-		out.Chats = &s.Chats
-		out.Contacts = &s.Contacts
-		out.Groups = &s.Groups
-	}
-	return json.Marshal(out)
+type doctorStoreStats struct {
+	// A heartbeat can exist even when the database is unavailable.
+	*DoctorCounts
+	LastSyncAt     string `json:"last_sync_at,omitempty"`
+	LastActivityAt string `json:"last_activity_at,omitempty"`
 }
 
 type doctorReport struct {
@@ -90,18 +71,6 @@ type doctorReport struct {
 	FTSEnabled      bool              `json:"fts_enabled"`
 	Store           *doctorStoreStats `json:"store,omitempty"`
 	StoreError      string            `json:"store_error,omitempty"`
-}
-
-func doctorStoreStatsFromStoreStats(stats store.StoreStats) doctorStoreStats {
-	out := doctorStoreStats{
-		StatsKnown: true,
-		Messages:   stats.Messages,
-		Chats:      stats.Chats,
-		Contacts:   stats.Contacts,
-		Groups:     stats.Groups,
-	}
-
-	return out
 }
 
 func writeDoctorReport(w io.Writer, rep doctorReport) {
@@ -123,7 +92,7 @@ func writeDoctorReport(w io.Writer, rep doctorReport) {
 	fmt.Fprintf(tw, "CONNECTION_STATE\t%s\n", sanitize(rep.ConnectionState))
 	fmt.Fprintf(tw, "FTS5\t%v\n", rep.FTSEnabled)
 	if rep.Store != nil {
-		if rep.Store.StatsKnown {
+		if rep.Store.DoctorCounts != nil {
 			fmt.Fprintf(tw, "MESSAGES\t%d\n", rep.Store.Messages)
 			fmt.Fprintf(tw, "CHATS\t%d\n", rep.Store.Chats)
 			fmt.Fprintf(tw, "CONTACTS\t%d\n", rep.Store.Contacts)
@@ -242,8 +211,9 @@ func newDoctorCmd(flags *rootFlags) *cobra.Command {
 			}
 			if db != nil {
 				if raw, err := db.Stats(); err == nil {
-					converted := doctorStoreStatsFromStoreStats(raw)
-					stats = &converted
+					stats = &doctorStoreStats{DoctorCounts: &DoctorCounts{
+						Messages: raw.Messages, Chats: raw.Chats, Contacts: raw.Contacts, Groups: raw.Groups,
+					}}
 					if synced, err := db.LastSuccessfulSync(); err != nil {
 						storeErr = err.Error()
 					} else if synced != nil {
