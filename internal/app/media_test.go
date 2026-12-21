@@ -5,8 +5,6 @@ import (
 	"os"
 	"testing"
 	"time"
-
-	"github.com/openclaw/wacli/internal/store"
 )
 
 func TestMediaEnqueuerBackpressure(t *testing.T) {
@@ -103,26 +101,7 @@ func TestDownloadMediaJobMarksDownloaded(t *testing.T) {
 	if err := a.db.UpsertChat(chat, "dm", "Alice", time.Now()); err != nil {
 		t.Fatalf("UpsertChat: %v", err)
 	}
-	if err := a.db.UpsertMessage(store.UpsertMessageParams{
-		ChatJID:       chat,
-		MsgID:         "mid",
-		SenderJID:     chat,
-		SenderName:    "Alice",
-		Timestamp:     time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC),
-		FromMe:        false,
-		Text:          "",
-		MediaType:     "image",
-		MediaCaption:  "cap",
-		Filename:      "pic.jpg",
-		MimeType:      "image/jpeg",
-		DirectPath:    "/direct/path",
-		MediaKey:      []byte{1, 2, 3},
-		FileSHA256:    []byte{4, 5},
-		FileEncSHA256: []byte{6, 7},
-		FileLength:    123,
-	}); err != nil {
-		t.Fatalf("UpsertMessage: %v", err)
-	}
+	insertMediaMessage(t, a, chat, "mid", time.Now())
 
 	downloaded, err := a.downloadMediaJob(context.Background(), mediaJob{chatJID: chat, msgID: "mid"})
 	if err != nil {

@@ -386,10 +386,10 @@ func TestRetryMediaRejectsNegativeOptions(t *testing.T) {
 }
 
 func TestIsExpiredMediaDownload(t *testing.T) {
-	if !isExpiredMediaDownload(fmt.Errorf("wrapped: %w", whatsmeow.ErrMediaDownloadFailedWith410)) {
+	if !IsExpiredMediaDownload(fmt.Errorf("wrapped: %w", whatsmeow.ErrMediaDownloadFailedWith410)) {
 		t.Fatalf("expected wrapped 410 to be expired")
 	}
-	if isExpiredMediaDownload(errors.New("timeout")) {
+	if IsExpiredMediaDownload(errors.New("timeout")) {
 		t.Fatalf("unexpected transient error classified as expired")
 	}
 }
