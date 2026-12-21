@@ -7,11 +7,10 @@ import { fileURLToPath } from "node:url";
 
 export const RELEASE_REPOSITORY = "openclaw/wacli";
 export const RELEASE_GO_VERSION = "go1.27.5";
-export const RELEASE_GO_TOOLCHAIN = "go1.27.5";
 export const RELEASE_GOVULNCHECK_VERSION = "v1.11.0";
 export const RELEASE_IDENTIFIER = "org.openclaw.wacli";
-export const RELEASE_TEAM_ID = "FWJYW4S8P8";
-export const RELEASE_AUTHORITY = `Developer ID Application: OpenClaw Foundation (${RELEASE_TEAM_ID})`;
+const RELEASE_TEAM_ID = "FWJYW4S8P8";
+const RELEASE_AUTHORITY = `Developer ID Application: OpenClaw Foundation (${RELEASE_TEAM_ID})`;
 export const RELEASE_DESIGNATED_REQUIREMENT =
   `designated => identifier "${RELEASE_IDENTIFIER}" and anchor apple generic ` +
   `and certificate leaf[subject.OU] = "${RELEASE_TEAM_ID}"`;
@@ -66,27 +65,8 @@ export function releaseGoVersionForCommit(commit, options = {}) {
   return toolchain;
 }
 
-export function archiveNames(version) {
-  return [
-    `wacli_${version}_darwin_amd64.tar.gz`,
-    `wacli_${version}_darwin_arm64.tar.gz`,
-    `wacli_${version}_darwin_universal.tar.gz`,
-    `wacli_${version}_linux_amd64.tar.gz`,
-    `wacli_${version}_linux_arm64.tar.gz`,
-    `wacli_${version}_windows_amd64.zip`,
-  ];
-}
-
-export function crossPlatformArchiveNames(version) {
-  return archiveNames(version).slice(3);
-}
-
-export function releaseAssetNames(version) {
-  return [...archiveNames(version), "checksums.txt"];
-}
-
-export function releaseArchiveTarget(name, version) {
-  const targets = new Map([
+function archiveTargets(version) {
+  return new Map([
     [`wacli_${version}_darwin_amd64.tar.gz`, { goos: "darwin", goarch: "amd64" }],
     [`wacli_${version}_darwin_arm64.tar.gz`, { goos: "darwin", goarch: "arm64" }],
     [`wacli_${version}_darwin_universal.tar.gz`, { goos: "darwin", goarch: "universal" }],
@@ -94,7 +74,24 @@ export function releaseArchiveTarget(name, version) {
     [`wacli_${version}_linux_arm64.tar.gz`, { goos: "linux", goarch: "arm64" }],
     [`wacli_${version}_windows_amd64.zip`, { goos: "windows", goarch: "amd64" }],
   ]);
-  const target = targets.get(name);
+}
+
+export function archiveNames(version) {
+  return [...archiveTargets(version).keys()];
+}
+
+export function crossPlatformArchiveNames(version) {
+  return [...archiveTargets(version)]
+    .filter(([, target]) => target.goos !== "darwin")
+    .map(([name]) => name);
+}
+
+export function releaseAssetNames(version) {
+  return [...archiveNames(version), "checksums.txt"];
+}
+
+export function releaseArchiveTarget(name, version) {
+  const target = archiveTargets(version).get(name);
   if (!target) throw new Error(`unknown release archive target ${name}`);
   return target;
 }
@@ -190,7 +187,7 @@ export function sanitizedExecutionEnv(extra = {}, source = process.env) {
   return env;
 }
 
-export function parseCodeSignatureDisplay(text) {
+function parseCodeSignatureDisplay(text) {
   const values = new Map();
   const authorities = [];
   for (const line of String(text).split(/\r?\n/)) {
@@ -204,7 +201,7 @@ export function parseCodeSignatureDisplay(text) {
   return { values, authorities };
 }
 
-export function assertCodeSignatureIdentity(displayText, requirementText) {
+function assertCodeSignatureIdentity(displayText, requirementText) {
   const { values, authorities } = parseCodeSignatureDisplay(displayText);
   if (values.get("Identifier") !== RELEASE_IDENTIFIER) {
     throw new Error(`wrong signing identifier: ${values.get("Identifier") || "missing"}`);
@@ -308,10 +305,10 @@ export function assertArchiveContents(archive, expectedBinary, options = {}) {
   assertExactInventory(names, ["LICENSE", "README.md", expectedBinary], "archive entry");
 }
 
-export function inspectLinkedReleaseVersion(binary, options = {}) {
+function inspectLinkedReleaseVersion(binary, options = {}) {
   const run = options.run ?? runCommand;
   const env = sanitizedExecutionEnv(
-    { GOTOOLCHAIN: RELEASE_GO_TOOLCHAIN },
+    { GOTOOLCHAIN: RELEASE_GO_VERSION },
     options.env ?? process.env,
   );
   assertNoReleaseCredentials(env);

@@ -29,7 +29,11 @@ Store selection and the supported legacy Linux directory fallback are documented
 
 Commands that write local state or access the live WhatsApp session acquire the per-store lock. `--lock-wait` controls bounded waiting. `--read-only` and `WACLI_READONLY=1` reject intentional writes; local readers can inspect the mirror while sync owns the lock.
 
-After `sync --follow` completes startup, its local delegate socket accepts supported send, chat-state, contact registration check, contact save, group creation, and group invite-link operations. The follow process retains ownership of the session and store lock. The invoking command still validates writable mode and preserves its normal result format. See [send](send.md), [chats](chats.md), [contacts](contacts.md), and [groups](groups.md) for supported operations and upgrade constraints.
+After startup, `sync --follow` keeps ownership of the session and lock. Its local socket or Windows named pipe accepts supported requests from other commands. Callers still enforce the command's read-only policy and format the result.
+
+- [Sends](send.md), poll votes, [message edits and pins](messages.md), [chat state and read receipts](chats.md)
+- [Contact checks and saves](contacts.md), [group creation, info and invite links](groups.md)
+- [Presence](presence.md), [profile picture info](profile.md), [media downloads](media.md) and [transport health](sync.md)
 
 ## Authentication and synchronization
 

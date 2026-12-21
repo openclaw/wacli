@@ -14,7 +14,6 @@ import { validateAuthenticatedCrossPlatformDirectory } from "./download-cross-pl
 import { extractReleaseNotes } from "./extract-release-notes.mjs";
 import {
   RELEASE_DESIGNATED_REQUIREMENT,
-  RELEASE_GO_TOOLCHAIN,
   RELEASE_GO_VERSION,
   RELEASE_IDENTIFIER,
   RELEASE_REPOSITORY,
@@ -208,7 +207,7 @@ export function prepareDarwinRelease(options) {
   const candidateDir = path.join(tempRoot, "candidate");
   fs.mkdirSync(candidateDir);
 
-  const buildEnv = sanitizedExecutionEnv({ GOTOOLCHAIN: RELEASE_GO_TOOLCHAIN }, env);
+  const buildEnv = sanitizedExecutionEnv({ GOTOOLCHAIN: RELEASE_GO_VERSION }, env);
 
   try {
     const goVersion = run("go", ["env", "GOVERSION"], { cwd: repoRoot, env: buildEnv }).stdout.trim();

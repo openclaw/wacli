@@ -20,7 +20,7 @@ import {
   crossPlatformWorkflowPath,
 } from "./collect-cross-platform-assets.mjs";
 
-export const authenticatedCrossPlatformName = "authenticated-cross-platform.json";
+const authenticatedCrossPlatformName = "authenticated-cross-platform.json";
 
 function sha256FromDigest(digest, label) {
   const match = /^sha256:([0-9a-f]{64})$/.exec(String(digest ?? ""));
@@ -34,7 +34,7 @@ function positiveInteger(value, label) {
   return number;
 }
 
-export function validateCrossPlatformControlPlane({
+function validateCrossPlatformControlPlane({
   repository,
   protectedBranch,
   workflow,
@@ -100,7 +100,7 @@ export function validateCrossPlatformControlPlane({
   sha256FromDigest(artifact.digest, "GitHub artifact digest");
 }
 
-export function validateCrossPlatformProvenance(provenance, options) {
+function validateCrossPlatformProvenance(provenance, options) {
   const {
     sourceDir,
     version,

@@ -99,12 +99,28 @@ test("docs site build renders structured heading facts into the generated page",
     "# Install\n\n## AT&T **bold**\n\n### [<img onerror=alert(1)>](https://example.com)\n",
   );
   fs.writeFileSync(path.join(root, "docs", "quickstart.md"), "# Quickstart\n");
-  const result = spawnSync(process.execPath, [path.resolve("scripts/build-docs-site.mjs")], {
-    cwd: root,
-    encoding: "utf8",
-  });
+  fs.writeFileSync(path.join(root, "docs", "notes.md"), "# Notes\n");
+  const build = () => {
+    const result = spawnSync(process.execPath, [path.resolve("scripts/build-docs-site.mjs")], {
+      cwd: root,
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return fs.readFileSync(path.join(root, "dist", "docs-site", "llms.txt"), "utf8");
+  };
 
-  assert.equal(result.status, 0, result.stderr);
+  const local = build();
+  assert.deepEqual(local.split("\n").filter((line) => /^- (Home|Install|Quickstart|Notes):/.test(line)), [
+    "- Home: index.html", "- Install: install.html", "- Quickstart: quickstart.html", "- Notes: notes.html",
+  ]);
+  fs.writeFileSync(path.join(root, "docs", "CNAME"), "docs.example.com\n");
+  fs.writeFileSync(path.join(root, "docs", "notes.md"), "---\npermalink: /notes/\n---\n# Notes\n");
+  const published = build();
+  assert.ok(published.includes("- Home: https://docs.example.com/\n"));
+  assert.ok(published.includes("- Notes: https://docs.example.com/notes/\n"));
+  assert.ok(published.includes("- brew install openclaw/tap/wacli\n"));
+  assert.ok(published.includes("Source: https://github.com/openclaw/wacli\n"));
+
   const page = fs.readFileSync(path.join(root, "dist", "docs-site", "install.html"), "utf8");
   assert.match(page, /href="#at-t-bold">AT&amp;T bold<\/a>/);
   assert.match(page, /href="#img-onerror-alert-1-https-example-com">&lt;img onerror=alert\(1\)&gt;<\/a>/);

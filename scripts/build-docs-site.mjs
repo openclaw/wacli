@@ -27,21 +27,18 @@ const sections = [
   ["Reference", ["spec.md", "docs.md", "store.md", "integrations.md", "completion.md", "version.md", "help.md", "release.md"]],
 ];
 
-const buildExcludes = [];
-
 fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(outDir, { recursive: true });
 
-const allPages = allMarkdown(docsDir).map((file) => {
+const pages = allMarkdown(docsDir).map((file) => {
   const rel = path.relative(docsDir, file).replaceAll(path.sep, "/");
   const raw = fs.readFileSync(file, "utf8");
   const { frontmatter, body } = parseFrontmatter(raw);
   const cleaned = stripStrayDirectives(body);
   const title = frontmatter.title || firstHeading(cleaned) || titleize(path.basename(rel, ".md"));
-  return { file, rel, title, outRel: outPath(rel, frontmatter), markdown: cleaned, frontmatter };
+  return { rel, title, outRel: outPath(rel, frontmatter), markdown: cleaned, frontmatter };
 });
 
-const pages = allPages.filter((page) => !buildExcludes.some((re) => re.test(page.rel)));
 const pageMap = new Map(pages.map((page) => [page.rel, page]));
 const permalinkMap = new Map();
 for (const page of pages) {
@@ -64,7 +61,7 @@ const orderedPages = nav.flatMap((s) => s.pages);
 for (const page of pages) {
   const { html, headings } = renderMarkdown(page.markdown, page.rel, rewriteHref);
   const toc = tocFromHeadings(headings);
-  const idx = orderedPages.findIndex((p) => p.rel === page.rel);
+  const idx = orderedPages.indexOf(page);
   const prev = idx > 0 ? orderedPages[idx - 1] : null;
   const next = idx >= 0 && idx < orderedPages.length - 1 ? orderedPages[idx + 1] : null;
   const sectionName = sectionByRel.get(page.rel) || "Reference";
@@ -82,64 +79,38 @@ fs.writeFileSync(path.join(outDir, "llms.txt"), llmsTxt(), "utf8");
 console.log(`built docs site: ${path.relative(root, outDir)}`);
 
 function llmsTxt() {
-  const origin = docsOrigin();
-  const source = docsSourceUrl();
-  const name = typeof productName !== "undefined" ? productName : path.basename(root);
-  const description = typeof productDescription !== "undefined" ? productDescription : `${name} documentation index.`;
-  const install = docsInstallHint();
-  const docPages = docsLlmsPages().map((page) => `- ${page.title}: ${pageUrl(origin, page.outRel)}`);
+  const origin = siteBase.replace(/\/$/, "");
+  const seen = new Set();
   const lines = [
-    `# ${name}`,
+    `# ${productName}`,
     "",
-    description,
+    productDescription,
     "",
     "Canonical documentation:",
-    ...docPages,
   ];
-  if (install) {
-    lines.push("", "Install:", `- ${install}`);
+  for (const page of [...orderedPages, ...pages]) {
+    if (seen.has(page.outRel)) continue;
+    seen.add(page.outRel);
+    const rel = pagePath(page.outRel);
+    const url = origin ? `${origin}/${rel}` : rel || "index.html";
+    lines.push(`- ${page.title}: ${url}`);
   }
-  if (source) {
-    lines.push("", `Source: ${source}`);
-  }
-  lines.push("", "Guidance for agents:", "- Prefer the canonical documentation URLs above over README excerpts or package metadata.", "- Fetch only the pages needed for the current task; this is an index, not a full-site corpus.");
+  lines.push(
+    "",
+    "Install:",
+    `- ${brewInstall}`,
+    "",
+    `Source: ${repoBase}`,
+    "",
+    "Guidance for agents:",
+    "- Prefer the canonical documentation URLs above over README excerpts or package metadata.",
+    "- Fetch only the pages needed for the current task; this is an index, not a full-site corpus.",
+  );
   return `${lines.join("\n")}\n`;
 }
 
-function docsLlmsPages() {
-  const seen = new Set();
-  const ordered = typeof orderedPages !== "undefined" ? orderedPages : [];
-  return [...ordered, ...pages].filter((page) => page.outRel && !seen.has(page.outRel) && seen.add(page.outRel));
-}
-
-function docsOrigin() {
-  const value =
-    (typeof siteBase !== "undefined" && siteBase) ||
-    (typeof siteUrl !== "undefined" && siteUrl) ||
-    (typeof customDomain !== "undefined" && customDomain ? `https://${customDomain}` : "");
-  return value.replace(/\/$/, "");
-}
-
-function docsSourceUrl() {
-  if (typeof repoBase !== "undefined") return repoBase;
-  if (typeof repoUrl !== "undefined") return repoUrl;
-  if (typeof repoEditBase !== "undefined") return repoEditBase.replace(/\/edit\/main\/docs\/?$/, "");
-  return "";
-}
-
-function docsInstallHint() {
-  if (typeof installCommand !== "undefined") return installCommand;
-  if (typeof installLine !== "undefined") return installLine;
-  if (typeof installCmd !== "undefined") return installCmd;
-  if (typeof installSnippet !== "undefined") return installSnippet;
-  if (typeof brewInstall !== "undefined") return brewInstall;
-  return "";
-}
-
-function pageUrl(origin, outRel) {
-  const normalized = outRel === "index.html" ? "" : outRel.replace(/(?:^|\/)index\.html$/, (match) => match === "index.html" ? "" : "/");
-  if (!origin) return normalized || "index.html";
-  return normalized ? `${origin}/${normalized}` : `${origin}/`;
+function pagePath(outRel) {
+  return outRel.replace(/(^|\/)index\.html$/, "$1");
 }
 
 function readCname() {
@@ -199,8 +170,7 @@ function outPath(rel, frontmatter = {}) {
     if (permalink === "/") return "index.html";
     return `${permalink.slice(1)}/index.html`;
   }
-  if (rel === "index.md") return "index.html";
-  if (rel === "README.md") return "index.html";
+  if (rel === "index.md" || rel === "README.md") return "index.html";
   if (rel.endsWith("/README.md")) return rel.replace(/README\.md$/, "index.html");
   return rel.replace(/\.md$/, ".html");
 }
@@ -219,23 +189,18 @@ function rewriteHref(href, currentRel) {
     throw new Error(`unsupported docs link scheme in ${currentRel}: ${href}`);
   }
   const [raw, hash = ""] = href.split("#");
-  if (!raw) return hash ? `#${hash}` : "";
+  let target;
   if (raw.startsWith("/")) {
-    const target = permalinkMap.get(normalizePermalink(raw));
-    if (target) {
-      const currentOut = pageMap.get(currentRel)?.outRel || outPath(currentRel);
-      const out = hrefToOutRel(target.outRel, currentOut);
-      return hash ? `${out}#${hash}` : out;
-    }
-    return href;
+    target = permalinkMap.get(normalizePermalink(raw))?.outRel;
+    if (!target) return href;
+  } else {
+    if (!raw.endsWith(".md")) return href;
+    const rel = path.posix.join(path.posix.dirname(currentRel), raw);
+    target = pageMap.get(rel)?.outRel || outPath(rel);
   }
-  if (!raw.endsWith(".md")) return href;
-  const from = path.posix.dirname(currentRel);
-  const target = path.posix.normalize(path.posix.join(from, raw));
-  let rewritten = pageMap.get(target)?.outRel || outPath(target);
   const currentOut = pageMap.get(currentRel)?.outRel || outPath(currentRel);
-  rewritten = hrefToOutRel(rewritten, currentOut);
-  return `${rewritten}${hash ? `#${hash}` : ""}`;
+  const out = hrefToOutRel(target, currentOut);
+  return hash ? `${out}#${hash}` : out;
 }
 
 function isHomePage(page) {
@@ -295,7 +260,7 @@ function layout({ page, html, toc, prev, next, sectionName }) {
   const tocBlock = home ? "" : toc;
   const titleSuffix = home ? `${productName} — ${productTagline}` : `${page.title} — ${productName}`;
   const description = page.frontmatter.description || (home ? productDescription : `${page.title} — ${productName} CLI documentation.`);
-  const canonicalUrl = pageCanonicalUrl(page);
+  const canonicalUrl = siteBase ? `${siteBase}/${pagePath(page.outRel)}` : page.outRel;
   const socialImage = siteBase ? `${siteBase}/social-card.svg` : `${rootPrefix}social-card.svg`;
   const socialMeta = [
     ["link", "rel", "canonical", "href", canonicalUrl],
@@ -356,13 +321,6 @@ function layout({ page, html, toc, prev, next, sectionName }) {
   <script>${js()}</script>
 </body>
 </html>`;
-}
-
-function pageCanonicalUrl(page) {
-  if (!siteBase) return page.outRel;
-  if (page.outRel === "index.html") return `${siteBase}/`;
-  const rel = page.outRel.endsWith("/index.html") ? page.outRel.slice(0, -"index.html".length) : page.outRel;
-  return `${siteBase}/${rel}`;
 }
 
 function tagHtml([tag, k1, v1, k2, v2]) {
