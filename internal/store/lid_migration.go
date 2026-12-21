@@ -470,34 +470,7 @@ func migrateLIDMessagesToPN(tx *sql.Tx, lidJID, pnJID string) error {
 		return fmt.Errorf("apply migrated message purge ledger: %w", err)
 	}
 
-	if _, err := tx.Exec(`
-		UPDATE messages SET
-			chat_name = NULL,
-			sender_jid = NULL,
-			sender_name = NULL,
-			text = NULL,
-			display_text = NULL,
-			quoted_msg_id = NULL,
-			quoted_sender_jid = NULL,
-			is_forwarded = 0,
-			forwarding_score = 0,
-			reaction_to_id = NULL,
-			reaction_emoji = NULL,
-			media_type = NULL,
-			media_caption = NULL,
-			filename = NULL,
-			mime_type = NULL,
-			direct_path = NULL,
-			media_key = NULL,
-			file_sha256 = NULL,
-			file_enc_sha256 = NULL,
-			file_length = NULL,
-			local_path = NULL,
-			downloaded_at = NULL,
-			media_unavailable_at = NULL,
-			edited = 0,
-			edited_ts = 0,
-			buttons = NULL
+	if _, err := tx.Exec(clearMessagePayloadSQL+`
 		WHERE chat_jid = ? AND payload_purged_at IS NOT NULL
 	`, pnJID); err != nil {
 		return fmt.Errorf("preserve purged lid message tombstones: %w", err)
@@ -812,7 +785,7 @@ func mergedPollOptionsJSONTx(tx *sql.Tx, chatJID, msgID, incomingJSON string) (s
 			return "", err
 		}
 		incoming = mergePollOptions(incoming, existing)
-	} else if !isNoRows(err) {
+	} else if err != sql.ErrNoRows {
 		return "", err
 	}
 	out, err := json.Marshal(incoming)
@@ -831,10 +804,6 @@ func decodePollOptionsJSON(raw string) ([]string, error) {
 		return nil, fmt.Errorf("unmarshal migrated poll options: %w", err)
 	}
 	return options, nil
-}
-
-func isNoRows(err error) bool {
-	return err == sql.ErrNoRows
 }
 
 func deleteLIDChat(tx *sql.Tx, lidJID string) error {

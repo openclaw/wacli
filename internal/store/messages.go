@@ -425,7 +425,17 @@ func (d *DB) PurgeMessage(chatJID, msgID string) error {
 			return err
 		}
 	}
-	if _, err := tx.Exec(`
+	if _, err := tx.Exec(clearMessagePayloadSQL+`,
+			payload_purged_at = COALESCE(payload_purged_at, ?)
+		WHERE chat_jid = ? AND msg_id = ?
+	`, purgedAt, chatJID, msgID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Purge and LID migration clear the same payload, but only purge records a new timestamp.
+const clearMessagePayloadSQL = `
 		UPDATE messages SET
 			chat_name = NULL,
 			sender_jid = NULL,
@@ -452,14 +462,7 @@ func (d *DB) PurgeMessage(chatJID, msgID string) error {
 			media_unavailable_at = NULL,
 			edited = 0,
 			edited_ts = 0,
-			buttons = NULL,
-			payload_purged_at = COALESCE(payload_purged_at, ?)
-		WHERE chat_jid = ? AND msg_id = ?
-	`, purgedAt, chatJID, msgID); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
+			buttons = NULL`
 
 type ListMessagesParams struct {
 	key       *messagePageKey

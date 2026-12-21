@@ -8,145 +8,91 @@ import (
 	"testing"
 )
 
-func TestOpenCreatesExpectedSchema(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "wacli.db")
-
-	db, err := Open(path)
+func requireColumns(t *testing.T, db *DB, table string, names ...string) {
+	t.Helper()
+	cols, err := tableColumns(db.sql, table)
 	if err != nil {
-		t.Fatalf("Open: %v", err)
+		t.Fatalf("read columns for %s: %v", table, err)
 	}
-	defer db.Close()
-
-	cols, err := tableColumns(db.sql, "messages")
-	if err != nil {
-		t.Fatalf("tableColumns: %v", err)
-	}
-
-	for _, want := range []string{
-		"chat_name",
-		"sender_name",
-		"display_text",
-		"quoted_msg_id",
-		"quoted_sender_jid",
-		"is_forwarded",
-		"forwarding_score",
-		"reaction_to_id",
-		"reaction_emoji",
-		"local_path",
-		"downloaded_at",
-		"media_unavailable_at",
-		"revoked",
-		"deleted_for_me",
-		"deleted_at",
-		"deletion_reason",
-		"payload_purged_at",
-		"edited",
-		"edited_ts",
-	} {
-		if !cols[want] {
-			t.Fatalf("expected messages column %q to exist", want)
+	for _, name := range names {
+		if !cols[name] {
+			t.Errorf("missing %s.%s", table, name)
 		}
-	}
-	if exists, err := db.tableExists("message_payload_purges"); err != nil || !exists {
-		t.Fatalf("message_payload_purges table exists = %v, err = %v", exists, err)
-	}
-	if exists, err := db.tableExists("message_local_media_aliases"); err != nil || !exists {
-		t.Fatalf("message_local_media_aliases table exists = %v, err = %v", exists, err)
-	}
-
-	locationCols, err := tableColumns(db.sql, "message_locations")
-	if err != nil {
-		t.Fatalf("message_locations tableColumns: %v", err)
-	}
-	for _, want := range []string{"chat_jid", "msg_id", "latitude", "longitude", "name", "address", "is_live"} {
-		if !locationCols[want] {
-			t.Fatalf("expected message_locations column %q to exist", want)
-		}
-	}
-
-	callCols, err := tableColumns(db.sql, "call_events")
-	if err != nil {
-		t.Fatalf("call_events tableColumns: %v", err)
-	}
-	for _, want := range []string{"chat_jid", "call_id", "event_type", "direction", "media", "outcome", "duration_secs", "participants"} {
-		if !callCols[want] {
-			t.Fatalf("expected call_events column %q to exist", want)
-		}
-	}
-	if !indexExists(t, db.sql, "idx_call_events_chat_ts") {
-		t.Fatalf("expected call_events chat index to exist")
-	}
-
-	starredCols, err := tableColumns(db.sql, "starred")
-	if err != nil {
-		t.Fatalf("starred tableColumns: %v", err)
-	}
-	for _, want := range []string{"chat_jid", "msg_id", "sender_jid", "from_me", "starred_at"} {
-		if !starredCols[want] {
-			t.Fatalf("expected starred column %q to exist", want)
-		}
-	}
-
-	groupCols, err := tableColumns(db.sql, "groups")
-	if err != nil {
-		t.Fatalf("groups tableColumns: %v", err)
-	}
-	for _, want := range []string{"is_parent", "linked_parent_jid"} {
-		if !groupCols[want] {
-			t.Fatalf("expected groups column %q to exist", want)
-		}
-	}
-	if !indexExists(t, db.sql, "idx_groups_linked_parent_jid") {
-		t.Fatalf("expected linked-parent group index to exist")
-	}
-
-	contactCols, err := tableColumns(db.sql, "contacts")
-	if err != nil {
-		t.Fatalf("contacts tableColumns: %v", err)
-	}
-	if !contactCols["system_name"] {
-		t.Fatalf("expected contacts system_name column to exist")
-	}
-
-	chatCols, err := tableColumns(db.sql, "chats")
-	if err != nil {
-		t.Fatalf("chats tableColumns: %v", err)
-	}
-	if !chatCols["unread_count"] {
-		t.Fatalf("expected chats unread_count column to exist")
-	}
-	if exists, err := db.tableExists("app_state_recovery_required"); err != nil {
-		t.Fatalf("app_state_recovery_required tableExists: %v", err)
-	} else if exists {
-		t.Fatal("legacy app_state_recovery_required table still exists")
-	}
-	if exists, err := db.tableExists("app_state_recovery_intents"); err != nil {
-		t.Fatalf("app_state_recovery_intents tableExists: %v", err)
-	} else if !exists {
-		t.Fatal("expected app_state_recovery_intents table to exist")
-	}
-
-	statusCols, err := tableColumns(db.sql, "status_messages")
-	if err != nil {
-		t.Fatalf("status_messages tableColumns: %v", err)
-	}
-	for _, want := range []string{"msg_id", "ts", "from_me", "sender_jid", "media_key", "background_color", "font"} {
-		if !statusCols[want] {
-			t.Fatalf("expected status_messages column %q to exist", want)
-		}
-	}
-	if !indexExists(t, db.sql, "idx_status_messages_ts") {
-		t.Fatalf("expected status_messages timestamp index to exist")
 	}
 }
 
-func TestOpenMigratesLegacyMessageTombstonesWithoutPayloadLoss(t *testing.T) {
+func TestOpenCreatesExpectedSchema(t *testing.T) {
+	db := openTestDB(t)
+	requireColumns(t, db, "messages",
+		"chat_name", "sender_name", "display_text", "quoted_msg_id", "quoted_sender_jid",
+		"is_forwarded", "forwarding_score", "reaction_to_id", "reaction_emoji", "local_path",
+		"downloaded_at", "media_unavailable_at", "revoked", "deleted_for_me", "deleted_at",
+		"deletion_reason", "payload_purged_at", "edited", "edited_ts", "buttons", "content_ts",
+	)
+	requireColumns(t, db, "message_locations", "chat_jid", "msg_id", "latitude", "longitude", "name", "address", "is_live")
+	requireColumns(t, db, "call_events", "chat_jid", "call_id", "event_type", "direction", "media", "outcome", "duration_secs", "participants")
+	requireColumns(t, db, "starred", "chat_jid", "msg_id", "sender_jid", "from_me", "starred_at")
+	requireColumns(t, db, "groups", "is_parent", "linked_parent_jid")
+	requireColumns(t, db, "contacts", "system_name")
+	requireColumns(t, db, "chats", "unread_count")
+	requireColumns(t, db, "status_messages", "msg_id", "ts", "from_me", "sender_jid", "media_key", "background_color", "font")
+
+	for _, table := range []string{"message_payload_purges", "message_local_media_aliases", "app_state_recovery_intents"} {
+		if exists, err := db.tableExists(table); err != nil || !exists {
+			t.Errorf("%s exists=%v err=%v", table, exists, err)
+		}
+	}
+	if exists, err := db.tableExists("app_state_recovery_required"); err != nil || exists {
+		t.Errorf("legacy app_state_recovery_required exists=%v err=%v", exists, err)
+	}
+	for _, index := range []string{"idx_call_events_chat_ts", "idx_groups_linked_parent_jid", "idx_status_messages_ts"} {
+		if !indexExists(t, db.sql, index) {
+			t.Errorf("missing index %s", index)
+		}
+	}
+}
+
+// firstPending == 1 models a store from before schema_migrations existed.
+func openLegacyStore(t *testing.T, firstPending int, schema string) *DB {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "wacli.db")
 	raw, err := sql.Open("sqlite3", path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := raw.Exec(schema); err != nil {
+		_ = raw.Close()
+		t.Fatalf("seed legacy store: %v", err)
+	}
+	if firstPending > 1 {
+		if _, err := raw.Exec(`CREATE TABLE schema_migrations (
+			version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL
+		)`); err != nil {
+			_ = raw.Close()
+			t.Fatal(err)
+		}
+		for _, m := range schemaMigrations {
+			if m.version >= firstPending {
+				continue
+			}
+			if _, err := raw.Exec(`INSERT INTO schema_migrations(version, name, applied_at) VALUES(?, ?, 1)`, m.version, m.name); err != nil {
+				_ = raw.Close()
+				t.Fatalf("record migration %d: %v", m.version, err)
+			}
+		}
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := Open(path)
+	if err != nil {
+		t.Fatalf("open with migration %d pending: %v", firstPending, err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func TestOpenMigratesLegacyMessageTombstonesWithoutPayloadLoss(t *testing.T) {
 	legacySchema := strings.Replace(coreSchemaSQL, "    deleted_at INTEGER,\n    deletion_reason TEXT,\n    payload_purged_at INTEGER,\n", "", 1)
 	legacySchema = strings.Replace(legacySchema, `CREATE TABLE IF NOT EXISTS message_payload_purges (
     chat_jid TEXT NOT NULL,
@@ -158,37 +104,11 @@ func TestOpenMigratesLegacyMessageTombstonesWithoutPayloadLoss(t *testing.T) {
 );
 
 `, "", 1)
-	if _, err := raw.Exec(legacySchema + `
-		CREATE TABLE schema_migrations (
-			version INTEGER PRIMARY KEY,
-			name TEXT NOT NULL,
-			applied_at INTEGER NOT NULL
-		);
+	db := openLegacyStore(t, 21, legacySchema+`
 		INSERT INTO chats(jid, kind, name) VALUES('chat@s.whatsapp.net', 'dm', 'Alice');
 		INSERT INTO messages(chat_jid, msg_id, ts, from_me, text, display_text, media_type, filename, revoked, buttons)
 		VALUES('chat@s.whatsapp.net', 'mid', 123, 1, 'retained text', 'retained display', 'document', 'proof.pdf', 1, '[{"type":"url","display_text":"Open","url":"https://example.com"}]');
-	`); err != nil {
-		_ = raw.Close()
-		t.Fatalf("create legacy store: %v", err)
-	}
-	for _, migration := range schemaMigrations {
-		if migration.version >= 21 {
-			continue
-		}
-		if _, err := raw.Exec(`INSERT INTO schema_migrations(version, name, applied_at) VALUES(?, ?, 1)`, migration.version, migration.name); err != nil {
-			_ = raw.Close()
-			t.Fatal(err)
-		}
-	}
-	if err := raw.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	db, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open migrated store: %v", err)
-	}
-	defer db.Close()
+	`)
 	msg, err := db.GetMessage("chat@s.whatsapp.net", "mid")
 	if err != nil {
 		t.Fatal(err)
@@ -229,37 +149,8 @@ func TestTableHasColumnAllowsSchemaIdentifiers(t *testing.T) {
 }
 
 func TestOpenRepairsRecordedMediaUnavailableMigrationMissingColumn(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "wacli.db")
-	raw, err := sql.Open("sqlite3", path)
-	if err != nil {
-		t.Fatalf("sql.Open: %v", err)
-	}
 	legacySchema := strings.Replace(coreSchemaSQL, "    media_unavailable_at INTEGER,\n", "", 1)
-	if _, err := raw.Exec(legacySchema + `
-		CREATE TABLE schema_migrations (
-			version INTEGER PRIMARY KEY,
-			name TEXT NOT NULL,
-			applied_at INTEGER NOT NULL
-		);
-	`); err != nil {
-		_ = raw.Close()
-		t.Fatalf("create legacy schema: %v", err)
-	}
-	for _, migration := range schemaMigrations {
-		if _, err := raw.Exec(`INSERT INTO schema_migrations(version, name, applied_at) VALUES(?, ?, 1)`, migration.version, migration.name); err != nil {
-			_ = raw.Close()
-			t.Fatalf("record migration %d: %v", migration.version, err)
-		}
-	}
-	if err := raw.Close(); err != nil {
-		t.Fatalf("raw close: %v", err)
-	}
-
-	db, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open repaired DB: %v", err)
-	}
-	defer db.Close()
+	db := openLegacyStore(t, schemaMigrations[len(schemaMigrations)-1].version+1, legacySchema)
 	hasColumn, err := db.tableHasColumn("messages", "media_unavailable_at")
 	if err != nil {
 		t.Fatalf("tableHasColumn: %v", err)
@@ -270,19 +161,7 @@ func TestOpenRepairsRecordedMediaUnavailableMigrationMissingColumn(t *testing.T)
 }
 
 func TestOpenMigratesLegacyUnreadCounts(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "wacli.db")
-
-	raw, err := sql.Open("sqlite3", path)
-	if err != nil {
-		t.Fatalf("sql.Open: %v", err)
-	}
-	if _, err := raw.Exec(`
-		CREATE TABLE schema_migrations (
-			version INTEGER PRIMARY KEY,
-			name TEXT NOT NULL,
-			applied_at INTEGER NOT NULL
-		);
+	db := openLegacyStore(t, 18, `
 		CREATE TABLE chats (
 			jid TEXT PRIMARY KEY,
 			kind TEXT NOT NULL,
@@ -297,29 +176,7 @@ func TestOpenMigratesLegacyUnreadCounts(t *testing.T) {
 			('counted@s.whatsapp.net', 'dm', 4),
 			('marker@s.whatsapp.net', 'dm', -1),
 			('read@s.whatsapp.net', 'dm', 0);
-	`); err != nil {
-		_ = raw.Close()
-		t.Fatalf("create old schema: %v", err)
-	}
-	for _, m := range schemaMigrations {
-		if m.version >= 18 {
-			continue
-		}
-		if _, err := raw.Exec(`INSERT INTO schema_migrations(version, name, applied_at) VALUES(?, ?, 1)`, m.version, m.name); err != nil {
-			_ = raw.Close()
-			t.Fatalf("mark migration %d: %v", m.version, err)
-		}
-	}
-	if err := raw.Close(); err != nil {
-		t.Fatalf("raw close: %v", err)
-	}
-
-	db, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open migrated DB: %v", err)
-	}
-	defer db.Close()
-
+	`)
 	counted, err := db.GetChat("counted@s.whatsapp.net")
 	if err != nil {
 		t.Fatalf("GetChat counted: %v", err)
@@ -343,39 +200,23 @@ func TestOpenMigratesLegacyUnreadCounts(t *testing.T) {
 	}
 }
 
+func reopenWithMissingTable(t *testing.T, drop string) *DB {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "wacli.db")
+	db := mustOpen(t, path)
+	_, err := db.sql.Exec(drop)
+	if closeErr := db.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mustOpen(t, path)
+}
+
 func TestOpenRepairsRecordedCallEventsMigrationMissingTable(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "wacli.db")
-
-	db, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	raw, err := sql.Open("sqlite3", path)
-	if err != nil {
-		t.Fatalf("sql.Open: %v", err)
-	}
-	if _, err := raw.Exec(`
-		DROP TABLE call_events;
-		INSERT OR IGNORE INTO schema_migrations(version, name, applied_at) VALUES(14, 'call events', 1);
-	`); err != nil {
-		_ = raw.Close()
-		t.Fatalf("create inconsistent schema: %v", err)
-	}
-	if err := raw.Close(); err != nil {
-		t.Fatalf("raw close: %v", err)
-	}
-
-	db, err = Open(path)
-	if err != nil {
-		t.Fatalf("Open repaired DB: %v", err)
-	}
+	db := reopenWithMissingTable(t, `DROP TABLE call_events`)
 	defer db.Close()
-
 	if ok, err := db.tableExists("call_events"); err != nil || !ok {
 		t.Fatalf("call_events exists=%v err=%v", ok, err)
 	}
@@ -388,19 +229,7 @@ func TestOpenRepairsRecordedCallEventsMigrationMissingTable(t *testing.T) {
 }
 
 func TestOpenMigratesGroupHierarchyColumns(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "wacli.db")
-
-	raw, err := sql.Open("sqlite3", path)
-	if err != nil {
-		t.Fatalf("sql.Open: %v", err)
-	}
-	if _, err := raw.Exec(`
-		CREATE TABLE schema_migrations (
-			version INTEGER PRIMARY KEY,
-			name TEXT NOT NULL,
-			applied_at INTEGER NOT NULL
-		);
+	const schema = `
 		CREATE TABLE groups (
 			jid TEXT PRIMARY KEY,
 			name TEXT,
@@ -410,103 +239,26 @@ func TestOpenMigratesGroupHierarchyColumns(t *testing.T) {
 			updated_at INTEGER NOT NULL
 		);
 		INSERT INTO groups(jid, name, updated_at) VALUES('g@g.us', 'Old', 1);
-	`); err != nil {
-		_ = raw.Close()
-		t.Fatalf("create old schema: %v", err)
-	}
-	for _, m := range schemaMigrations {
-		if m.version >= 11 {
-			continue
-		}
-		if _, err := raw.Exec(`INSERT INTO schema_migrations(version, name, applied_at) VALUES(?, ?, 1)`, m.version, m.name); err != nil {
-			_ = raw.Close()
-			t.Fatalf("mark migration %d: %v", m.version, err)
-		}
-	}
-	if err := raw.Close(); err != nil {
-		t.Fatalf("raw close: %v", err)
-	}
-
-	db, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open migrated DB: %v", err)
-	}
-	defer db.Close()
-
-	groupCols, err := tableColumns(db.sql, "groups")
-	if err != nil {
-		t.Fatalf("groups tableColumns: %v", err)
-	}
-	for _, want := range []string{"is_parent", "linked_parent_jid"} {
-		if !groupCols[want] {
-			t.Fatalf("expected migrated groups column %q to exist", want)
-		}
-	}
-	if !indexExists(t, db.sql, "idx_groups_linked_parent_jid") {
-		t.Fatalf("expected migrated linked-parent group index to exist")
-	}
-}
-
-func TestOpenMigratesLegacyGroupsWithoutMigrationTable(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "wacli.db")
-
-	raw, err := sql.Open("sqlite3", path)
-	if err != nil {
-		t.Fatalf("sql.Open: %v", err)
-	}
-	if _, err := raw.Exec(`
-		CREATE TABLE groups (
-			jid TEXT PRIMARY KEY,
-			name TEXT,
-			owner_jid TEXT,
-			created_ts INTEGER,
-			left_at INTEGER,
-			updated_at INTEGER NOT NULL
-		);
-		INSERT INTO groups(jid, name, updated_at) VALUES('g@g.us', 'Old', 1);
-	`); err != nil {
-		_ = raw.Close()
-		t.Fatalf("create legacy schema: %v", err)
-	}
-	if err := raw.Close(); err != nil {
-		t.Fatalf("raw close: %v", err)
-	}
-
-	db, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open legacy DB: %v", err)
-	}
-	defer db.Close()
-
-	groupCols, err := tableColumns(db.sql, "groups")
-	if err != nil {
-		t.Fatalf("groups tableColumns: %v", err)
-	}
-	for _, want := range []string{"is_parent", "linked_parent_jid"} {
-		if !groupCols[want] {
-			t.Fatalf("expected migrated groups column %q to exist", want)
-		}
-	}
-	if !indexExists(t, db.sql, "idx_groups_linked_parent_jid") {
-		t.Fatalf("expected migrated linked-parent group index to exist")
+	`
+	for _, tc := range []struct {
+		name         string
+		firstPending int
+	}{
+		{"without migration table", 1},
+		{"before hierarchy migration", 11},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openLegacyStore(t, tc.firstPending, schema)
+			requireColumns(t, db, "groups", "is_parent", "linked_parent_jid")
+			if !indexExists(t, db.sql, "idx_groups_linked_parent_jid") {
+				t.Fatal("missing linked-parent group index")
+			}
+		})
 	}
 }
 
 func TestOpenMigratesContactsSystemNameColumn(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "wacli.db")
-
-	raw, err := sql.Open("sqlite3", path)
-	if err != nil {
-		t.Fatalf("sql.Open: %v", err)
-	}
-	if _, err := raw.Exec(`
-		CREATE TABLE schema_migrations (
-			version INTEGER PRIMARY KEY,
-			name TEXT NOT NULL,
-			applied_at INTEGER NOT NULL
-		);
+	db := openLegacyStore(t, 12, `
 		CREATE TABLE contacts (
 			jid TEXT PRIMARY KEY,
 			phone TEXT,
@@ -517,75 +269,12 @@ func TestOpenMigratesContactsSystemNameColumn(t *testing.T) {
 			updated_at INTEGER NOT NULL
 		);
 		INSERT INTO contacts(jid, phone, updated_at) VALUES('111@s.whatsapp.net', '111', 1);
-	`); err != nil {
-		_ = raw.Close()
-		t.Fatalf("create old contacts schema: %v", err)
-	}
-	for _, m := range schemaMigrations {
-		if m.version >= 12 {
-			continue
-		}
-		if _, err := raw.Exec(`INSERT INTO schema_migrations(version, name, applied_at) VALUES(?, ?, 1)`, m.version, m.name); err != nil {
-			_ = raw.Close()
-			t.Fatalf("mark migration %d: %v", m.version, err)
-		}
-	}
-	if err := raw.Close(); err != nil {
-		t.Fatalf("raw close: %v", err)
-	}
-
-	db, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open migrated DB: %v", err)
-	}
-	defer db.Close()
-
-	contactCols, err := tableColumns(db.sql, "contacts")
-	if err != nil {
-		t.Fatalf("contacts tableColumns: %v", err)
-	}
-	if !contactCols["system_name"] {
-		t.Fatalf("expected migrated contacts system_name column")
-	}
+	`)
+	requireColumns(t, db, "contacts", "system_name")
 }
 
 func TestOpenMigratesStatusMessagesTable(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "wacli.db")
-
-	raw, err := sql.Open("sqlite3", path)
-	if err != nil {
-		t.Fatalf("sql.Open: %v", err)
-	}
-	if _, err := raw.Exec(`
-		CREATE TABLE schema_migrations (
-			version INTEGER PRIMARY KEY,
-			name TEXT NOT NULL,
-			applied_at INTEGER NOT NULL
-		);
-	`); err != nil {
-		_ = raw.Close()
-		t.Fatalf("create old schema: %v", err)
-	}
-	for _, m := range schemaMigrations {
-		if m.version >= 17 {
-			continue
-		}
-		if _, err := raw.Exec(`INSERT INTO schema_migrations(version, name, applied_at) VALUES(?, ?, 1)`, m.version, m.name); err != nil {
-			_ = raw.Close()
-			t.Fatalf("mark migration %d: %v", m.version, err)
-		}
-	}
-	if err := raw.Close(); err != nil {
-		t.Fatalf("raw close: %v", err)
-	}
-
-	db, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open migrated DB: %v", err)
-	}
-	defer db.Close()
-
+	db := openLegacyStore(t, 17, "")
 	if ok, err := db.tableExists("status_messages"); err != nil || !ok {
 		t.Fatalf("status_messages exists=%v err=%v", ok, err)
 	}
@@ -603,7 +292,7 @@ func TestOpenMigratesStatusMessagesTable(t *testing.T) {
 }
 
 func tableColumns(db *sql.DB, table string) (map[string]bool, error) {
-	rows, err := db.Query("PRAGMA table_info(" + table + ")")
+	rows, err := db.Query("SELECT name FROM pragma_table_info(?)", table)
 	if err != nil {
 		return nil, err
 	}
@@ -611,13 +300,8 @@ func tableColumns(db *sql.DB, table string) (map[string]bool, error) {
 
 	cols := map[string]bool{}
 	for rows.Next() {
-		var cid int
 		var name string
-		var colType string
-		var notNull int
-		var pk int
-		var dflt sql.NullString
-		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+		if err := rows.Scan(&name); err != nil {
 			return nil, err
 		}
 		cols[strings.ToLower(name)] = true
@@ -639,38 +323,8 @@ func indexExists(t *testing.T, db *sql.DB, name string) bool {
 }
 
 func TestOpenRepairsRecordedMessageLocationsMigrationMissingTable(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "wacli.db")
-
-	db, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	raw, err := sql.Open("sqlite3", path)
-	if err != nil {
-		t.Fatalf("sql.Open: %v", err)
-	}
-	if _, err := raw.Exec(`
-		DROP TABLE message_locations;
-		INSERT OR IGNORE INTO schema_migrations(version, name, applied_at) VALUES(25, 'message locations', 1);
-	`); err != nil {
-		_ = raw.Close()
-		t.Fatalf("create inconsistent schema: %v", err)
-	}
-	if err := raw.Close(); err != nil {
-		t.Fatalf("raw close: %v", err)
-	}
-
-	db, err = Open(path)
-	if err != nil {
-		t.Fatalf("Open repaired DB: %v", err)
-	}
+	db := reopenWithMissingTable(t, `DROP TABLE message_locations`)
 	defer db.Close()
-
 	if ok, err := db.tableExists("message_locations"); err != nil || !ok {
 		t.Fatalf("message_locations exists=%v err=%v", ok, err)
 	}
