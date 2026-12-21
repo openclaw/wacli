@@ -2,7 +2,7 @@
 
 Read when: finding synced contacts, importing macOS Contacts names, or managing local contact metadata.
 
-`wacli contacts` works with contact metadata stored locally. Aliases and tags are local to `wacli`; they do not edit WhatsApp contacts on the phone. `contacts save` is the exception: it saves the name to the WhatsApp account itself.
+`wacli contacts` works with contact metadata stored locally. Aliases and tags are local to `wacli`; they do not edit WhatsApp contacts on the phone. `contacts save`, `contacts block` and `contacts unblock` are the exceptions: they change the WhatsApp account itself.
 
 ## Commands
 
@@ -12,6 +12,8 @@ wacli contacts show --jid JID
 wacli contacts resolve <lid|phone|jid> [...]
 wacli contacts check <phone> [phone...]
 wacli contacts save --account-wide --jid PHONE_OR_JID --name NAME [--first-name NAME] [--phonebook]
+wacli contacts block --jid USER_JID --confirm
+wacli contacts unblock --jid USER_JID --confirm
 wacli contacts refresh
 wacli contacts import-system [--input FILE] [--dry-run] [--clear]
 wacli contacts alias set --jid JID --alias NAME
@@ -35,6 +37,13 @@ wacli contacts tags rm --jid JID --tag TAG
 - `save` waits for other app-state writes and recovery, then catches up contact changes before sending. It mirrors the contact changes applied during the send before returning, including newer phone renames and other contacts' edits. It does not optimistically overwrite a newer name with the requested name.
 - A save keeps durable recovery debt when it cannot confirm that its whole batch was applied and mirrored, and warns `contact_save_coverage_unknown`. An interrupted save can leave the same debt. The next sync or contact write repairs it using the usual app-state recovery: full replay first, then a phone snapshot if needed. Collections already known to fail full replay keep their existing degraded recovery behavior. If mirroring fails, the debt stays until a later successful mirror or recovery. `contact_save_echo_pending` means WhatsApp accepted the save but its name has not been fetched back yet; run `sync` to catch up.
 - Contact edits received from the phone or another linked device are mirrored into `wacli.db`, so `show` and `search` update without `contacts refresh`. The applied order is preserved across phone-number and mapped LID entries. Names are authoritative: a rename without a first name clears the old first name, and an edit without names clears both. Push, business, and macOS Contacts names are kept.
+- `block` and `unblock` block or unblock a user on the WhatsApp account, like the app's block action; the change reaches the phone and every linked device. Both refuse to run without `--confirm`, and say so, before anything is opened, delegated or sent. `--jid` takes the user's phone-number JID or its `@lid` form, never a name or a bare number, so a fuzzy match can never pick whom a block reaches. The answer is the user's state in the blocklist WhatsApp returns after the change, matched under either JID form (WhatsApp keys the list by LID and may add the phone number). When that state is not the one asked for, the command fails with `not_applied`: WhatsApp took the request, but its blocklist shows the other state. A number not on WhatsApp fails with `not_found` and nothing is sent. `--json` prints `{"jid": USER_JID, "blocked": true|false}`.
+- While a same-store `sync --follow` process owns the store lock, `block` and `unblock` are delegated to it. They are wire requests like sends, so they run in the follow process's serialized delegate queue with `--send-spacing` pacing, and the caller's `--timeout` bounds the wait. Output is unchanged. `--read-only` is refused before any delegation. Older daemons return an unsupported `block` kind error and change nothing; restart `sync --follow` after upgrading.
+- Programs can send the same request on the running sync's delegation socket; this is a supported caller contract. The request is `{"version":1,"kind":"block","jid":USER_JID,"block":true|false,"confirm":true,"timeout_ms":15000}`. `confirm` must be the JSON boolean `true`, the delegated form of `--confirm`: without it the request is refused and nothing is sent. The answer is one JSON object:
+  - `{"ok":true,"code":"blocked","jid":USER_JID,"blocked":true}`, or `"code":"unblocked"` with `"blocked":false`.
+  - `{"ok":false,"code":"not_applied","jid":USER_JID,"blocked":…,"error":…}`: WhatsApp took the request, but its blocklist shows the other state.
+  - A refusal, with nothing sent: `ok:false` with `code` `invalid_request` (`confirm` not `true`, or `jid` or `block` missing or malformed) or `not_found` (the number is not on WhatsApp), and an `error` that starts with the code.
+  - A failure has no `code`, and its `error` says what is known: nothing was sent (sync is not connected), WhatsApp refused it so nothing changed, or it may still have gone through (no answer, or the caller's deadline passed after dispatch), so check before retrying.
 - `refresh` imports contacts from the whatsmeow session store into `wacli.db`.
 - `import-system` imports display names from macOS Contacts by matching phone numbers against already-synced wacli contacts. Run `contacts refresh` first.
 - `import-system --input FILE` reads a JSON array or newline-delimited JSON contacts file with `full_name` and `phones` fields instead of opening macOS Contacts.
@@ -53,6 +62,8 @@ wacli contacts check "+1 555 010 1010" --json
 wacli contacts refresh
 wacli contacts import-system --dry-run
 wacli contacts save --account-wide --jid +1234567890 --name "Alice Smith"
+wacli contacts block --jid 1234567890@s.whatsapp.net --confirm
+wacli contacts unblock --jid 1234567890@s.whatsapp.net --confirm
 wacli contacts alias set --jid 1234567890@s.whatsapp.net --alias mom
 wacli contacts tags add --jid 1234567890@s.whatsapp.net --tag family
 ```

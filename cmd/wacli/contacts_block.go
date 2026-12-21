@@ -1,0 +1,229 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/openclaw/wacli/internal/out"
+	"github.com/spf13/cobra"
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/types"
+)
+
+// blockKind is the delegate kind `contacts block` and `contacts unblock` send
+// to a running sync. It requires confirm: true, the command's --confirm.
+const blockKind = "block"
+
+// The codes a block answers with, beside the refusals delegateInvalidRequest
+// and delegateNotFound: the user's state in the blocklist WhatsApp answered
+// with, or blockNotApplied (ok false, with `blocked`) when that state is not
+// the one asked for.
+const (
+	blockBlocked    = "blocked"
+	blockUnblocked  = "unblocked"
+	blockNotApplied = "not_applied"
+)
+
+// blockClient is the part of the WhatsApp client a block uses, on the direct
+// path and inside a running sync.
+type blockClient interface {
+	UpdateBlocklist(context.Context, types.JID, bool) (*types.Blocklist, error)
+	ResolvePNToLID(context.Context, types.JID) types.JID
+	ResolveLIDToPN(context.Context, types.JID) types.JID
+}
+
+// blockResult is the commands' JSON output, the same on both paths.
+type blockResult struct {
+	JID     string `json:"jid"`
+	Blocked bool   `json:"blocked"`
+}
+
+func newContactsBlockCmd(flags *rootFlags, block bool) *cobra.Command {
+	verb, short := "block", "Block a user on your WhatsApp account"
+	if !block {
+		verb, short = "unblock", "Unblock a user on your WhatsApp account"
+	}
+	command := "contacts " + verb
+	var jidStr string
+	var confirm bool
+	cmd := &cobra.Command{
+		Use:   verb + " --jid USER_JID --confirm",
+		Short: short,
+		Long: short + ", like the app's " + verb + " action. It changes the account on the phone and every linked device, " +
+			"so it refuses to run without --confirm. --jid takes the user's phone-number JID or its @lid form, never a name or a bare number. " +
+			"While a same-store `sync --follow` owns the store lock, the command is delegated to it.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := flags.requireWritable(); err != nil {
+				return err
+			}
+			if err := requireConfirmFlag(confirm, command); err != nil {
+				return err
+			}
+			if strings.TrimSpace(jidStr) == "" {
+				return fmt.Errorf("--jid is required")
+			}
+			jid, err := parseBlockTarget(jidStr)
+			if err != nil {
+				return err
+			}
+			return runContactsBlock(flags, command, jid, block)
+		},
+	}
+	cmd.Flags().StringVar(&jidStr, "jid", "", "user JID (…@s.whatsapp.net or …@lid)")
+	cmd.Flags().BoolVar(&confirm, "confirm", false, "confirm the account change; the command refuses without it")
+	return cmd
+}
+
+func runContactsBlock(flags *rootFlags, command string, jid types.JID, block bool) error {
+	ctx, cancel := withTimeout(context.Background(), flags)
+	defer cancel()
+
+	a, lk, err := newApp(ctx, flags, true, false)
+	if err != nil {
+		// A running `sync --follow` holds the store lock: ask it, on its
+		// live connection, instead of failing.
+		resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{
+			Kind:    blockKind,
+			JID:     jid.String(),
+			Block:   newDelegateBool(block),
+			Confirm: newDelegateBool(true),
+		})
+		if !delegated {
+			return err
+		}
+		if delegateErr != nil {
+			return explainGroupDelegateError(delegateErr, blockKind, command)
+		}
+		if resp.Blocked == nil {
+			return fmt.Errorf("the running sync process did not say whether %s is blocked; restart `wacli sync` after upgrading", jid)
+		}
+		return writeBlockResult(flags, blockResult{JID: resp.JID, Blocked: *resp.Blocked})
+	}
+	defer closeApp(a, lk)
+
+	if err := connectAuthenticated(ctx, a); err != nil {
+		return err
+	}
+	resp, err := blockUser(ctx, a.WA(), jid, block)
+	if err != nil {
+		return err
+	}
+	if !resp.OK {
+		// The same words a delegated not_applied prints.
+		return errors.New(resp.Error)
+	}
+	return writeBlockResult(flags, blockResult{JID: resp.JID, Blocked: *resp.Blocked})
+}
+
+func writeBlockResult(flags *rootFlags, result blockResult) error {
+	if flags.asJSON {
+		return out.WriteJSON(os.Stdout, result)
+	}
+	fmt.Fprintln(os.Stdout, "OK")
+	return nil
+}
+
+// executeDelegatedBlock runs `contacts block` (block true) or `contacts
+// unblock` on the follow process. It refuses a request without confirm: true
+// and validates the rest like the command does. It is a wire request like a
+// send, so it takes a send slot and is paced.
+func executeDelegatedBlock(ctx context.Context, client blockClient, req sendDelegateRequest) (sendDelegateResponse, error) {
+	command := "contacts block"
+	if want, ok := req.Block.get(); ok && !want {
+		command = "contacts unblock"
+	}
+	if err := requireDelegateConfirm(req, command); err != nil {
+		return sendDelegateResponse{}, err
+	}
+	jid, err := parseBlockTarget(req.JID)
+	if err != nil {
+		return sendDelegateResponse{}, err
+	}
+	want, ok := req.Block.get()
+	if !ok {
+		return sendDelegateResponse{}, refuseDelegated(delegateInvalidRequest, "block must be true or false")
+	}
+	return blockUser(ctx, client, jid, want)
+}
+
+// blockUser blocks (want true) or unblocks jid and answers the state the
+// blocklist WhatsApp returns shows. A state other than the one asked for is
+// not_applied: not a refusal, since the request went out.
+func blockUser(ctx context.Context, client blockClient, jid types.JID, want bool) (sendDelegateResponse, error) {
+	action := "block " + jid.String()
+	if !want {
+		action = "unblock " + jid.String()
+	}
+	list, err := client.UpdateBlocklist(ctx, jid, want)
+	if errors.Is(err, whatsmeow.ErrRecipientNotOnWhatsApp) {
+		return sendDelegateResponse{}, refuseDelegated(delegateNotFound, "%s is not on WhatsApp", jid)
+	}
+	if err != nil {
+		return sendDelegateResponse{}, explainWireFailure(action, err)
+	}
+	if list == nil {
+		return sendDelegateResponse{}, withFate(fmt.Errorf("%s: WhatsApp answered without a blocklist, so it may still have gone through; check before retrying", action))
+	}
+	blocked := blocklistHolds(ctx, client, list, jid)
+	if blocked != want {
+		state := "not blocked"
+		if blocked {
+			state = "blocked"
+		}
+		return sendDelegateResponse{
+			OK: false, Code: blockNotApplied, JID: jid.String(), Blocked: &blocked,
+			Error: fmt.Sprintf("%s: %s: WhatsApp took the request, but the blocklist it answered with lists %s as %s", blockNotApplied, action, jid, state),
+		}, nil
+	}
+	code := blockUnblocked
+	if blocked {
+		code = blockBlocked
+	}
+	return sendDelegateResponse{OK: true, Code: code, JID: jid.String(), Blocked: &blocked}, nil
+}
+
+// parseBlockTarget takes a user's phone-number or LID JID, never a name or a
+// bare number: a fuzzy match must not pick whom a block reaches.
+func parseBlockTarget(raw string) (types.JID, error) {
+	if strings.TrimSpace(raw) == "" {
+		return types.JID{}, refuseDelegated(delegateInvalidRequest, "jid is required")
+	}
+	jid, err := types.ParseJID(raw)
+	if err != nil || raw != strings.TrimSpace(raw) || jid.User == "" ||
+		(jid.Server != types.DefaultUserServer && jid.Server != types.HiddenUserServer) {
+		return types.JID{}, refuseDelegated(delegateInvalidRequest, "jid must be a user's JID, such as 15551234567@s.whatsapp.net or its @lid form, got %q", raw)
+	}
+	return jid.ToNonAD(), nil
+}
+
+// blocklistHolds says whether the blocklist lists the user under its JID or
+// its other form: WhatsApp keys the list by LID and may add the phone number.
+func blocklistHolds(ctx context.Context, client blockClient, list *types.Blocklist, jid types.JID) bool {
+	forms := []types.JID{jid}
+	switch jid.Server {
+	case types.DefaultUserServer:
+		if lid := client.ResolvePNToLID(ctx, jid); lid.Server == types.HiddenUserServer {
+			forms = append(forms, lid)
+		}
+	case types.HiddenUserServer:
+		if pn := client.ResolveLIDToPN(ctx, jid); pn.Server == types.DefaultUserServer {
+			forms = append(forms, pn)
+		}
+	}
+	for _, item := range list.Items {
+		for _, form := range forms {
+			if sameUser(item.LID, form) || sameUser(item.PN, form) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sameUser(a, b types.JID) bool {
+	return a.User != "" && a.User == b.User && a.Server == b.Server
+}

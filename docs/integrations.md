@@ -10,6 +10,7 @@ Prefer CLI output or webhooks. Use read-only SQLite for joins or incremental sca
 - Use `--events` for line-delimited lifecycle events from long-running `auth`, `sync`, and `history backfill` commands.
 - Use `sync --webhook` for live-message delivery to another process or service.
 - Use a read-only SQLite connection to `<store>/wacli.db` for local analytics that need joins, cursors, or incremental scans.
+- A write integration can send the account-changing requests `block` ([contacts](contacts.md)) and `leave_group` ([groups](groups.md)) on a running sync's delegation socket. They carry `confirm: true`, the delegated form of the commands' `--confirm`, and are refused without it.
 
 ## Model Context Protocol (MCP)
 
