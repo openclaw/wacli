@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Docs: link the GNOME Files companion for sending files and folders. Thanks @mjq2027 (#642).
 - Sync: read webhook signing secrets from a private file with `--webhook-secret-file`. Thanks @ammichael (#614).
 - Messages: replace or remove captions when forwarding images, video, GIFs and documents. Thanks @carlosrve (#655).
 - Messages: pin and unpin stored messages in direct and group chats, including through a running sync. Thanks @brandon-julio-t (#658, #659).

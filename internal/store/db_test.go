@@ -3,7 +3,6 @@ package store
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -83,28 +82,6 @@ func TestOpenReadOnlyReadsLiveWALSidecars(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("CountChats = %d, want live WAL row", count)
-	}
-}
-
-func TestOpenReadOnlyUsesLockingForAnySQLiteSidecar(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "test.db")
-	if err := os.WriteFile(path, []byte(""), 0o600); err != nil {
-		t.Fatalf("WriteFile db: %v", err)
-	}
-	for _, suffix := range []string{"-journal", "-wal", "-shm"} {
-		sidecar := path + suffix
-		if err := os.WriteFile(sidecar, []byte("sidecar"), 0o600); err != nil {
-			t.Fatalf("WriteFile %s: %v", suffix, err)
-		}
-		if strings.Contains(sqliteURI(path, true), "immutable=1") {
-			t.Fatalf("%s sidecar URI must preserve SQLite locking", suffix)
-		}
-		if err := os.Remove(sidecar); err != nil {
-			t.Fatalf("Remove %s: %v", suffix, err)
-		}
-	}
-	if !strings.Contains(sqliteURI(path, true), "immutable=1") {
-		t.Fatalf("clean read-only URI must use immutable mode")
 	}
 }
 

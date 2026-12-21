@@ -28,7 +28,7 @@ func openReadOnlySessionResolver(path string) (*readOnlySessionResolver, error) 
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite3", readOnlySessionURI(path))
+	db, err := sql.Open("sqlite3", sqliteutil.ReadOnlyURI(path, true))
 	if err != nil {
 		return nil, fmt.Errorf("open session sqlite: %w", err)
 	}
@@ -38,23 +38,6 @@ func openReadOnlySessionResolver(path string) (*readOnlySessionResolver, error) 
 		return nil, fmt.Errorf("open read-only session sqlite: %w", err)
 	}
 	return &readOnlySessionResolver{db: db}, nil
-}
-
-func readOnlySessionURI(path string) string {
-	params := "_foreign_keys=on&_busy_timeout=5000&mode=ro&_query_only=1&readonly_shm=1"
-	if !sessionSQLiteSidecarsExist(path) {
-		params += "&immutable=1"
-	}
-	return sqliteutil.FileURI(path, params)
-}
-
-func sessionSQLiteSidecarsExist(path string) bool {
-	for _, suffix := range []string{"-journal", "-wal", "-shm"} {
-		if _, err := os.Stat(path + suffix); err == nil {
-			return true
-		}
-	}
-	return false
 }
 
 func (r *readOnlySessionResolver) Close() error {

@@ -817,9 +817,9 @@ func executeDelegatedReact(ctx context.Context, a *app.App, req sendDelegateRequ
 
 func writeDelegatedSendOutput(flags *rootFlags, kind string, resp sendDelegateResponse) error {
 	warnLinkPreviewSkipped(os.Stderr, resp.PreviewWarning)
-	warnLinkPreviewThumbnail(os.Stderr, resp.ThumbWarning)
-	warnVoiceNoteMetadata(os.Stderr, resp.VoiceWarning)
-	warnReactionOwnership(os.Stderr, resp.ReactWarning)
+	warnSend(os.Stderr, resp.ThumbWarning)
+	warnSend(os.Stderr, resp.VoiceWarning)
+	warnSend(os.Stderr, resp.ReactWarning)
 	warnSendStoreFailureMsg(os.Stderr, resp.ID, resp.StoreWarning)
 	if flags.asJSON {
 		body := map[string]any{"sent": resp.Sent, "to": resp.To, "id": resp.ID}

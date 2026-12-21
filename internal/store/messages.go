@@ -612,7 +612,7 @@ func (d *DB) GetOldestMessageInfo(chatJID string) (MessageInfo, error) {
 	if err != nil {
 		return MessageInfo{}, err
 	}
-	return messageInfoFromOldestRow(row), nil
+	return messageInfoFromRow(row), nil
 }
 
 func (d *DB) GetLatestMessageInfo(chatJID string) (MessageInfo, error) {
@@ -624,7 +624,7 @@ func (d *DB) GetLatestMessageInfo(chatJID string) (MessageInfo, error) {
 	if err != nil {
 		return MessageInfo{}, err
 	}
-	return messageInfoFromLatestRow(row), nil
+	return messageInfoFromRow(storedb.GetOldestMessageInfoRow(row)), nil
 }
 
 func (d *DB) GetNextMessageInfo(chatJID, msgID string) (MessageInfo, error) {
@@ -636,14 +636,7 @@ func (d *DB) GetNextMessageInfo(chatJID, msgID string) (MessageInfo, error) {
 	if err != nil {
 		return MessageInfo{}, err
 	}
-	return MessageInfo{
-		ChatJID:    row.ChatJid,
-		MsgID:      row.MsgID,
-		Timestamp:  fromUnix(row.Ts),
-		FromMe:     row.FromMe != 0,
-		SenderJID:  row.SenderJid,
-		SenderName: row.SenderName,
-	}, nil
+	return messageInfoFromRow(storedb.GetOldestMessageInfoRow(row)), nil
 }
 
 func (d *DB) MessageContext(chatJID, msgID string, before, after int) ([]Message, error) {
@@ -681,11 +674,11 @@ func (d *DB) MessageContext(chatJID, msgID string, before, after int) ([]Message
 	}
 	beforeMessages := make([]Message, 0, len(beforeRows))
 	for _, row := range beforeRows {
-		beforeMessages = append(beforeMessages, messageFromBeforeRow(row))
+		beforeMessages = append(beforeMessages, messageFromGetRow(storedb.GetMessageRow(row)))
 	}
 	afterMessages := make([]Message, 0, len(afterRows))
 	for _, row := range afterRows {
-		afterMessages = append(afterMessages, messageFromAfterRow(row))
+		afterMessages = append(afterMessages, messageFromGetRow(storedb.GetMessageRow(row)))
 	}
 
 	// Reverse before rows back to chronological order.
@@ -765,76 +758,45 @@ func scanMessagesFrom(db queryRows, ranked bool, query string, args ...any) ([]M
 	return out, nil
 }
 
+// The three SQLc queries have identical result columns. Explicit row
+// conversions make a change to any one of those shapes a compile error.
 func messageFromGetRow(row storedb.GetMessageRow) Message {
-	return messageFromScalars(
-		row.Rowid, row.ChatJid, row.Name, row.MsgID, row.SenderJid, row.SenderName,
-		row.Ts, row.FromMe, row.Text, row.DisplayText, row.QuotedMsgID, row.QuotedSenderJid, row.IsForwarded,
-		row.ForwardingScore, row.ReactionToID, row.ReactionEmoji, row.MediaType,
-		row.MediaCaption, row.Filename, row.MimeType, row.DirectPath, row.LocalPath,
-		row.DownloadedAt, row.Column24, row.StarredAt, row.Revoked, row.DeletedForMe,
-		row.DeletedAt, row.DeletionReason, row.PayloadPurgedAt, row.Edited, row.Buttons, row.Column33,
-	)
-}
-
-func messageFromBeforeRow(row storedb.MessageContextBeforeRow) Message {
-	return messageFromScalars(
-		row.Rowid, row.ChatJid, row.Name, row.MsgID, row.SenderJid, row.SenderName,
-		row.Ts, row.FromMe, row.Text, row.DisplayText, row.QuotedMsgID, row.QuotedSenderJid, row.IsForwarded,
-		row.ForwardingScore, row.ReactionToID, row.ReactionEmoji, row.MediaType,
-		row.MediaCaption, row.Filename, row.MimeType, row.DirectPath, row.LocalPath,
-		row.DownloadedAt, row.Column24, row.StarredAt, row.Revoked, row.DeletedForMe,
-		row.DeletedAt, row.DeletionReason, row.PayloadPurgedAt, row.Edited, row.Buttons, row.Column33,
-	)
-}
-
-func messageFromAfterRow(row storedb.MessageContextAfterRow) Message {
-	return messageFromScalars(
-		row.Rowid, row.ChatJid, row.Name, row.MsgID, row.SenderJid, row.SenderName,
-		row.Ts, row.FromMe, row.Text, row.DisplayText, row.QuotedMsgID, row.QuotedSenderJid, row.IsForwarded,
-		row.ForwardingScore, row.ReactionToID, row.ReactionEmoji, row.MediaType,
-		row.MediaCaption, row.Filename, row.MimeType, row.DirectPath, row.LocalPath,
-		row.DownloadedAt, row.Column24, row.StarredAt, row.Revoked, row.DeletedForMe,
-		row.DeletedAt, row.DeletionReason, row.PayloadPurgedAt, row.Edited, row.Buttons, row.Column33,
-	)
-}
-
-func messageFromScalars(rowID int64, chatJID, chatName, msgID, senderJID, senderName string, ts, fromMe int64, text, displayText, quotedMsgID, quotedSenderJID string, forwarded, forwardingScore int64, reactionToID, reactionEmoji, mediaType, mediaCaption, filename, mimeType, directPath, localPath string, downloadedAt, starred, starredAt, revoked, deletedForMe, deletedAt int64, deletionReason string, payloadPurgedAt, edited int64, buttonsJSON, snippet string) Message {
 	m := Message{
-		rowID:           rowID,
-		ChatJID:         chatJID,
-		ChatName:        chatName,
-		MsgID:           msgID,
-		SenderJID:       senderJID,
-		SenderName:      senderName,
-		Timestamp:       fromUnix(ts),
-		FromMe:          fromMe != 0,
-		Text:            text,
-		DisplayText:     displayText,
-		QuotedMsgID:     quotedMsgID,
-		QuotedSenderJID: quotedSenderJID,
-		IsForwarded:     forwarded != 0,
-		ForwardingScore: uint32(forwardingScore),
-		ReactionToID:    reactionToID,
-		ReactionEmoji:   reactionEmoji,
-		MediaType:       mediaType,
-		MediaCaption:    mediaCaption,
-		Filename:        filename,
-		MimeType:        mimeType,
-		DirectPath:      directPath,
-		LocalPath:       localPath,
-		DownloadedAt:    fromUnix(downloadedAt),
-		Starred:         starred != 0,
-		StarredAt:       fromUnix(starredAt),
-		Revoked:         revoked != 0,
-		DeletedForMe:    deletedForMe != 0,
-		DeletedAt:       timePointerFromUnix(deletedAt),
-		DeletionReason:  deletionReason,
-		PayloadPurgedAt: timePointerFromUnix(payloadPurgedAt),
-		Edited:          edited != 0,
-		Snippet:         snippet,
+		rowID:           row.Rowid,
+		ChatJID:         row.ChatJid,
+		ChatName:        row.Name,
+		MsgID:           row.MsgID,
+		SenderJID:       row.SenderJid,
+		SenderName:      row.SenderName,
+		Timestamp:       fromUnix(row.Ts),
+		FromMe:          row.FromMe != 0,
+		Text:            row.Text,
+		DisplayText:     row.DisplayText,
+		QuotedMsgID:     row.QuotedMsgID,
+		QuotedSenderJID: row.QuotedSenderJid,
+		IsForwarded:     row.IsForwarded != 0,
+		ForwardingScore: uint32(row.ForwardingScore),
+		ReactionToID:    row.ReactionToID,
+		ReactionEmoji:   row.ReactionEmoji,
+		MediaType:       row.MediaType,
+		MediaCaption:    row.MediaCaption,
+		Filename:        row.Filename,
+		MimeType:        row.MimeType,
+		DirectPath:      row.DirectPath,
+		LocalPath:       row.LocalPath,
+		DownloadedAt:    fromUnix(row.DownloadedAt),
+		Starred:         row.Column24 != 0,
+		StarredAt:       fromUnix(row.StarredAt),
+		Revoked:         row.Revoked != 0,
+		DeletedForMe:    row.DeletedForMe != 0,
+		DeletedAt:       timePointerFromUnix(row.DeletedAt),
+		DeletionReason:  row.DeletionReason,
+		PayloadPurgedAt: timePointerFromUnix(row.PayloadPurgedAt),
+		Edited:          row.Edited != 0,
+		Snippet:         row.Column33,
 	}
-	if buttonsJSON != "" {
-		_ = json.Unmarshal([]byte(buttonsJSON), &m.Buttons)
+	if row.Buttons != "" {
+		_ = json.Unmarshal([]byte(row.Buttons), &m.Buttons)
 	}
 	return m
 }
@@ -847,18 +809,7 @@ func timePointerFromUnix(value int64) *time.Time {
 	return &t
 }
 
-func messageInfoFromOldestRow(row storedb.GetOldestMessageInfoRow) MessageInfo {
-	return MessageInfo{
-		ChatJID:    row.ChatJid,
-		MsgID:      row.MsgID,
-		Timestamp:  fromUnix(row.Ts),
-		FromMe:     row.FromMe != 0,
-		SenderJID:  row.SenderJid,
-		SenderName: row.SenderName,
-	}
-}
-
-func messageInfoFromLatestRow(row storedb.GetLatestMessageInfoRow) MessageInfo {
+func messageInfoFromRow(row storedb.GetOldestMessageInfoRow) MessageInfo {
 	return MessageInfo{
 		ChatJID:    row.ChatJid,
 		MsgID:      row.MsgID,

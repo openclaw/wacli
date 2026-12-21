@@ -222,7 +222,7 @@ func buildPollVoteInfoForChats(ctx context.Context, a pollVoteApp, chat types.JI
 		chatJID = chatJIDs[0]
 	}
 	if chatJID == "" {
-		chatJID = canonicalMessageFilterJID(chat).String()
+		chatJID = canonicalCLIJID(chat).String()
 	}
 
 	var (
@@ -337,14 +337,14 @@ func pollChatJIDCandidates(ctx context.Context, a pollVoteApp, jid types.JID) []
 			resolver, _ := a.LocalResolver()
 			if resolver != nil {
 				resolved := resolver.ResolveLIDToPN(ctx, jid)
-				jids = append(jids, canonicalMessageFilterJID(resolved))
+				jids = append(jids, canonicalCLIJID(resolved))
 				if resolved.Server == types.DefaultUserServer {
-					jids = append(jids, canonicalMessageFilterJID(resolver.ResolvePNToLID(ctx, resolved)))
+					jids = append(jids, canonicalCLIJID(resolver.ResolvePNToLID(ctx, resolved)))
 				}
 			}
 		}
 	}
-	jids = append(jids, canonicalMessageFilterJID(jid))
+	jids = append(jids, canonicalCLIJID(jid))
 	return jidStrings(jids)
 }
 

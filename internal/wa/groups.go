@@ -21,10 +21,8 @@ type CreateGroupRequest struct {
 }
 
 func (c *Client) CreateGroup(ctx context.Context, req CreateGroupRequest) (*types.GroupInfo, error) {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return nil, fmt.Errorf("not connected")
 	}
 	return cli.CreateGroup(ctx, whatsmeow.ReqCreateGroup{
@@ -49,50 +47,40 @@ func (c *Client) CreateGroup(ctx context.Context, req CreateGroupRequest) (*type
 }
 
 func (c *Client) GetJoinedGroups(ctx context.Context) ([]*types.GroupInfo, error) {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return nil, fmt.Errorf("not connected")
 	}
 	return cli.GetJoinedGroups(ctx)
 }
 
 func (c *Client) SetGroupName(ctx context.Context, jid types.JID, name string) error {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return fmt.Errorf("not connected")
 	}
 	return cli.SetGroupName(ctx, jid, name)
 }
 
 func (c *Client) SetGroupTopic(ctx context.Context, jid types.JID, topic string) error {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return fmt.Errorf("not connected")
 	}
 	return cli.SetGroupTopic(ctx, jid, "", "", topic)
 }
 
 func (c *Client) SetGroupAnnounce(ctx context.Context, jid types.JID, announce bool) error {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return fmt.Errorf("not connected")
 	}
 	return cli.SetGroupAnnounce(ctx, jid, announce)
 }
 
 func (c *Client) SetGroupLocked(ctx context.Context, jid types.JID, locked bool) error {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return fmt.Errorf("not connected")
 	}
 	return cli.SetGroupLocked(ctx, jid, locked)
@@ -102,10 +90,8 @@ func (c *Client) SetGroupLocked(ctx context.Context, jid types.JID, locked bool)
 // avatar must be JPEG bytes; pass nil to remove the picture.
 // Returns the new picture ID assigned by WhatsApp, or "remove".
 func (c *Client) SetGroupPhoto(ctx context.Context, jid types.JID, avatar []byte) (string, error) {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return "", fmt.Errorf("not connected")
 	}
 	return cli.SetGroupPhoto(ctx, jid, avatar)
@@ -113,10 +99,8 @@ func (c *Client) SetGroupPhoto(ctx context.Context, jid types.JID, avatar []byte
 
 // SetGroupJoinApproval sets whether new members need an admin's approval to join.
 func (c *Client) SetGroupJoinApproval(ctx context.Context, jid types.JID, required bool) error {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return fmt.Errorf("not connected")
 	}
 	return cli.SetGroupJoinApprovalMode(ctx, jid, required)
@@ -124,10 +108,8 @@ func (c *Client) SetGroupJoinApproval(ctx context.Context, jid types.JID, requir
 
 // SetGroupAdminAdd sets whether only admins (true) or every member (false) can add people.
 func (c *Client) SetGroupAdminAdd(ctx context.Context, jid types.JID, adminsOnly bool) error {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return fmt.Errorf("not connected")
 	}
 	mode := types.GroupMemberAddModeAllMember
@@ -139,10 +121,8 @@ func (c *Client) SetGroupAdminAdd(ctx context.Context, jid types.JID, adminsOnly
 
 // LinkGroup moves an existing group into a community the account administers.
 func (c *Client) LinkGroup(ctx context.Context, community, group types.JID) error {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return fmt.Errorf("not connected")
 	}
 	return cli.LinkGroup(ctx, community, group)
@@ -150,10 +130,8 @@ func (c *Client) LinkGroup(ctx context.Context, community, group types.JID) erro
 
 // UnlinkGroup takes a group out of a community; the group itself stays.
 func (c *Client) UnlinkGroup(ctx context.Context, community, group types.JID) error {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return fmt.Errorf("not connected")
 	}
 	return cli.UnlinkGroup(ctx, community, group)
@@ -161,10 +139,8 @@ func (c *Client) UnlinkGroup(ctx context.Context, community, group types.JID) er
 
 // GetSubGroups lists the groups of a community, live.
 func (c *Client) GetSubGroups(ctx context.Context, community types.JID) ([]*types.GroupLinkTarget, error) {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return nil, fmt.Errorf("not connected")
 	}
 	return cli.GetSubGroups(ctx, community)
@@ -180,10 +156,8 @@ const (
 )
 
 func (c *Client) UpdateGroupParticipants(ctx context.Context, group types.JID, users []types.JID, action GroupParticipantAction) ([]types.GroupParticipant, error) {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return nil, fmt.Errorf("not connected")
 	}
 
@@ -212,20 +186,16 @@ const (
 )
 
 func (c *Client) GetGroupRequestParticipants(ctx context.Context, group types.JID) ([]types.GroupParticipantRequest, error) {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return nil, fmt.Errorf("not connected")
 	}
 	return cli.GetGroupRequestParticipants(ctx, group)
 }
 
 func (c *Client) UpdateGroupRequestParticipants(ctx context.Context, group types.JID, users []types.JID, action GroupParticipantRequestAction) ([]types.GroupParticipant, error) {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return nil, fmt.Errorf("not connected")
 	}
 
@@ -243,30 +213,24 @@ func (c *Client) UpdateGroupRequestParticipants(ctx context.Context, group types
 }
 
 func (c *Client) GetGroupInviteLink(ctx context.Context, group types.JID, reset bool) (string, error) {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return "", fmt.Errorf("not connected")
 	}
 	return cli.GetGroupInviteLink(ctx, group, reset)
 }
 
 func (c *Client) JoinGroupWithLink(ctx context.Context, code string) (types.JID, error) {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return types.JID{}, fmt.Errorf("not connected")
 	}
 	return cli.JoinGroupWithLink(ctx, code)
 }
 
 func (c *Client) LeaveGroup(ctx context.Context, group types.JID) error {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return fmt.Errorf("not connected")
 	}
 	return cli.LeaveGroup(ctx, group)
@@ -275,10 +239,8 @@ func (c *Client) LeaveGroup(ctx context.Context, group types.JID) error {
 // GroupInfoSnapshot uses the same query and decoder as GetGroupInfo without
 // replacing the SDK's send roster before sync has checked for newer updates.
 func (c *Client) GroupInfoSnapshot(ctx context.Context, jid types.JID) (*types.GroupInfo, error) {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return nil, ErrNotConnected
 	}
 	sdk := cli.DangerousInternals()

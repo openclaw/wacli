@@ -63,7 +63,7 @@ func (d *DB) ListContacts(limit int) ([]Contact, error) {
 	}
 	out := make([]Contact, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, contactFromListRow(row))
+		out = append(out, contactFromGetRow(storedb.GetContactRow(row)))
 	}
 	return out, nil
 }
@@ -239,17 +239,6 @@ func (d *DB) updateContactMetadata(jids []string, update func(*storedb.Queries, 
 		}
 	}
 	return tx.Commit()
-}
-
-func contactFromListRow(row storedb.ListContactsRow) Contact {
-	return Contact{
-		JID:        row.Jid,
-		Phone:      row.Phone,
-		Alias:      sqlString(row.Alias),
-		SystemName: sqlString(row.SystemName),
-		Name:       sqlString(row.Name),
-		UpdatedAt:  fromUnix(row.UpdatedAt),
-	}
 }
 
 func contactFromGetRow(row storedb.GetContactRow) Contact {

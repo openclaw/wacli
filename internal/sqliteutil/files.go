@@ -19,6 +19,23 @@ func ChmodFiles(path string, mode os.FileMode) error {
 	return nil
 }
 
+const readOnlyQuery = "_busy_timeout=5000&mode=ro&_query_only=1&readonly_shm=1"
+
+// Immutable reads skip SQLite locking. Leave locking enabled while
+// another process might be using a journal or WAL.
+func ReadOnlyURI(path string, foreignKeys bool) string {
+	params := readOnlyQuery
+	if foreignKeys {
+		params = "_foreign_keys=on&" + params
+	}
+	for _, suffix := range []string{"-journal", "-wal", "-shm"} {
+		if _, err := os.Stat(path + suffix); err == nil {
+			return FileURI(path, params)
+		}
+	}
+	return FileURI(path, params+"&immutable=1")
+}
+
 func FileURI(path, rawQuery string) string {
 	return (&url.URL{Scheme: "file", Path: sqliteFileURLPath(path), RawQuery: rawQuery}).String()
 }
