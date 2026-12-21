@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,9 +21,7 @@ import (
 )
 
 func TestLiveSyncStoresPollCreation(t *testing.T) {
-	a := newTestApp(t)
-	f := newFakeWA()
-	a.wa = f
+	a, _ := newFakeSyncApp(t)
 
 	chat := types.JID{User: "555", Server: types.DefaultUserServer}
 	evt := &events.Message{
@@ -64,9 +64,7 @@ func TestLiveSyncStoresPollCreation(t *testing.T) {
 }
 
 func TestLiveSyncStoresPollCreationUnderCanonicalPN(t *testing.T) {
-	a := newTestApp(t)
-	f := newFakeWA()
-	a.wa = f
+	a, f := newFakeSyncApp(t)
 
 	lid := types.JID{User: "999", Server: types.HiddenUserServer}
 	pn := types.JID{User: "15551234567", Server: types.DefaultUserServer}
@@ -108,9 +106,7 @@ func TestLiveSyncStoresPollCreationUnderCanonicalPN(t *testing.T) {
 }
 
 func TestLiveSyncPreservesRawGroupPollSender(t *testing.T) {
-	a := newTestApp(t)
-	f := newFakeWA()
-	a.wa = f
+	a, f := newFakeSyncApp(t)
 
 	chat := types.JID{User: "12345", Server: types.GroupServer}
 	senderLID := types.JID{User: "777", Server: types.HiddenUserServer}
@@ -144,9 +140,7 @@ func TestLiveSyncPreservesRawGroupPollSender(t *testing.T) {
 }
 
 func TestHistorySyncStoresWrappedSelfPollWithLinkedSender(t *testing.T) {
-	a := newTestApp(t)
-	f := newFakeWA()
-	a.wa = f
+	a, f := newFakeSyncApp(t)
 
 	chat := types.JID{User: "555", Server: types.DefaultUserServer}
 	created := time.Date(2026, 5, 9, 12, 0, 0, 0, time.UTC)
@@ -172,15 +166,7 @@ func TestHistorySyncStoresWrappedSelfPollWithLinkedSender(t *testing.T) {
 			},
 		},
 	}
-	history := &events.HistorySync{
-		Data: &waHistorySync.HistorySync{
-			SyncType: waHistorySync.HistorySync_FULL.Enum(),
-			Conversations: []*waHistorySync.Conversation{{
-				ID:       proto.String(chat.String()),
-				Messages: []*waHistorySync.HistorySyncMsg{{Message: hist}},
-			}},
-		},
-	}
+	history := historySyncOf(chat, hist)
 
 	var messagesStored atomic.Int64
 	var lastEvent atomic.Int64
@@ -206,9 +192,7 @@ func TestHistorySyncStoresWrappedSelfPollWithLinkedSender(t *testing.T) {
 }
 
 func TestHistorySyncStoresSelfGroupPollWithLIDSender(t *testing.T) {
-	a := newTestApp(t)
-	f := newFakeWA()
-	a.wa = f
+	a, f := newFakeSyncApp(t)
 
 	group := types.JID{User: "120363001234567890", Server: types.GroupServer}
 	ownPN := types.JID{User: "1234567890", Server: types.DefaultUserServer}
@@ -231,15 +215,7 @@ func TestHistorySyncStoresSelfGroupPollWithLIDSender(t *testing.T) {
 			},
 		},
 	}
-	history := &events.HistorySync{
-		Data: &waHistorySync.HistorySync{
-			SyncType: waHistorySync.HistorySync_FULL.Enum(),
-			Conversations: []*waHistorySync.Conversation{{
-				ID:       proto.String(group.String()),
-				Messages: []*waHistorySync.HistorySyncMsg{{Message: hist}},
-			}},
-		},
-	}
+	history := historySyncOf(group, hist)
 
 	var messagesStored atomic.Int64
 	var lastEvent atomic.Int64
@@ -255,9 +231,7 @@ func TestHistorySyncStoresSelfGroupPollWithLIDSender(t *testing.T) {
 }
 
 func TestHistorySyncStoresPollVoteBeforeCreation(t *testing.T) {
-	a := newTestApp(t)
-	f := newFakeWA()
-	a.wa = f
+	a, f := newFakeSyncApp(t)
 
 	chat := types.JID{User: "555", Server: types.DefaultUserServer}
 	voter := types.JID{User: "777", Server: types.DefaultUserServer}
@@ -267,23 +241,7 @@ func TestHistorySyncStoresPollVoteBeforeCreation(t *testing.T) {
 		return &waE2E.PollVoteMessage{SelectedOptions: whatsmeow.HashPollOptions([]string{"Yes"})}, nil
 	}
 
-	vote := &waWeb.WebMessageInfo{
-		Key: &waCommon.MessageKey{
-			RemoteJID: proto.String(chat.String()),
-			FromMe:    proto.Bool(false),
-			ID:        proto.String("VOTE-HIST-ORDER"),
-		},
-		Participant:      proto.String(voter.String()),
-		MessageTimestamp: proto.Uint64(uint64(created.Add(time.Minute).Unix())),
-		Message: &waProto.Message{
-			PollUpdateMessage: &waProto.PollUpdateMessage{
-				PollCreationMessageKey: &waCommon.MessageKey{
-					ID:        proto.String(pollMsgID),
-					RemoteJID: proto.String(chat.String()),
-				},
-			},
-		},
-	}
+	vote := historyPollVote(chat, voter, created.Add(time.Minute), pollMsgID, "VOTE-HIST-ORDER")
 	creation := &waWeb.WebMessageInfo{
 		Key: &waCommon.MessageKey{
 			RemoteJID: proto.String(chat.String()),
@@ -302,15 +260,7 @@ func TestHistorySyncStoresPollVoteBeforeCreation(t *testing.T) {
 			},
 		},
 	}
-	history := &events.HistorySync{
-		Data: &waHistorySync.HistorySync{
-			SyncType: waHistorySync.HistorySync_FULL.Enum(),
-			Conversations: []*waHistorySync.Conversation{{
-				ID:       proto.String(chat.String()),
-				Messages: []*waHistorySync.HistorySyncMsg{{Message: vote}, {Message: creation}},
-			}},
-		},
-	}
+	history := historySyncOf(chat, vote, creation)
 
 	var messagesStored atomic.Int64
 	var lastEvent atomic.Int64
@@ -323,15 +273,13 @@ func TestHistorySyncStoresPollVoteBeforeCreation(t *testing.T) {
 	if len(votes) != 1 {
 		t.Fatalf("vote count = %d", len(votes))
 	}
-	if votes[0].VoterJID != voter.String() || !sameStringSet(votes[0].Selected, []string{"Yes"}) {
+	if votes[0].VoterJID != voter.String() || !slices.Equal(votes[0].Selected, []string{"Yes"}) {
 		t.Fatalf("vote = %+v", votes[0])
 	}
 }
 
 func TestLiveSyncDecryptsPollAddOptionBeforeVote(t *testing.T) {
-	a := newTestApp(t)
-	f := newFakeWA()
-	a.wa = f
+	a, f := newFakeSyncApp(t)
 
 	chat := types.JID{User: "555", Server: types.DefaultUserServer}
 	pollMsgID := "POLL-ADD"
@@ -383,7 +331,8 @@ func TestLiveSyncDecryptsPollAddOptionBeforeVote(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetPoll: %v", err)
 	}
-	if !sameStringSet(poll.Options, []string{"Yes", "No", "Maybe"}) {
+	slices.Sort(poll.Options)
+	if !slices.Equal(poll.Options, []string{"Maybe", "No", "Yes"}) {
 		t.Fatalf("options = %v", poll.Options)
 	}
 
@@ -412,15 +361,13 @@ func TestLiveSyncDecryptsPollAddOptionBeforeVote(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListPollVotes: %v", err)
 	}
-	if len(votes) != 1 || !sameStringSet(votes[0].Selected, []string{"Maybe"}) {
+	if len(votes) != 1 || !slices.Equal(votes[0].Selected, []string{"Maybe"}) {
 		t.Fatalf("votes = %+v", votes)
 	}
 }
 
 func TestLiveSyncDecryptsAndStoresPollVote(t *testing.T) {
-	a := newTestApp(t)
-	f := newFakeWA()
-	a.wa = f
+	a, f := newFakeSyncApp(t)
 
 	chat := types.JID{User: "555", Server: types.DefaultUserServer}
 	pollMsgID := "POLL-1"
@@ -479,8 +426,9 @@ func TestLiveSyncDecryptsAndStoresPollVote(t *testing.T) {
 	if votes[0].VoterJID != voter.String() {
 		t.Fatalf("voter = %q", votes[0].VoterJID)
 	}
-	want := []string{"Yes", "Maybe"}
-	if !sameStringSet(votes[0].Selected, want) {
+	want := []string{"Maybe", "Yes"}
+	slices.Sort(votes[0].Selected)
+	if !slices.Equal(votes[0].Selected, want) {
 		t.Fatalf("selected = %v want %v", votes[0].Selected, want)
 	}
 }
@@ -490,18 +438,16 @@ func TestMatchPollOptionsPreservesUnknownHashes(t *testing.T) {
 	unknownHash := []byte{0, 1, 2, 3}
 
 	matched := matchPollOptions([]string{"Yes", "No"}, [][]byte{knownHash, unknownHash})
-	if !sameStringSet(matched.Selected, []string{"Yes"}) {
+	if !slices.Equal(matched.Selected, []string{"Yes"}) {
 		t.Fatalf("selected = %v", matched.Selected)
 	}
-	if !sameStringSet(matched.UnknownHashes, []string{"00010203"}) {
+	if !slices.Equal(matched.UnknownHashes, []string{"00010203"}) {
 		t.Fatalf("unknown hashes = %v", matched.UnknownHashes)
 	}
 }
 
 func TestLiveSyncKeepsNewerSameSecondPollVote(t *testing.T) {
-	a := newTestApp(t)
-	f := newFakeWA()
-	a.wa = f
+	a, f := newFakeSyncApp(t)
 
 	chat := types.JID{User: "555", Server: types.DefaultUserServer}
 	voter := types.JID{User: "777", Server: types.DefaultUserServer}
@@ -545,15 +491,13 @@ func TestLiveSyncKeepsNewerSameSecondPollVote(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListPollVotes: %v", err)
 	}
-	if len(votes) != 1 || votes[0].VoteMsgID != "VOTE-NEW" || !sameStringSet(votes[0].Selected, []string{"New"}) {
+	if len(votes) != 1 || votes[0].VoteMsgID != "VOTE-NEW" || !slices.Equal(votes[0].Selected, []string{"New"}) {
 		t.Fatalf("votes = %+v", votes)
 	}
 }
 
 func TestLiveSyncDeletesRetractedPollVote(t *testing.T) {
-	a := newTestApp(t)
-	f := newFakeWA()
-	a.wa = f
+	a, f := newFakeSyncApp(t)
 
 	chat := types.JID{User: "555", Server: types.DefaultUserServer}
 	voter := types.JID{User: "777", Server: types.DefaultUserServer}
@@ -631,9 +575,7 @@ func TestLiveSyncDeletesRetractedPollVote(t *testing.T) {
 }
 
 func TestLiveSyncWarnsWhenPollVoteRefersToUnknownPoll(t *testing.T) {
-	a := newTestApp(t)
-	f := newFakeWA()
-	a.wa = f
+	a, f := newFakeSyncApp(t)
 	f.decryptPollVoteFunc = func(_ *events.Message) (*waE2E.PollVoteMessage, error) {
 		return &waE2E.PollVoteMessage{}, nil
 	}
@@ -659,7 +601,7 @@ func TestLiveSyncWarnsWhenPollVoteRefersToUnknownPoll(t *testing.T) {
 	out := captureStderr(t, func() {
 		a.handleLiveSyncMessage(context.Background(), SyncOptions{}, voteEvt, &messagesStored, func(string, string) {}, nil)
 	})
-	if !contains(out, "poll_vote_unknown_poll") && !contains(out, "warning: poll vote") {
+	if !strings.Contains(out, "poll_vote_unknown_poll") && !strings.Contains(out, "warning: poll vote") {
 		t.Fatalf("expected unknown-poll warning, got:\n%s", out)
 	}
 	votes, err := a.db.ListPollVotes(chat.String(), "UNKNOWN-POLL")
@@ -671,46 +613,8 @@ func TestLiveSyncWarnsWhenPollVoteRefersToUnknownPoll(t *testing.T) {
 	}
 }
 
-func sameStringSet(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	count := func(s []string, v string) int {
-		n := 0
-		for _, x := range s {
-			if x == v {
-				n++
-			}
-		}
-		return n
-	}
-	for _, v := range a {
-		if count(a, v) != count(b, v) {
-			return false
-		}
-	}
-	return true
-}
-
-func contains(s, sub string) bool {
-	if len(sub) == 0 {
-		return true
-	}
-	if len(s) < len(sub) {
-		return false
-	}
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return true
-		}
-	}
-	return false
-}
-
 func TestLiveVoteUsesStoredPollIdentity(t *testing.T) {
-	a := newTestApp(t)
-	f := newFakeWA()
-	a.wa = f
+	a, f := newFakeSyncApp(t)
 	pn := types.NewJID("555", types.DefaultUserServer)
 	lid := types.NewJID("90001", types.HiddenUserServer)
 	voter := types.NewJID("777", types.DefaultUserServer)
