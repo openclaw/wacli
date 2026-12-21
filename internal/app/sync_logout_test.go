@@ -13,8 +13,30 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 )
 
-// findLoggedOutEvent parses NDJSON --events output and returns the first event
-// with the given name, failing the test if none is present.
+type testSyncSignals struct {
+	stored, lastEvent       atomic.Int64
+	disconnected, loggedOut chan struct{}
+	stale                   chan staleReconnectRequest
+}
+
+func newTestSyncSignals() *testSyncSignals {
+	return &testSyncSignals{
+		disconnected: make(chan struct{}, 1),
+		loggedOut:    make(chan struct{}, 1),
+		stale:        make(chan staleReconnectRequest, 1),
+	}
+}
+
+func attachTestSyncHandler(t *testing.T, a *App, opts SyncOptions) *testSyncSignals {
+	t.Helper()
+	signals := newTestSyncSignals()
+	id, _ := a.addSyncEventHandler(t.Context(), opts, &signals.stored, &signals.lastEvent,
+		signals.disconnected, signals.loggedOut, signals.stale,
+		func(string, string) {}, nil, nil, &syncPresence{}, nil)
+	t.Cleanup(func() { a.wa.RemoveEventHandler(id) })
+	return signals
+}
+
 func findEventByName(t *testing.T, raw, name string) map[string]any {
 	t.Helper()
 	for line := range strings.SplitSeq(strings.TrimSpace(raw), "\n") {
@@ -33,9 +55,6 @@ func findEventByName(t *testing.T, raw, name string) map[string]any {
 	return nil
 }
 
-// A forced logout (device removed on the phone, or a ban) must be surfaced as a
-// structured `logged_out` event and must signal the loggedOut channel so the
-// follow loop can stop instead of reconnecting forever.
 func TestSyncEventHandlerEmitsLoggedOutAndSignals(t *testing.T) {
 	cases := []struct {
 		name           string
@@ -54,28 +73,12 @@ func TestSyncEventHandlerEmitsLoggedOutAndSignals(t *testing.T) {
 			var eventsOut bytes.Buffer
 			a.opts.Events = out.NewEventWriter(&eventsOut, true)
 
-			var messagesStored, lastEvent atomic.Int64
-			loggedOut := make(chan struct{}, 1)
-			handlerID, _ := a.addSyncEventHandler(
-				context.Background(),
-				SyncOptions{Mode: SyncModeFollow},
-				&messagesStored,
-				&lastEvent,
-				make(chan struct{}, 1),
-				loggedOut,
-				make(chan staleReconnectRequest, 1),
-				func(string, string) {},
-				nil,
-				nil,
-				&syncPresence{},
-				nil,
-			)
-			defer f.RemoveEventHandler(handlerID)
+			signals := attachTestSyncHandler(t, a, SyncOptions{Mode: SyncModeFollow})
 
 			f.emit(tc.event)
 
 			select {
-			case <-loggedOut:
+			case <-signals.loggedOut:
 			default:
 				t.Fatal("LoggedOut event did not signal the loggedOut channel")
 			}
@@ -102,10 +105,8 @@ func TestSyncEventHandlerEmitsLoggedOutAndSignals(t *testing.T) {
 	}
 }
 
-// The human (non --events) output must tell the operator how to recover:
-// sync keeps the local device record on a forced logout, so a bare
-// `auth --phone` short-circuits — the printed hint must name the
-// `wacli auth logout` → `wacli auth --phone` sequence.
+// Forced logout can leave the local device record behind. The recovery
+// hint needs to include the logout step before pairing again.
 func TestSyncLoggedOutHumanOutputIncludesRecoveryHint(t *testing.T) {
 	a := newTestApp(t)
 	f := newFakeWA()
@@ -117,23 +118,7 @@ func TestSyncLoggedOutHumanOutputIncludesRecoveryHint(t *testing.T) {
 	a.status = st
 	a.statusMu.Unlock()
 
-	var messagesStored, lastEvent atomic.Int64
-	loggedOut := make(chan struct{}, 1)
-	handlerID, _ := a.addSyncEventHandler(
-		context.Background(),
-		SyncOptions{Mode: SyncModeFollow},
-		&messagesStored,
-		&lastEvent,
-		make(chan struct{}, 1),
-		loggedOut,
-		make(chan staleReconnectRequest, 1),
-		func(string, string) {},
-		nil,
-		nil,
-		&syncPresence{},
-		nil,
-	)
-	defer f.RemoveEventHandler(handlerID)
+	attachTestSyncHandler(t, a, SyncOptions{Mode: SyncModeFollow})
 
 	f.emit(&events.LoggedOut{OnConnect: true, Reason: events.ConnectFailureLoggedOut})
 
@@ -146,255 +131,89 @@ func TestSyncLoggedOutHumanOutputIncludesRecoveryHint(t *testing.T) {
 	}
 }
 
-// The follow loop must stop (return nil) on a logout signal without attempting a
-// reconnect. Uses a background context so the ONLY way to return is the logout
-// signal — proving it, not context cancellation, ends the loop.
-func TestRunSyncFollowStopsOnLoggedOut(t *testing.T) {
-	a := newTestApp(t)
-	f := newFakeWA()
-	a.wa = f
-
-	var messagesStored, connectionEpoch atomic.Int64
-	disconnected := make(chan struct{}, 1)
-	loggedOut := make(chan struct{}, 1)
-	staleReconnect := make(chan staleReconnectRequest, 1)
-	loggedOut <- struct{}{}
-
-	done := make(chan error, 1)
-	go func() {
-		_, err := a.runSyncFollow(context.Background(), time.Second, SyncPresenceModeNormal, &messagesStored, &connectionEpoch, disconnected, loggedOut, staleReconnect)
-		done <- err
-	}()
-
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("runSyncFollow returned error on logout: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("runSyncFollow did not stop after logged_out signal")
-	}
-
-	f.mu.Lock()
-	calls := f.connectCalls
-	f.mu.Unlock()
-	if calls != 0 {
-		t.Fatalf("logged-out follow loop reconnected (connectCalls=%d), want 0", calls)
-	}
-}
-
-// A revocation delivers Disconnected and LoggedOut back to back, so both
-// buffered signals can be ready when the follow loop selects. The terminal
-// logout signal must win even when select picks the disconnect (or stale)
-// branch first: the loop must stop without a single reconnect attempt.
-// Repeated runs cover Go's random choice between the ready channels.
-func TestRunSyncFollowLoggedOutWinsOverPendingReconnect(t *testing.T) {
-	cases := []struct {
-		name  string
-		queue func(disconnected chan struct{}, staleReconnect chan staleReconnectRequest)
-	}{
-		{"paired_with_disconnected", func(disconnected chan struct{}, _ chan staleReconnectRequest) {
-			disconnected <- struct{}{}
-		}},
-		{"paired_with_stale_reconnect", func(_ chan struct{}, staleReconnect chan staleReconnectRequest) {
-			staleReconnect <- staleReconnectRequest{lastSuccess: nowUTC(), threshold: time.Minute, idle: time.Minute, source: "test"}
-		}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			for i := range 50 {
-				f := newFakeWA()
-				a := &App{wa: f}
-
-				var messagesStored, connectionEpoch atomic.Int64
-				disconnected := make(chan struct{}, 1)
-				loggedOut := make(chan struct{}, 1)
-				staleReconnect := make(chan staleReconnectRequest, 1)
-				tc.queue(disconnected, staleReconnect)
-				loggedOut <- struct{}{}
-
-				done := make(chan error, 1)
-				go func() {
-					_, err := a.runSyncFollow(context.Background(), time.Second, SyncPresenceModeNormal, &messagesStored, &connectionEpoch, disconnected, loggedOut, staleReconnect)
-					done <- err
-				}()
-
-				select {
-				case err := <-done:
-					if err != nil {
-						t.Fatalf("run %d: runSyncFollow returned error: %v", i, err)
+func TestSyncLogoutStopsReconnect(t *testing.T) {
+	for _, mode := range []SyncMode{SyncModeFollow, SyncModeOnce} {
+		t.Run(string(mode), func(t *testing.T) {
+			t.Run("logout", func(t *testing.T) { checkSyncLogout(t, mode, "logout") })
+			t.Run("during reconnect", func(t *testing.T) { checkSyncLogout(t, mode, "during") })
+			// Exercise both orders of select when multiple channels are ready.
+			t.Run("queued disconnect", func(t *testing.T) {
+				for range 50 {
+					checkSyncLogout(t, mode, "disconnect")
+				}
+			})
+			if mode == SyncModeFollow {
+				t.Run("queued stale reconnect", func(t *testing.T) {
+					for range 50 {
+						checkSyncLogout(t, mode, "stale")
 					}
-				case <-time.After(2 * time.Second):
-					t.Fatalf("run %d: runSyncFollow did not stop with paired signals queued", i)
-				}
-
-				f.mu.Lock()
-				calls := f.connectCalls
-				f.mu.Unlock()
-				if calls != 0 {
-					t.Fatalf("run %d: follow loop reconnected before consuming logout (connectCalls=%d), want 0", i, calls)
-				}
+				})
 			}
 		})
 	}
 }
 
-// A logout can arrive after the loop has already entered ReconnectWithBackoff.
-// The terminal signal must cancel that active reconnect instead of waiting for
-// the reconnect deadline before the loop gets another chance to select it.
-func TestRunSyncFollowStopsWhenLoggedOutDuringReconnect(t *testing.T) {
-	a := newTestApp(t)
+func checkSyncLogout(t *testing.T, mode SyncMode, scenario string) {
+	t.Helper()
 	f := newFakeWA()
-	f.connectDelay = time.Hour
-	f.connectStarted = make(chan struct{}, 1)
-	a.wa = f
+	a := &App{wa: f}
+	signals := newTestSyncSignals()
+	signals.lastEvent.Store(nowUTC().UnixNano())
+	signals.stored.Store(7)
+	switch scenario {
+	case "during":
+		f.connectDelay = time.Hour
+		f.connectStarted = make(chan struct{}, 1)
+		signals.disconnected <- struct{}{}
+	case "disconnect":
+		signals.disconnected <- struct{}{}
+	case "stale":
+		signals.stale <- staleReconnectRequest{lastSuccess: nowUTC(), threshold: time.Minute, idle: time.Minute, source: "test"}
+	}
+	if scenario != "during" {
+		signals.loggedOut <- struct{}{}
+	}
 
-	var messagesStored, connectionEpoch atomic.Int64
-	disconnected := make(chan struct{}, 1)
-	loggedOut := make(chan struct{}, 1)
-	staleReconnect := make(chan staleReconnectRequest, 1)
-	disconnected <- struct{}{}
-
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	done := make(chan error, 1)
+	done := make(chan struct{})
+	var result SyncResult
+	var err error
 	go func() {
-		_, err := a.runSyncFollow(ctx, time.Hour, SyncPresenceModeNormal, &messagesStored, &connectionEpoch, disconnected, loggedOut, staleReconnect)
-		done <- err
+		defer close(done)
+		if mode == SyncModeFollow {
+			var epoch atomic.Int64
+			result, err = a.runSyncFollow(ctx, time.Hour, SyncPresenceModeNormal, &signals.stored, &epoch, signals.disconnected, signals.loggedOut, signals.stale)
+		} else {
+			result, err = a.runSyncUntilIdle(ctx, time.Hour, time.Hour, SyncPresenceModeNormal, &signals.stored, &signals.lastEvent, signals.disconnected, signals.loggedOut)
+		}
 	}()
-
-	select {
-	case <-f.connectStarted:
-	case <-time.After(2 * time.Second):
-		t.Fatal("follow loop did not enter reconnect")
+	wantCalls := 0
+	if scenario == "during" {
+		select {
+		case <-f.connectStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("reconnect did not start")
+		}
+		signals.loggedOut <- struct{}{}
+		wantCalls = 1
 	}
-	loggedOut <- struct{}{}
-
 	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("runSyncFollow returned error on logout during reconnect: %v", err)
+	case <-done:
+		if err != nil || result.MessagesStored != 7 {
+			t.Fatalf("logout result = %+v, err = %v", result, err)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("runSyncFollow did not cancel reconnect after logged_out signal")
+		t.Fatal("logout did not stop sync")
 	}
-}
-
-// The bootstrap/once idle loop must also stop on logout rather than reconnect.
-func TestRunSyncUntilIdleStopsOnLoggedOut(t *testing.T) {
-	a := newTestApp(t)
-	f := newFakeWA()
-	a.wa = f
-
-	var messagesStored, lastEvent atomic.Int64
-	lastEvent.Store(nowUTC().UnixNano())
-	disconnected := make(chan struct{}, 1)
-	loggedOut := make(chan struct{}, 1)
-	loggedOut <- struct{}{}
-
-	done := make(chan error, 1)
-	go func() {
-		// Large idleExit so the idle ticker never fires before the logout signal.
-		_, err := a.runSyncUntilIdle(context.Background(), time.Hour, time.Second, SyncPresenceModeNormal, &messagesStored, &lastEvent, disconnected, loggedOut)
-		done <- err
-	}()
-
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("runSyncUntilIdle returned error on logout: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("runSyncUntilIdle did not stop after logged_out signal")
-	}
-
 	f.mu.Lock()
 	calls := f.connectCalls
 	f.mu.Unlock()
-	if calls != 0 {
-		t.Fatalf("logged-out idle loop reconnected (connectCalls=%d), want 0", calls)
+	if calls != wantCalls {
+		t.Fatalf("connect calls = %d, want %d", calls, wantCalls)
 	}
 }
 
-// Same pairing race in the idle loop: with disconnected and loggedOut both
-// queued, the loop must stop without reconnecting.
-func TestRunSyncUntilIdleLoggedOutWinsOverDisconnected(t *testing.T) {
-	for i := range 50 {
-		f := newFakeWA()
-		a := &App{wa: f}
-
-		var messagesStored, lastEvent atomic.Int64
-		lastEvent.Store(nowUTC().UnixNano())
-		disconnected := make(chan struct{}, 1)
-		loggedOut := make(chan struct{}, 1)
-		disconnected <- struct{}{}
-		loggedOut <- struct{}{}
-
-		done := make(chan error, 1)
-		go func() {
-			// Large idleExit so the idle ticker never fires before the logout signal.
-			_, err := a.runSyncUntilIdle(context.Background(), time.Hour, time.Second, SyncPresenceModeNormal, &messagesStored, &lastEvent, disconnected, loggedOut)
-			done <- err
-		}()
-
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("run %d: runSyncUntilIdle returned error: %v", i, err)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatalf("run %d: runSyncUntilIdle did not stop with paired signals queued", i)
-		}
-
-		f.mu.Lock()
-		calls := f.connectCalls
-		f.mu.Unlock()
-		if calls != 0 {
-			t.Fatalf("run %d: idle loop reconnected before consuming logout (connectCalls=%d), want 0", i, calls)
-		}
-	}
-}
-
-func TestRunSyncUntilIdleStopsWhenLoggedOutDuringReconnect(t *testing.T) {
-	a := newTestApp(t)
-	f := newFakeWA()
-	f.connectDelay = time.Hour
-	f.connectStarted = make(chan struct{}, 1)
-	a.wa = f
-
-	var messagesStored, lastEvent atomic.Int64
-	lastEvent.Store(nowUTC().UnixNano())
-	disconnected := make(chan struct{}, 1)
-	loggedOut := make(chan struct{}, 1)
-	disconnected <- struct{}{}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		_, err := a.runSyncUntilIdle(ctx, time.Hour, time.Hour, SyncPresenceModeNormal, &messagesStored, &lastEvent, disconnected, loggedOut)
-		done <- err
-	}()
-
-	select {
-	case <-f.connectStarted:
-	case <-time.After(2 * time.Second):
-		t.Fatal("idle loop did not enter reconnect")
-	}
-	loggedOut <- struct{}{}
-
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("runSyncUntilIdle returned error on logout during reconnect: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("runSyncUntilIdle did not cancel reconnect after logged_out signal")
-	}
-}
-
-// End-to-end: a LoggedOut delivered while `sync --follow` is running stops the
-// daemon cleanly (Sync returns nil) and never reconnects.
 func TestSyncFollowStopsWhenLoggedOut(t *testing.T) {
 	a := newTestApp(t)
 	f := newFakeWA()

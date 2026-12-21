@@ -3,8 +3,6 @@ package app
 import (
 	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -20,23 +18,7 @@ func TestSyncWritesHeartbeatFileOnActivity(t *testing.T) {
 	f := newFakeWA()
 	a.wa = f
 
-	var messagesStored atomic.Int64
-	var lastEvent atomic.Int64
-	handlerID, _ := a.addSyncEventHandler(
-		context.Background(),
-		SyncOptions{Mode: SyncModeFollow},
-		&messagesStored,
-		&lastEvent,
-		make(chan struct{}, 1),
-		make(chan struct{}, 1),
-		make(chan staleReconnectRequest, 1),
-		func(string, string) {},
-		nil,
-		nil,
-		&syncPresence{},
-		nil,
-	)
-	defer f.RemoveEventHandler(handlerID)
+	attachTestSyncHandler(t, a, SyncOptions{Mode: SyncModeFollow})
 
 	f.emit(&events.Connected{})
 
@@ -59,23 +41,7 @@ func TestSyncOnceDoesNotWriteHeartbeatFile(t *testing.T) {
 	f := newFakeWA()
 	a.wa = f
 
-	var messagesStored atomic.Int64
-	var lastEvent atomic.Int64
-	handlerID, _ := a.addSyncEventHandler(
-		context.Background(),
-		SyncOptions{Mode: SyncModeOnce},
-		&messagesStored,
-		&lastEvent,
-		make(chan struct{}, 1),
-		make(chan struct{}, 1),
-		make(chan staleReconnectRequest, 1),
-		func(string, string) {},
-		nil,
-		nil,
-		&syncPresence{},
-		nil,
-	)
-	defer f.RemoveEventHandler(handlerID)
+	attachTestSyncHandler(t, a, SyncOptions{Mode: SyncModeOnce})
 
 	f.emit(&events.Connected{})
 
@@ -90,23 +56,7 @@ func TestSyncFollowDoesNotWriteHeartbeatOnKeepAliveTimeout(t *testing.T) {
 	f := newFakeWA()
 	a.wa = f
 
-	var messagesStored atomic.Int64
-	var lastEvent atomic.Int64
-	handlerID, _ := a.addSyncEventHandler(
-		context.Background(),
-		SyncOptions{Mode: SyncModeFollow},
-		&messagesStored,
-		&lastEvent,
-		make(chan struct{}, 1),
-		make(chan struct{}, 1),
-		make(chan staleReconnectRequest, 1),
-		func(string, string) {},
-		nil,
-		nil,
-		&syncPresence{},
-		nil,
-	)
-	defer f.RemoveEventHandler(handlerID)
+	attachTestSyncHandler(t, a, SyncOptions{Mode: SyncModeFollow})
 
 	f.emit(&events.KeepAliveTimeout{ErrorCount: 1, LastSuccess: nowUTC().Add(-time.Minute)})
 
@@ -191,31 +141,12 @@ func TestSyncFollowDoesNotReconnectOnFreshKeepAliveTimeout(t *testing.T) {
 	f := newFakeWA()
 	a.wa = f
 
-	var messagesStored atomic.Int64
-	var lastEvent atomic.Int64
-	disconnected := make(chan struct{}, 1)
-	loggedOut := make(chan struct{}, 1)
-	staleReconnect := make(chan staleReconnectRequest, 1)
-	handlerID, _ := a.addSyncEventHandler(
-		context.Background(),
-		SyncOptions{Mode: SyncModeFollow, StaleThreshold: time.Minute},
-		&messagesStored,
-		&lastEvent,
-		disconnected,
-		loggedOut,
-		staleReconnect,
-		func(string, string) {},
-		nil,
-		nil,
-		&syncPresence{},
-		nil,
-	)
-	defer f.RemoveEventHandler(handlerID)
+	signals := attachTestSyncHandler(t, a, SyncOptions{Mode: SyncModeFollow, StaleThreshold: time.Minute})
 
 	f.emit(&events.KeepAliveTimeout{ErrorCount: 1, LastSuccess: nowUTC()})
 
 	select {
-	case req := <-staleReconnect:
+	case req := <-signals.stale:
 		t.Fatalf("fresh keepalive timeout queued stale reconnect: %+v", req)
 	case <-time.After(50 * time.Millisecond):
 	}
@@ -244,83 +175,36 @@ func TestSyncFollowEmitsStaleEvent(t *testing.T) {
 	a.opts.Events = out.NewEventWriter(&eventsOut, true)
 	f.connected = true
 
-	var messagesStored atomic.Int64
-	var lastEvent atomic.Int64
-	var connectionEpoch atomic.Int64
-	disconnected := make(chan struct{}, 1)
-	loggedOut := make(chan struct{}, 1)
-	staleReconnect := make(chan staleReconnectRequest, 1)
-	handlerID, _ := a.addSyncEventHandler(
-		context.Background(),
-		SyncOptions{Mode: SyncModeFollow, StaleThreshold: 200 * time.Millisecond},
-		&messagesStored,
-		&lastEvent,
-		disconnected,
-		loggedOut,
-		staleReconnect,
-		func(string, string) {},
-		nil,
-		nil,
-		&syncPresence{},
-		nil,
-	)
-	defer f.RemoveEventHandler(handlerID)
+	f.connectStarted = make(chan struct{}, 1)
+	signals := attachTestSyncHandler(t, a, SyncOptions{Mode: SyncModeFollow, StaleThreshold: 200 * time.Millisecond})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	var connectionEpoch atomic.Int64
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := a.runSyncFollow(ctx, time.Second, SyncPresenceModeNormal, &messagesStored, &connectionEpoch, disconnected, loggedOut, staleReconnect)
+		_, err := a.runSyncFollow(ctx, time.Second, SyncPresenceModeNormal, &signals.stored, &connectionEpoch, signals.disconnected, signals.loggedOut, signals.stale)
 		done <- err
 	}()
 
 	f.emit(&events.KeepAliveTimeout{ErrorCount: 2, LastSuccess: nowUTC().Add(-time.Minute)})
 
-	for {
-		f.mu.Lock()
-		connectCalls := f.connectCalls
-		f.mu.Unlock()
-		if connectCalls >= 1 {
-			cancel()
-			break
-		}
+	select {
+	case <-f.connectStarted:
+		cancel()
 		select {
-		case err := <-done:
-			if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("runSyncFollow: %v", err)
-			}
-			t.Fatal("expected stale event to reconnect")
-		case <-time.After(10 * time.Millisecond):
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("sync did not stop after cancellation")
 		}
+	case err := <-done:
+		t.Fatalf("sync exited before reconnect: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("stale event did not trigger reconnect")
 	}
-	<-done
-
-	var envelope struct {
-		Event string         `json:"event"`
-		Data  map[string]any `json:"data"`
-	}
-	var found bool
-	for line := range bytes.SplitSeq(bytes.TrimSpace(eventsOut.Bytes()), []byte("\n")) {
-		if len(bytes.TrimSpace(line)) == 0 {
-			continue
-		}
-		var candidate struct {
-			Event string         `json:"event"`
-			Data  map[string]any `json:"data"`
-		}
-		if err := json.Unmarshal(line, &candidate); err != nil {
-			t.Fatalf("parse event line %q: %v\nfull events:\n%s", string(line), err, eventsOut.String())
-		}
-		if candidate.Event == "stale" {
-			envelope = candidate
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Fatalf("missing stale event in:\n%s", eventsOut.String())
-	}
-	if envelope.Data["source"] != "keepalive_timeout" || envelope.Data["error_count"] != float64(2) {
-		t.Fatalf("unexpected stale event data: %#v", envelope.Data)
+	evt := findEventByName(t, eventsOut.String(), "stale")
+	data, ok := evt["data"].(map[string]any)
+	if !ok || data["source"] != "keepalive_timeout" || data["error_count"] != float64(2) {
+		t.Fatalf("unexpected stale event: %#v", evt)
 	}
 }
