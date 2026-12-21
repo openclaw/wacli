@@ -20,10 +20,6 @@ const (
 	pollMaxOptions = 12
 )
 
-type pollSender interface {
-	SendPoll(ctx context.Context, to types.JID, name string, options []string, selectable int, ephemeral bool) (types.MessageID, error)
-}
-
 type outboundPollIdentityResolver interface {
 	LinkedJID() string
 	ResolvePNToLID(ctx context.Context, jid types.JID) types.JID
@@ -59,7 +55,7 @@ func newSendPollCmd(flags *rootFlags) *cobra.Command {
 
 			a, lk, err := newApp(ctx, flags, true, false)
 			if err != nil {
-				resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{
+				return delegateSendAndPrint(ctx, flags, err, sendDelegateRequest{
 					Kind:           "poll",
 					To:             to,
 					Pick:           pick,
@@ -69,33 +65,16 @@ func newSendPollCmd(flags *rootFlags) *cobra.Command {
 					Ephemeral:      ephemeral,
 					PostSendWaitMS: durationMillis(postSendWait),
 				})
-				if delegated {
-					if delegateErr != nil {
-						return delegateErr
-					}
-					return writeDelegatedSendOutput(flags, "poll", resp)
-				}
-				return err
 			}
 			defer closeApp(a, lk)
 
-			if err := a.EnsureAuthed(ctx); err != nil {
-				return err
-			}
-			toJID, err := resolveRecipient(a, to, recipientOptions{pick: pick, asJSON: flags.asJSON})
+			toJID, err := prepareDirectSend(ctx, a, to, recipientOptions{pick: pick, asJSON: flags.asJSON})
 			if err != nil {
-				return err
-			}
-			if err := a.Connect(ctx, false, nil); err != nil {
-				return err
-			}
-			toJID = warmupRecipient(ctx, a.WA(), toJID, os.Stderr)
-			if err := warnRapidSendIfNeeded(a.StoreDir(), time.Now().UTC(), os.Stderr); err != nil {
 				return err
 			}
 
 			msgID, err := runSendOperation(ctx, reconnectForSend(a), func(ctx context.Context) (types.MessageID, error) {
-				return sendPollMessage(ctx, a.WA(), toJID, question, cleaned, multi, ephemeral)
+				return a.WA().SendPoll(ctx, toJID, question, cleaned, multi, ephemeral)
 			})
 			if err != nil {
 				return err
@@ -129,8 +108,6 @@ func newSendPollCmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
-// validatePollOptions trims, deduplicates, and bounds-checks user-supplied
-// poll options. Returns the cleaned, ordered option list.
 func validatePollOptions(question string, options []string, multi int) ([]string, error) {
 	q := strings.TrimSpace(question)
 	if q == "" {
@@ -162,10 +139,6 @@ func validatePollOptions(question string, options []string, multi int) ([]string
 		return nil, fmt.Errorf("--multi (%d) cannot exceed the number of options (%d)", multi, len(cleaned))
 	}
 	return cleaned, nil
-}
-
-func sendPollMessage(ctx context.Context, sender pollSender, to types.JID, question string, options []string, multi int, ephemeral bool) (types.MessageID, error) {
-	return sender.SendPoll(ctx, to, question, options, multi, ephemeral)
 }
 
 func persistOutboundPoll(ctx context.Context, a *app.App, chat types.JID, msgID, question string, options []string, selectable uint32, now time.Time) error {
@@ -228,16 +201,12 @@ func executeDelegatedPoll(ctx context.Context, a *app.App, req sendDelegateReque
 	if err != nil {
 		return sendDelegateResponse{}, err
 	}
-	toJID, err := resolveRecipient(a, req.To, recipientOptions{pick: req.Pick, asJSON: true})
+	toJID, err := prepareDelegatedSend(ctx, a, req)
 	if err != nil {
 		return sendDelegateResponse{}, err
 	}
-	toJID = warmupDelegatedRecipient(ctx, a, toJID)
-	if err := warnRapidSendIfNeeded(a.StoreDir(), time.Now().UTC(), os.Stderr); err != nil {
-		return sendDelegateResponse{}, err
-	}
 	msgID, err := runSendOperation(ctx, reconnectForSend(a), func(ctx context.Context) (types.MessageID, error) {
-		return sendPollMessage(ctx, a.WA(), toJID, req.Question, cleaned, req.Selectable, req.Ephemeral)
+		return a.WA().SendPoll(ctx, toJID, req.Question, cleaned, req.Selectable, req.Ephemeral)
 	})
 	if err != nil {
 		return sendDelegateResponse{}, err

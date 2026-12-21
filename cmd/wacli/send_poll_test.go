@@ -4,41 +4,20 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/openclaw/wacli/internal/app"
+	"github.com/openclaw/wacli/internal/lock"
 	"github.com/openclaw/wacli/internal/store"
 	"go.mau.fi/whatsmeow/types"
 )
-
-type recordingPollSender struct {
-	calls []recordingPollCall
-}
 
 type fakeOutboundPollIdentity struct {
 	linked string
 	group  *types.GroupInfo
 	lid    types.JID
-}
-
-type recordingPollCall struct {
-	to         types.JID
-	name       string
-	options    []string
-	selectable int
-	ephemeral  bool
-}
-
-func (r *recordingPollSender) SendPoll(_ context.Context, to types.JID, name string, options []string, selectable int, ephemeral bool) (types.MessageID, error) {
-	r.calls = append(r.calls, recordingPollCall{
-		to:         to,
-		name:       name,
-		options:    append([]string(nil), options...),
-		selectable: selectable,
-		ephemeral:  ephemeral,
-	})
-	return "pollid", nil
 }
 
 func (f fakeOutboundPollIdentity) LinkedJID() string {
@@ -94,39 +73,35 @@ func TestValidatePollOptionsMultiBounds(t *testing.T) {
 	}
 }
 
-func TestSendPollMessageDispatchesSendPoll(t *testing.T) {
-	rec := &recordingPollSender{}
-	to := types.NewJID("15551234567", types.DefaultUserServer)
-	id, err := sendPollMessage(context.Background(), rec, to, "Pizza?", []string{"Yes", "No"}, 1, false)
-	if err != nil {
-		t.Fatalf("sendPollMessage: %v", err)
-	}
-	if id != "pollid" {
-		t.Fatalf("id = %q", id)
-	}
-	if len(rec.calls) != 1 {
-		t.Fatalf("expected 1 call, got %d", len(rec.calls))
-	}
-	got := rec.calls[0]
-	if got.name != "Pizza?" || !reflect.DeepEqual(got.options, []string{"Yes", "No"}) || got.selectable != 1 || got.ephemeral {
-		t.Fatalf("unexpected call: %+v", got)
-	}
-	if got.to.String() != to.String() {
-		t.Fatalf("to = %s", got.to)
-	}
-}
+func TestSendPollDelegatesValidatedOptions(t *testing.T) {
+	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
+	for _, ephemeral := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ephemeral=%t", ephemeral), func(t *testing.T) {
+			dir := shortPresenceDelegateStoreDir(t)
+			lk, err := lock.Acquire(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lk.Release()
+			server := startPresenceDelegateTestSocket(t, dir, func(req sendDelegateRequest) sendDelegateResponse {
+				return sendDelegateResponse{OK: true, Sent: true, To: req.To, ID: "pollid", Question: req.Question, Options: req.Options}
+			})
+			defer server.stop()
 
-func TestSendPollMessageEphemeral(t *testing.T) {
-	rec := &recordingPollSender{}
-	to := types.NewJID("15551234567", types.DefaultUserServer)
-	if _, err := sendPollMessage(context.Background(), rec, to, "Q?", []string{"a", "b"}, 2, true); err != nil {
-		t.Fatalf("sendPollMessage: %v", err)
-	}
-	if !rec.calls[0].ephemeral {
-		t.Fatal("expected ephemeral=true to flow through")
-	}
-	if rec.calls[0].selectable != 2 {
-		t.Fatalf("selectable = %d", rec.calls[0].selectable)
+			const to = "15550101010@s.whatsapp.net"
+			args := []string{"--store", dir, "send", "poll", "--to", to, "--question", "Pizza?", "--option", " Yes ", "--option", "No", "--multi", "2"}
+			if ephemeral {
+				args = append(args, "--ephemeral")
+			}
+			stdout, stderr, err := runPresenceDelegateHelper(t, args)
+			if err != nil || !strings.HasPrefix(stdout, "Sent poll to "+to+" (id pollid)\n") {
+				t.Fatalf("send poll: %v, stdout=%q stderr=%q", err, stdout, stderr)
+			}
+			req := server.nextRequest(t)
+			if req.Kind != "poll" || req.To != to || req.Question != "Pizza?" || !reflect.DeepEqual(req.Options, []string{"Yes", "No"}) || req.Selectable != 2 || req.Ephemeral != ephemeral {
+				t.Fatalf("unexpected poll request: %+v", req)
+			}
+		})
 	}
 }
 

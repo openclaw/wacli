@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/openclaw/wacli/internal/out"
@@ -12,151 +11,132 @@ import (
 )
 
 func newSendFileCmd(flags *rootFlags) *cobra.Command {
-	var to string
-	var pick int
-	var filePath string
-	var filename string
-	var caption string
-	var mimeOverride string
-	var mediaAs string
-	var replyTo string
-	var replyToSender string
-	var ptt bool
-	maxSizeMB := int64(maxSendFileSize / (1024 * 1024))
-	var voice voiceNoteFlags
-	postSendWait := postSendRetryReceiptWait
+	return newAttachmentCmd(flags, "file", "Send a file (image/video/audio/document)", "path to file")
+}
 
+func newSendVoiceCmd(flags *rootFlags) *cobra.Command {
+	return newAttachmentCmd(flags, "voice", "Send a voice note", "path to OGG/Opus audio file")
+}
+
+func newSendStickerCmd(flags *rootFlags) *cobra.Command {
+	return newAttachmentCmd(flags, "sticker", "Send a sticker (WebP image)", "path to WebP sticker file")
+}
+
+func newAttachmentCmd(flags *rootFlags, kind, short, pathHelp string) *cobra.Command {
+	var req sendDelegateRequest
+	var voice voiceNoteFlags
+	var postSendWait time.Duration
+	maxSizeMB := int64(maxSendFileSize / (1024 * 1024))
 	cmd := &cobra.Command{
-		Use:   "file",
-		Short: "Send a file (image/video/audio/document)",
+		Use:   kind,
+		Short: short,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if to == "" || filePath == "" {
+			if req.To == "" || req.File == "" {
 				return fmt.Errorf("--to and --file are required")
 			}
-			mediaAs, err := validateSendFileMediaOptions(mediaAs, ptt)
-			if err != nil {
-				return err
-			}
-			maxSize, err := sendFileMaxSizeFromMB(maxSizeMB)
-			if err != nil {
-				return err
-			}
-			seconds, waveform := voice.given(cmd)
-			voiceMeta, err := parseVoiceNoteMetadata(seconds, waveform, ptt)
-			if err != nil {
-				return err
-			}
-			if err := flags.requireWritable(); err != nil {
-				return err
-			}
-			if err := checkOutboundMediaPath(filePath); err != nil {
-				return err
-			}
-
-			ctx, cancel := withTimeout(context.Background(), flags)
-			defer cancel()
-
-			a, lk, err := newApp(ctx, flags, true, false)
-			if err != nil {
-				delegateFile := filePath
-				if abs, absErr := filepath.Abs(filePath); absErr == nil {
-					delegateFile = abs
+			request := req
+			request.Kind = kind
+			if kind == "file" {
+				mediaAs, err := validateSendFileMediaOptions(req.As, req.PTT)
+				if err != nil {
+					return err
 				}
-				resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{
-					Kind:           voiceDelegateKind("file", seconds, waveform),
-					To:             to,
-					Pick:           pick,
-					File:           delegateFile,
-					Filename:       filename,
-					Caption:        caption,
-					MIME:           mimeOverride,
-					As:             mediaAs,
-					ReplyTo:        replyTo,
-					ReplyToSender:  replyToSender,
-					PTT:            ptt,
-					MaxSizeBytes:   maxSize,
-					Seconds:        seconds,
-					Waveform:       waveform,
-					PostSendWaitMS: durationMillis(postSendWait),
-				})
-				if delegated {
-					if delegateErr != nil {
-						return delegateErr
-					}
-					return writeDelegatedSendOutput(flags, "file", resp)
+				maxSize, err := sendFileMaxSizeFromMB(maxSizeMB)
+				if err != nil {
+					return err
 				}
-				return err
+				request.As = mediaAs
+				request.MaxSizeBytes = maxSize
 			}
-			defer closeApp(a, lk)
-
-			if err := a.EnsureAuthed(ctx); err != nil {
-				return err
+			if kind != "sticker" {
+				request.Seconds, request.Waveform = voice.given(cmd)
 			}
-
-			toJID, err := resolveRecipient(a, to, recipientOptions{pick: pick, asJSON: flags.asJSON})
-			if err != nil {
-				return err
-			}
-			if err := a.Connect(ctx, false, nil); err != nil {
-				return err
-			}
-			toJID = warmupRecipient(ctx, a.WA(), toJID, os.Stderr)
-			if err := warnRapidSendIfNeeded(a.StoreDir(), time.Now().UTC(), os.Stderr); err != nil {
-				return err
-			}
-
-			res, err := runFileSendOperation(ctx, reconnectForSend(a), filePath, func(ctx context.Context) (sendFileOutcome, error) {
-				return sendFile(ctx, a, toJID, filePath, sendFileOptions{
-					filename:      filename,
-					caption:       caption,
-					mimeOverride:  mimeOverride,
-					mediaAs:       mediaAs,
-					replyTo:       replyTo,
-					replyToSender: replyToSender,
-					ptt:           ptt,
-					maxSize:       maxSize,
-					voice:         voiceMeta,
-				})
-			})
-			if err != nil {
-				return err
-			}
-			warnSend(os.Stderr, res.voiceWarning)
-			warnSendStoreFailure(os.Stderr, res.id, res.storeWarning)
-
-			waitForPostSendRetryReceipts(ctx, postSendWait)
-
-			if flags.asJSON {
-				return out.WriteJSON(os.Stdout, addStoreWarning(map[string]any{
-					"sent": true,
-					"to":   toJID.String(),
-					"id":   res.id,
-					"file": res.meta,
-				}, res.storeWarning))
-			}
-			fmt.Fprintf(os.Stdout, "Sent %s to %s (id %s)\n", res.meta["name"], toJID.String(), res.id)
-			return nil
+			return sendAttachment(flags, request, postSendWait)
 		},
 	}
-
-	cmd.Flags().StringVar(&to, "to", "", "recipient JID, phone number, or contact/group/chat name")
-	cmd.Flags().IntVar(&pick, "pick", 0, "when --to is ambiguous, pick the Nth match (1-indexed)")
-	cmd.Flags().StringVar(&filePath, "file", "", "path to file")
-	cmd.Flags().StringVar(&filename, "filename", "", "display name for the file (defaults to basename of --file)")
-	cmd.Flags().StringVar(&caption, "caption", "", "caption (images/videos/documents)")
-	cmd.Flags().StringVar(&mimeOverride, "mime", "", "override detected mime type")
-	cmd.Flags().StringVar(&mediaAs, "as", sendMediaTypeAuto, "force WhatsApp media type (auto|document|audio|image|video)")
-	cmd.Flags().StringVar(&replyTo, "reply-to", "", "message ID to quote/reply to")
-	cmd.Flags().StringVar(&replyToSender, "reply-to-sender", "", "sender JID of the quoted message (required for unsynced group replies)")
-	cmd.Flags().BoolVar(&ptt, "ptt", false, "send OGG/Opus audio as a WhatsApp voice note")
-	cmd.Flags().Int64Var(&maxSizeMB, "max-size-mb", maxSizeMB, "largest file to send, in MiB; the file is read into memory (max 2048, WhatsApp's document limit)")
-	voice.register(cmd)
-	cmd.Flags().DurationVar(&postSendWait, "post-send-wait", postSendRetryReceiptWait, "keep the connection alive after send so retry receipts can be handled (0 disables)")
+	f := cmd.Flags()
+	f.StringVar(&req.To, "to", "", "recipient JID, phone number, or contact/group/chat name")
+	f.IntVar(&req.Pick, "pick", 0, "when --to is ambiguous, pick the Nth match (1-indexed)")
+	f.StringVar(&req.File, "file", "", pathHelp)
+	f.StringVar(&req.ReplyTo, "reply-to", "", "message ID to quote/reply to")
+	f.StringVar(&req.ReplyToSender, "reply-to-sender", "", "sender JID of the quoted message (required for unsynced group replies)")
+	if kind == "file" {
+		f.StringVar(&req.Filename, "filename", "", "display name for the file (defaults to basename of --file)")
+		f.StringVar(&req.Caption, "caption", "", "caption (images/videos/documents)")
+		f.StringVar(&req.As, "as", sendMediaTypeAuto, "force WhatsApp media type (auto|document|audio|image|video)")
+		f.BoolVar(&req.PTT, "ptt", false, "send OGG/Opus audio as a WhatsApp voice note")
+		f.Int64Var(&maxSizeMB, "max-size-mb", maxSizeMB, "largest file to send, in MiB; the file is read into memory (max 2048, WhatsApp's document limit)")
+	}
+	if kind != "sticker" {
+		f.StringVar(&req.MIME, "mime", "", "override detected mime type")
+		voice.register(cmd)
+	}
+	f.DurationVar(&postSendWait, "post-send-wait", postSendRetryReceiptWait, "keep the connection alive after send so retry receipts can be handled (0 disables)")
 	return cmd
 }
 
-// voiceNoteFlags are a voice note's length and waveform as the caller measured
-// them, so wacli need not probe the file with ffprobe and ffmpeg.
+func sendAttachment(flags *rootFlags, req sendDelegateRequest, postSendWait time.Duration) error {
+	ptt := req.Kind == "voice" || req.PTT
+	voice, err := parseVoiceNoteMetadata(req.Seconds, req.Waveform, ptt)
+	if err != nil {
+		return err
+	}
+	if err := flags.requireWritable(); err != nil {
+		return err
+	}
+	if err := checkOutboundMediaPath(req.File); err != nil {
+		return err
+	}
+	ctx, cancel := withTimeout(context.Background(), flags)
+	defer cancel()
+	a, lk, err := newApp(ctx, flags, true, false)
+	if err != nil {
+		req.PostSendWaitMS = durationMillis(postSendWait)
+		return delegateSendAndPrint(ctx, flags, err, req)
+	}
+	defer closeApp(a, lk)
+
+	to, err := prepareDirectSend(ctx, a, req.To, recipientOptions{pick: req.Pick, asJSON: flags.asJSON})
+	if err != nil {
+		return err
+	}
+	var res sendFileOutcome
+	if req.Kind == "sticker" {
+		res, err = runSendOperation(ctx, reconnectForSend(a), func(ctx context.Context) (sendFileOutcome, error) {
+			return sendSticker(ctx, a, to, req.File, sendStickerOptions{replyTo: req.ReplyTo, replyToSender: req.ReplyToSender})
+		})
+	} else {
+		res, err = runFileSendOperation(ctx, reconnectForSend(a), req.File, func(ctx context.Context) (sendFileOutcome, error) {
+			return sendFile(ctx, a, to, req.File, sendFileOptions{
+				filename: req.Filename, caption: req.Caption, mimeOverride: req.MIME, mediaAs: req.As,
+				replyTo: req.ReplyTo, replyToSender: req.ReplyToSender,
+				ptt: ptt, maxSize: req.MaxSizeBytes, voice: voice,
+			})
+		})
+	}
+	if err != nil {
+		return err
+	}
+	warnSend(os.Stderr, res.voiceWarning)
+	warnSendStoreFailure(os.Stderr, res.id, res.storeWarning)
+	waitForPostSendRetryReceipts(ctx, postSendWait)
+
+	if flags.asJSON {
+		return out.WriteJSON(os.Stdout, addStoreWarning(map[string]any{
+			"sent": true, "to": to.String(), "id": res.id, "file": res.meta,
+		}, res.storeWarning))
+	}
+	name := res.meta["name"]
+	switch req.Kind {
+	case "sticker":
+		name = "sticker"
+	case "voice":
+		name = "voice note"
+	}
+	fmt.Fprintf(os.Stdout, "Sent %s to %s (id %s)\n", name, to.String(), res.id)
+	return nil
+}
+
 type voiceNoteFlags struct {
 	seconds  int64
 	waveform []int
@@ -167,7 +147,6 @@ func (f *voiceNoteFlags) register(cmd *cobra.Command) {
 	cmd.Flags().IntSliceVar(&f.waveform, "waveform", nil, "voice note waveform: 64 comma-separated levels 0..100, as measured by the caller (skips ffmpeg)")
 }
 
-// given returns the flags the command was given, nil for one it was not.
 func (f *voiceNoteFlags) given(cmd *cobra.Command) (*int64, []int) {
 	var seconds *int64
 	if cmd.Flags().Changed("seconds") {
@@ -181,10 +160,3 @@ func (f *voiceNoteFlags) given(cmd *cobra.Command) (*int64, []int) {
 }
 
 const voiceMetadataKind = "voice_metadata"
-
-func voiceDelegateKind(kind string, seconds *int64, waveform []int) string {
-	if seconds != nil || waveform != nil {
-		return voiceMetadataKind
-	}
-	return kind
-}

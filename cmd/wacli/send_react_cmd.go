@@ -39,7 +39,7 @@ func newSendReactCmd(flags *rootFlags) *cobra.Command {
 
 			a, lk, err := newApp(ctx, flags, true, false)
 			if err != nil {
-				resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{
+				return delegateSendAndPrint(ctx, flags, err, sendDelegateRequest{
 					Kind:           "react",
 					To:             to,
 					ID:             msgID,
@@ -47,20 +47,10 @@ func newSendReactCmd(flags *rootFlags) *cobra.Command {
 					Sender:         sender,
 					PostSendWaitMS: durationMillis(postSendWait),
 				})
-				if delegated {
-					if delegateErr != nil {
-						return delegateErr
-					}
-					return writeDelegatedSendOutput(flags, "react", resp)
-				}
-				return err
 			}
 			defer closeApp(a, lk)
 
-			if err := a.EnsureAuthed(ctx); err != nil {
-				return err
-			}
-			if err := a.Connect(ctx, false, nil); err != nil {
+			if err := connectAuthenticated(ctx, a); err != nil {
 				return err
 			}
 

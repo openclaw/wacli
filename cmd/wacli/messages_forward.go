@@ -73,11 +73,8 @@ func newMessagesForwardCmd(flags *rootFlags) *cobra.Command {
 			if mediaInfo != nil && toJID.Server == types.NewsletterServer {
 				return fmt.Errorf("media forwarding to channels is not supported")
 			}
-			if err := a.Connect(ctx, false, nil); err != nil {
-				return err
-			}
-			toJID = warmupRecipient(ctx, a.WA(), toJID, os.Stderr)
-			if err := warnRapidSendIfNeeded(a.StoreDir(), time.Now().UTC(), os.Stderr); err != nil {
+			toJID, err = connectForSend(ctx, a, toJID)
+			if err != nil {
 				return err
 			}
 			payload, err := buildForwardedMessage(source, mediaInfo)

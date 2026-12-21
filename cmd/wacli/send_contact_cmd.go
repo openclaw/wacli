@@ -23,10 +23,6 @@ import (
 // the cap keeps an accidental large file or stdin stream out of the message.
 const maxContactVCardBytes = 64 * 1024
 
-type contactMessageSender interface {
-	SendProtoMessage(ctx context.Context, to types.JID, msg *waProto.Message) (types.MessageID, error)
-}
-
 type contactOptions struct {
 	DisplayName string
 	VCard       string
@@ -82,7 +78,7 @@ func newSendContactCmd(flags *rootFlags) *cobra.Command {
 
 			a, lk, err := newApp(ctx, flags, true, false)
 			if err != nil {
-				resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{
+				return delegateSendAndPrint(ctx, flags, err, sendDelegateRequest{
 					Kind:           "contact",
 					To:             to,
 					Pick:           pick,
@@ -90,28 +86,11 @@ func newSendContactCmd(flags *rootFlags) *cobra.Command {
 					VCard:          opts.VCard,
 					PostSendWaitMS: durationMillis(postSendWait),
 				})
-				if delegated {
-					if delegateErr != nil {
-						return delegateErr
-					}
-					return writeDelegatedSendOutput(flags, "contact", resp)
-				}
-				return err
 			}
 			defer closeApp(a, lk)
 
-			if err := a.EnsureAuthed(ctx); err != nil {
-				return err
-			}
-			toJID, err := resolveRecipient(a, to, recipientOptions{pick: pick, asJSON: flags.asJSON})
+			toJID, err := prepareDirectSend(ctx, a, to, recipientOptions{pick: pick, asJSON: flags.asJSON})
 			if err != nil {
-				return err
-			}
-			if err := a.Connect(ctx, false, nil); err != nil {
-				return err
-			}
-			toJID = warmupRecipient(ctx, a.WA(), toJID, os.Stderr)
-			if err := warnRapidSendIfNeeded(a.StoreDir(), time.Now().UTC(), os.Stderr); err != nil {
 				return err
 			}
 
@@ -274,7 +253,7 @@ func buildContactMessage(opts contactOptions) *waProto.Message {
 	}}
 }
 
-func sendContactMessage(ctx context.Context, sender contactMessageSender, to types.JID, opts contactOptions) (types.MessageID, error) {
+func sendContactMessage(ctx context.Context, sender protoMessageSender, to types.JID, opts contactOptions) (types.MessageID, error) {
 	return sender.SendProtoMessage(ctx, to, buildContactMessage(opts))
 }
 
@@ -316,12 +295,8 @@ func executeDelegatedContact(ctx context.Context, a *app.App, req sendDelegateRe
 	if len(opts.VCard) > maxContactVCardBytes {
 		return sendDelegateResponse{}, fmt.Errorf("vCard too large; maximum size is %d bytes", maxContactVCardBytes)
 	}
-	toJID, err := resolveRecipient(a, req.To, recipientOptions{pick: req.Pick, asJSON: true})
+	toJID, err := prepareDelegatedSend(ctx, a, req)
 	if err != nil {
-		return sendDelegateResponse{}, err
-	}
-	toJID = warmupDelegatedRecipient(ctx, a, toJID)
-	if err := warnRapidSendIfNeeded(a.StoreDir(), time.Now().UTC(), os.Stderr); err != nil {
 		return sendDelegateResponse{}, err
 	}
 	msgID, err := runSendOperation(ctx, reconnectForSend(a), func(ctx context.Context) (types.MessageID, error) {
