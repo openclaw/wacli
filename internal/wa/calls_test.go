@@ -6,6 +6,7 @@ import (
 
 	"go.mau.fi/whatsmeow/proto/waSyncAction"
 	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -66,5 +67,16 @@ func TestCallLogRecordRecognizesPNAndLIDSelfIdentities(t *testing.T) {
 		if call.Chat != peer {
 			t.Fatalf("creator %s chat = %s, want %s", creator, call.Chat, peer)
 		}
+	}
+}
+
+func TestLiveCallFields(t *testing.T) {
+	notice, ok := ParseLiveCallEvent(&events.CallOfferNotice{Media: " Video ", Type: "Group-Call"}, types.JID{})
+	if !ok || notice.Media != "video" || notice.CallType != "group_call" || notice.Direction != "inbound" || notice.EventType != "offer_notice" || notice.Outcome != "" {
+		t.Fatalf("notice = %+v", notice)
+	}
+	ended, ok := ParseLiveCallEvent(&events.CallTerminate{Reason: " Busy Here "}, types.JID{})
+	if !ok || ended.Reason != "busy_here" || ended.Direction != "unknown" || ended.EventType != "terminate" || ended.Outcome != "" {
+		t.Fatalf("terminate = %+v", ended)
 	}
 }

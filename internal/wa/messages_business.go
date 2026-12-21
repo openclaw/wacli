@@ -11,17 +11,7 @@ func extractBusinessText(m *waProto.Message, pm *ParsedMessage) {
 	if tmpl := m.GetTemplateMessage(); tmpl != nil {
 		if hydrated := hydratedTemplate(tmpl); hydrated != nil {
 			if pm.Text == "" {
-				var parts []string
-				if t := strings.TrimSpace(hydrated.GetHydratedTitleText()); t != "" {
-					parts = append(parts, t)
-				}
-				if b := strings.TrimSpace(hydrated.GetHydratedContentText()); b != "" {
-					parts = append(parts, b)
-				}
-				if f := strings.TrimSpace(hydrated.GetHydratedFooterText()); f != "" {
-					parts = append(parts, "["+f+"]")
-				}
-				pm.Text = strings.Join(parts, "\n")
+				pm.Text = businessText(hydrated.GetHydratedTitleText(), hydrated.GetHydratedContentText(), hydrated.GetHydratedFooterText())
 			}
 			for i, hb := range hydrated.GetHydratedButtons() {
 				index := hydratedButtonIndex(hb, i)
@@ -59,17 +49,7 @@ func extractBusinessText(m *waProto.Message, pm *ParsedMessage) {
 
 	if btn := m.GetButtonsMessage(); btn != nil {
 		if pm.Text == "" {
-			var parts []string
-			if t := strings.TrimSpace(btn.GetText()); t != "" {
-				parts = append(parts, t)
-			}
-			if b := strings.TrimSpace(btn.GetContentText()); b != "" {
-				parts = append(parts, b)
-			}
-			if f := strings.TrimSpace(btn.GetFooterText()); f != "" {
-				parts = append(parts, "["+f+"]")
-			}
-			pm.Text = strings.Join(parts, "\n")
+			pm.Text = businessText(btn.GetText(), btn.GetContentText(), btn.GetFooterText())
 		}
 		for i, b := range btn.GetButtons() {
 			if bt := b.GetButtonText(); bt != nil {
@@ -99,21 +79,12 @@ func extractBusinessText(m *waProto.Message, pm *ParsedMessage) {
 	}
 
 	if resp := m.GetInteractiveResponseMessage(); resp != nil && pm.Text == "" {
-		if body := resp.GetBody(); body != nil {
-			pm.Text = strings.TrimSpace(body.GetText())
-		}
+		pm.Text = strings.TrimSpace(resp.GetBody().GetText())
 	}
 
 	if list := m.GetListMessage(); list != nil {
 		if pm.Text == "" {
-			var parts []string
-			if t := strings.TrimSpace(list.GetTitle()); t != "" {
-				parts = append(parts, t)
-			}
-			if d := strings.TrimSpace(list.GetDescription()); d != "" {
-				parts = append(parts, d)
-			}
-			pm.Text = strings.Join(parts, "\n")
+			pm.Text = businessText(list.GetTitle(), list.GetDescription(), "")
 		}
 		if bt := strings.TrimSpace(list.GetButtonText()); bt != "" {
 			pm.Buttons = append(pm.Buttons, Button{Type: "list", DisplayText: bt})
@@ -141,9 +112,7 @@ func extractBusinessText(m *waProto.Message, pm *ParsedMessage) {
 	if lr := m.GetListResponseMessage(); lr != nil && pm.Text == "" {
 		pm.Text = strings.TrimSpace(lr.GetTitle())
 		if pm.Text == "" {
-			if sel := lr.GetSingleSelectReply(); sel != nil {
-				pm.Text = sel.GetSelectedRowID()
-			}
+			pm.Text = lr.GetSingleSelectReply().GetSelectedRowID()
 		}
 	}
 
@@ -167,18 +136,18 @@ func hydratedButtonIndex(btn *waProto.HydratedTemplateButton, fallback int) int 
 }
 
 func appendNativeFlowButtons(pm *ParsedMessage, im *waProto.InteractiveMessage) {
-	if nf := im.GetNativeFlowMessage(); nf != nil {
-		for i, btn := range nf.GetButtons() {
-			pm.Buttons = append(pm.Buttons, nativeFlowButton(btn, i+1)...)
+	for i, btn := range im.GetNativeFlowMessage().GetButtons() {
+		if b, ok := nativeFlowButton(btn, i+1); ok {
+			pm.Buttons = append(pm.Buttons, b)
 		}
 	}
 }
 
-func nativeFlowButton(btn *waProto.InteractiveMessage_NativeFlowMessage_NativeFlowButton, index int) []Button {
+func nativeFlowButton(btn *waProto.InteractiveMessage_NativeFlowMessage_NativeFlowButton, index int) (Button, bool) {
 	name := strings.TrimSpace(btn.GetName())
 	raw := strings.TrimSpace(btn.GetButtonParamsJSON())
 	if raw == "" {
-		return nil
+		return Button{}, false
 	}
 	switch name {
 	case "cta_url":
@@ -187,7 +156,7 @@ func nativeFlowButton(btn *waProto.InteractiveMessage_NativeFlowMessage_NativeFl
 			URL         string `json:"url"`
 		}
 		if json.Unmarshal([]byte(raw), &p) == nil && (p.DisplayText != "" || p.URL != "") {
-			return []Button{{Type: "url", DisplayText: strings.TrimSpace(p.DisplayText), URL: strings.TrimSpace(p.URL), Index: index}}
+			return Button{Type: "url", DisplayText: strings.TrimSpace(p.DisplayText), URL: strings.TrimSpace(p.URL), Index: index}, true
 		}
 	case "quick_reply":
 		var p struct {
@@ -195,7 +164,7 @@ func nativeFlowButton(btn *waProto.InteractiveMessage_NativeFlowMessage_NativeFl
 			ID          string `json:"id"`
 		}
 		if json.Unmarshal([]byte(raw), &p) == nil && p.DisplayText != "" {
-			return []Button{{Type: "quick_reply", DisplayText: strings.TrimSpace(p.DisplayText), ID: strings.TrimSpace(p.ID), ResponseType: "interactive_response", Index: index}}
+			return Button{Type: "quick_reply", DisplayText: strings.TrimSpace(p.DisplayText), ID: strings.TrimSpace(p.ID), ResponseType: "interactive_response", Index: index}, true
 		}
 	case "cta_call":
 		var p struct {
@@ -203,28 +172,26 @@ func nativeFlowButton(btn *waProto.InteractiveMessage_NativeFlowMessage_NativeFl
 			PhoneNumber string `json:"phone_number"`
 		}
 		if json.Unmarshal([]byte(raw), &p) == nil && p.DisplayText != "" {
-			return []Button{{Type: "call", DisplayText: strings.TrimSpace(p.DisplayText), PhoneNumber: strings.TrimSpace(p.PhoneNumber), Index: index}}
+			return Button{Type: "call", DisplayText: strings.TrimSpace(p.DisplayText), PhoneNumber: strings.TrimSpace(p.PhoneNumber), Index: index}, true
 		}
 	}
-	return nil
+	return Button{}, false
 }
 
 func interactiveText(im *waProto.InteractiveMessage) string {
+	return businessText(im.GetHeader().GetTitle(), im.GetBody().GetText(), im.GetFooter().GetText())
+}
+
+func businessText(title, body, footer string) string {
 	var parts []string
-	if h := im.GetHeader(); h != nil {
-		if t := strings.TrimSpace(h.GetTitle()); t != "" {
-			parts = append(parts, t)
-		}
+	if title = strings.TrimSpace(title); title != "" {
+		parts = append(parts, title)
 	}
-	if b := im.GetBody(); b != nil {
-		if t := strings.TrimSpace(b.GetText()); t != "" {
-			parts = append(parts, t)
-		}
+	if body = strings.TrimSpace(body); body != "" {
+		parts = append(parts, body)
 	}
-	if f := im.GetFooter(); f != nil {
-		if t := strings.TrimSpace(f.GetText()); t != "" {
-			parts = append(parts, "["+t+"]")
-		}
+	if footer = strings.TrimSpace(footer); footer != "" {
+		parts = append(parts, "["+footer+"]")
 	}
 	return strings.Join(parts, "\n")
 }

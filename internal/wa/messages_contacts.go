@@ -10,7 +10,7 @@ import (
 
 func extractContactText(m *waProto.Message, pm *ParsedMessage) {
 	if contact := m.GetContactMessage(); contact != nil {
-		pm.Text = contactDisplayText(contact)
+		pm.Text = ContactDisplayText(contact)
 		return
 	}
 	if contacts := m.GetContactsArrayMessage(); contacts != nil {
@@ -18,15 +18,19 @@ func extractContactText(m *waProto.Message, pm *ParsedMessage) {
 	}
 }
 
-func contactDisplayText(contact *waProto.ContactMessage) string {
-	if contact == nil {
+// ContactDisplayText keeps sent and synced cards identical in history.
+func ContactDisplayText(contact *waProto.ContactMessage) string {
+	name, phones := ContactDetails(contact)
+	switch {
+	case len(phones) == 0 && name == "":
 		return ""
+	case len(phones) == 0:
+		return "Contact: " + name
+	case name == "":
+		return "Contact: " + strings.Join(phones, ", ")
+	default:
+		return fmt.Sprintf("Contact: %s (%s)", name, strings.Join(phones, ", "))
 	}
-	name, phones := contactDetails(contact)
-	if name == "" && len(phones) == 0 {
-		return ""
-	}
-	return formatContactLine(name, phones)
 }
 
 func contactsArrayDisplayText(contacts *waProto.ContactsArrayMessage) string {
@@ -35,7 +39,7 @@ func contactsArrayDisplayText(contacts *waProto.ContactsArrayMessage) string {
 	}
 	var lines []string
 	for _, contact := range contacts.GetContacts() {
-		if line := contactDisplayText(contact); line != "" {
+		if line := ContactDisplayText(contact); line != "" {
 			lines = append(lines, line)
 		}
 	}
@@ -51,7 +55,8 @@ func contactsArrayDisplayText(contacts *waProto.ContactsArrayMessage) string {
 	return "Contacts:\n" + strings.Join(lines, "\n")
 }
 
-func contactDetails(contact *waProto.ContactMessage) (string, []string) {
+// ContactDetails uses FN when the display name is missing and preserves TEL order.
+func ContactDetails(contact *waProto.ContactMessage) (string, []string) {
 	name := strings.TrimSpace(contact.GetDisplayName())
 	var phones []string
 	for _, line := range unfoldedVCardLines(contact.GetVcard()) {
@@ -60,7 +65,7 @@ func contactDetails(contact *waProto.ContactMessage) (string, []string) {
 			continue
 		}
 		field := vCardPropertyName(key)
-		value = unescapeVCardValue(strings.TrimSpace(value))
+		value = vCardUnescaper.Replace(strings.TrimSpace(value))
 		if value == "" {
 			continue
 		}
@@ -70,15 +75,15 @@ func contactDetails(contact *waProto.ContactMessage) (string, []string) {
 				name = value
 			}
 		case "TEL":
-			phones = appendUnique(phones, value)
+			if !slices.Contains(phones, value) {
+				phones = append(phones, value)
+			}
 		}
 	}
 	return name, phones
 }
 
-// vCardPropertyName returns the upper-cased property name without parameters
-// or group. iPhone contact cards group related lines, as in
-// "item1.TEL;type=CELL:+39 333 1234567", and the group must not hide the TEL.
+// iPhone cards group TEL with its label, e.g. item1.TEL;type=CELL.
 func vCardPropertyName(key string) string {
 	name, _, _ := strings.Cut(key, ";")
 	name = strings.TrimSpace(name)
@@ -104,40 +109,4 @@ func unfoldedVCardLines(vcard string) []string {
 	return lines
 }
 
-func unescapeVCardValue(value string) string {
-	replacer := strings.NewReplacer(`\\`, `\`, `\,`, `,`, `\;`, `;`, `\n`, "\n", `\N`, "\n")
-	return replacer.Replace(value)
-}
-
-func formatContactLine(name string, phones []string) string {
-	switch {
-	case name != "" && len(phones) > 0:
-		return fmt.Sprintf("Contact: %s (%s)", name, strings.Join(phones, ", "))
-	case name != "":
-		return "Contact: " + name
-	default:
-		return "Contact: " + strings.Join(phones, ", ")
-	}
-}
-
-func appendUnique(values []string, value string) []string {
-	if slices.Contains(values, value) {
-		return values
-	}
-	return append(values, value)
-}
-
-// ContactDisplayText returns the history text stored for a contact card,
-// such as "Contact: Jane Doe (+1 555 0100)", so sent and synced cards match.
-func ContactDisplayText(contact *waProto.ContactMessage) string {
-	return contactDisplayText(contact)
-}
-
-// ContactDetails returns the display name (falling back to the vCard FN) and
-// the TEL values of a contact card.
-func ContactDetails(contact *waProto.ContactMessage) (string, []string) {
-	if contact == nil {
-		return "", nil
-	}
-	return contactDetails(contact)
-}
+var vCardUnescaper = strings.NewReplacer(`\\`, `\`, `\,`, `,`, `\;`, `;`, `\n`, "\n", `\N`, "\n")

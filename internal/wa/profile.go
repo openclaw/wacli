@@ -19,10 +19,8 @@ import (
 // without a "target" attribute, which is the correct format for updating
 // your own profile picture (as opposed to SetGroupPhoto which always sets target).
 func (c *Client) SetProfilePicture(ctx context.Context, avatar []byte) (string, error) {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return "", fmt.Errorf("not connected")
 	}
 
@@ -59,10 +57,8 @@ func (c *Client) SetProfilePicture(ctx context.Context, avatar []byte) (string, 
 var ErrNotConnected = errors.New("not connected")
 
 func (c *Client) GetProfilePictureInfo(ctx context.Context, jid types.JID, preview bool, existingID string) (*types.ProfilePictureInfo, error) {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return nil, ErrNotConnected
 	}
 	return cli.GetProfilePictureInfo(ctx, jid, &whatsmeow.GetProfilePictureParams{
@@ -72,20 +68,16 @@ func (c *Client) GetProfilePictureInfo(ctx context.Context, jid types.JID, previ
 }
 
 func (c *Client) SetStatusMessage(ctx context.Context, msg string) error {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return fmt.Errorf("not connected")
 	}
 	return cli.SetStatusMessage(ctx, types.SetStatusInput{Text: &msg})
 }
 
 func (c *Client) SetProfileName(ctx context.Context, name string) error {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return fmt.Errorf("not connected")
 	}
 	if err := cli.SendAppState(ctx, appstate.BuildSettingPushName(name)); err != nil {
@@ -98,10 +90,8 @@ func (c *Client) SetProfileName(ctx context.Context, name string) error {
 }
 
 func (c *Client) GetBusinessProfile(ctx context.Context, jid types.JID) (*types.BusinessProfile, error) {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return nil, fmt.Errorf("not connected")
 	}
 	return cli.GetBusinessProfile(ctx, jid)

@@ -22,10 +22,8 @@ const (
 // for a message whose direct download has expired. The phone answers with a
 // MediaRetry event (delivered via the event handler) carrying a fresh location.
 func (c *Client) SendMediaRetryReceipt(ctx context.Context, info *types.MessageInfo, mediaKey []byte) error {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return fmt.Errorf("not connected")
 	}
 	if info == nil {

@@ -91,7 +91,7 @@ func displayTextForProto(m *waProto.Message) string {
 	if invite := m.GetGroupInviteMessage(); invite != nil {
 		return groupInviteText(invite)
 	}
-	if img := m.GetImageMessage(); img != nil {
+	if m.GetImageMessage() != nil {
 		return "Sent image"
 	}
 	if vid := m.GetVideoMessage(); vid != nil {
@@ -103,23 +103,23 @@ func displayTextForProto(m *waProto.Message) string {
 	if m.GetPtvMessage() != nil {
 		return "Sent video"
 	}
-	if aud := m.GetAudioMessage(); aud != nil {
+	if m.GetAudioMessage() != nil {
 		return "Sent audio"
 	}
-	if doc := m.GetDocumentMessage(); doc != nil {
+	if m.GetDocumentMessage() != nil {
 		return "Sent document"
 	}
-	if sticker := m.GetStickerMessage(); sticker != nil {
+	if m.GetStickerMessage() != nil {
 		return "Sent sticker"
 	}
-	if loc := m.GetLocationMessage(); loc != nil {
+	if m.GetLocationMessage() != nil {
 		return "Sent location"
 	}
-	if live := m.GetLiveLocationMessage(); live != nil {
+	if m.GetLiveLocationMessage() != nil {
 		return "Sent live location"
 	}
 	if contact := m.GetContactMessage(); contact != nil {
-		return contactDisplayText(contact)
+		return ContactDisplayText(contact)
 	}
 	if contacts := m.GetContactsArrayMessage(); contacts != nil {
 		return contactsArrayDisplayText(contacts)
@@ -143,22 +143,14 @@ func displayTextForProto(m *waProto.Message) string {
 	if text := strings.TrimSpace(m.GetConversation()); text != "" {
 		return text
 	}
-	if ext := m.GetExtendedTextMessage(); ext != nil {
-		if text := strings.TrimSpace(ext.GetText()); text != "" {
-			return text
-		}
+	if text := strings.TrimSpace(m.GetExtendedTextMessage().GetText()); text != "" {
+		return text
 	}
-	if tmpl := m.GetTemplateMessage(); tmpl != nil {
-		if h := hydratedTemplate(tmpl); h != nil {
-			if t := strings.TrimSpace(h.GetHydratedContentText()); t != "" {
-				return t
-			}
-		}
+	if text := strings.TrimSpace(hydratedTemplate(m.GetTemplateMessage()).GetHydratedContentText()); text != "" {
+		return text
 	}
-	if btn := m.GetButtonsMessage(); btn != nil {
-		if t := strings.TrimSpace(btn.GetContentText()); t != "" {
-			return t
-		}
+	if text := strings.TrimSpace(m.GetButtonsMessage().GetContentText()); text != "" {
+		return text
 	}
 	if resp := m.GetButtonsResponseMessage(); resp != nil {
 		return resp.GetSelectedDisplayText()
@@ -166,10 +158,8 @@ func displayTextForProto(m *waProto.Message) string {
 	if im := m.GetInteractiveMessage(); im != nil {
 		return interactiveText(im)
 	}
-	if list := m.GetListMessage(); list != nil {
-		if t := strings.TrimSpace(list.GetDescription()); t != "" {
-			return t
-		}
+	if text := strings.TrimSpace(m.GetListMessage().GetDescription()); text != "" {
+		return text
 	}
 	if lr := m.GetListResponseMessage(); lr != nil {
 		return strings.TrimSpace(lr.GetTitle())
