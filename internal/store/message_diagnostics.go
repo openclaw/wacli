@@ -48,6 +48,18 @@ func migrateMessageDiagnostics(d *DB) error {
 
 // One content-free classification per identity; retention is seven days and 1000 entries.
 func (d *DB) RecordMessageDiagnostic(chat, id, kind, detail string) error {
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := recordMessageDiagnostic(tx, chat, id, kind, detail, false); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func recordMessageDiagnostic(tx *sql.Tx, chat, id, kind, detail string, history bool) error {
 	if chat == "" || id == "" {
 		return nil
 	}
@@ -56,26 +68,21 @@ func (d *DB) RecordMessageDiagnostic(chat, id, kind, detail string) error {
 	default:
 		return fmt.Errorf("invalid diagnostic kind")
 	}
-	detail = string([]rune(detail)[:min(len([]rune(detail)), 160)])
-	tx, err := d.sql.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	_, err = tx.Exec(`INSERT INTO message_diagnostics SELECT ?,?,?,?,?
+	runes := []rune(detail)
+	detail = string(runes[:min(len(runes), 160)])
+	// Record a history diagnostic only on first insertion. Replays cannot
+	// renew an observation after the retention limit has evicted it.
+	_, err := tx.Exec(`INSERT INTO message_diagnostics SELECT ?,?,?,?,?
  WHERE NOT EXISTS(SELECT 1 FROM message_payload_purges WHERE chat_jid=? AND msg_id=?)
  AND NOT EXISTS(SELECT 1 FROM messages WHERE chat_jid=? AND msg_id=? AND
- (deleted_at IS NOT NULL OR payload_purged_at IS NOT NULL OR revoked!=0 OR deleted_for_me!=0 OR COALESCE(text,'')!='' OR COALESCE(media_type,'')!='' OR COALESCE(display_text,'') NOT IN ('','(message)')))
- ON CONFLICT(chat_jid,msg_id) DO UPDATE SET kind=excluded.kind,detail=excluded.detail,observed_at=excluded.observed_at`, chat, id, kind, detail, nowUTC().Unix(), chat, id, chat, id)
+ (? OR deleted_at IS NOT NULL OR payload_purged_at IS NOT NULL OR revoked!=0 OR deleted_for_me!=0 OR COALESCE(text,'')!='' OR COALESCE(media_type,'')!='' OR COALESCE(display_text,'') NOT IN ('','(message)')))
+ ON CONFLICT(chat_jid,msg_id) DO UPDATE SET kind=excluded.kind,detail=excluded.detail,observed_at=excluded.observed_at WHERE ?`, chat, id, kind, detail, nowUTC().Unix(), chat, id, chat, id, history, !history)
 	if err != nil {
 		return err
 	}
 	_, err = tx.Exec(`DELETE FROM message_diagnostics WHERE observed_at<? OR rowid NOT IN
  (SELECT rowid FROM message_diagnostics ORDER BY observed_at DESC,rowid DESC LIMIT 1000)`, nowUTC().AddDate(0, 0, -7).Unix())
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
+	return err
 }
 
 func attachMessageDiagnostics(db queryRows, messages []Message) error {
@@ -119,6 +126,9 @@ func migrateDiagnosticIdentity(tx *sql.Tx, lid, pn string) error {
 }
 
 func DiagnosticKind(payload string) string {
+	if strings.HasPrefix(payload, "encCommentMessage:") {
+		return "undecryptable"
+	}
 	if strings.HasPrefix(payload, "protocolMessage:") {
 		return "protocol"
 	}

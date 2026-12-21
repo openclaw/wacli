@@ -207,6 +207,14 @@ func (a *App) newSyncWebhookEventPayload(ctx context.Context, evt syncWebhookEve
 
 func (a *App) newSyncWebhookPayload(ctx context.Context, pm wa.ParsedMessage) syncWebhookPayload {
 	pm = a.canonicalWebhookMessage(ctx, pm)
+	// A replay may omit the HD wrapper. Publish only the link the archive
+	// resolves against a matching standard copy, including on redelivery.
+	pm.ParentMsgID, pm.AssociationType = "", ""
+	if a.db != nil && pm.Media != nil && (pm.Media.Type == "image" || pm.Media.Type == "video" || pm.Media.Type == "gif") {
+		if row, err := a.db.GetMessage(canonicalJIDString(pm.Chat), pm.ID); err == nil && row.MediaType == pm.Media.Type && row.FromMe == pm.FromMe {
+			pm.ParentMsgID, pm.AssociationType = row.ParentMsgID, row.AssociationType
+		}
+	}
 	payload := syncWebhookPayload{ParsedMessage: pm}
 	if pm.Media != nil {
 		payload.Media = &syncWebhookMedia{

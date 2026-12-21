@@ -15,6 +15,9 @@ import (
 var ErrMessageNotTombstoned = errors.New("message is not tombstoned")
 
 type UpsertMessageParams struct {
+	HistoryDiagnostic        string
+	ParentMsgID              string
+	AssociationType          string
 	MentionedJIDs            []string
 	ArchiveIncoming          bool
 	ArchiveObservedMS        int64
@@ -144,7 +147,7 @@ func (d *DB) UpsertMessage(p UpsertMessageParams) error {
 		MsgID_2:         strings.TrimSpace(p.MsgID),
 	}
 	markRead := p.marksChatRead()
-	if !p.ArchiveIncoming && !markRead && p.MentionedJIDs == nil && !p.Edited {
+	if !p.ArchiveIncoming && !markRead && p.MentionedJIDs == nil && p.ParentMsgID == "" && p.HistoryDiagnostic == "" && !p.Edited {
 		return d.q.UpsertMessage(storeCtx(), params)
 	}
 	tx, err := d.sql.Begin()
@@ -168,8 +171,18 @@ func (d *DB) UpsertMessage(p UpsertMessageParams) error {
 		}
 		markRead = !stored
 	}
+	if p.HistoryDiagnostic != "" {
+		if err := recordMessageDiagnostic(tx, p.ChatJID, p.MsgID, DiagnosticKind(p.HistoryDiagnostic), p.HistoryDiagnostic, true); err != nil {
+			return err
+		}
+	}
 	if err := d.q.WithTx(tx).UpsertMessage(storeCtx(), params); err != nil {
 		return err
+	}
+	if p.ParentMsgID != "" {
+		if err := storeHDParent(tx, p); err != nil {
+			return err
+		}
 	}
 	if err := storeMessageMentions(tx, p); err != nil {
 		return err
@@ -580,10 +593,7 @@ func (d *DB) GetMessage(chatJID, msgID string) (Message, error) {
 		return Message{}, err
 	}
 	messages := []Message{messageFromGetRow(row)}
-	if err := attachMessageDiagnostics(d.readQuery(), messages); err != nil {
-		return Message{}, err
-	}
-	if err := attachMessageMentions(d.readQuery(), messages); err != nil {
+	if err := attachMessageMetadata(d.readQuery(), messages); err != nil {
 		return Message{}, err
 	}
 	return messages[0], nil
@@ -687,10 +697,7 @@ func (d *DB) MessageContext(chatJID, msgID string, before, after int) ([]Message
 	out = append(out, beforeMessages...)
 	out = append(out, target)
 	out = append(out, afterMessages...)
-	if err := attachMessageDiagnostics(d.readQuery(), out); err != nil {
-		return nil, err
-	}
-	if err := attachMessageMentions(d.readQuery(), out); err != nil {
+	if err := attachMessageMetadata(d.readQuery(), out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -752,10 +759,7 @@ func scanMessagesFrom(db queryRows, ranked bool, query string, args ...any) ([]M
 		return nil, err
 	}
 	rows.Close()
-	if err := attachMessageDiagnostics(db, out); err != nil {
-		return nil, err
-	}
-	if err := attachMessageMentions(db, out); err != nil {
+	if err := attachMessageMetadata(db, out); err != nil {
 		return nil, err
 	}
 	return out, nil

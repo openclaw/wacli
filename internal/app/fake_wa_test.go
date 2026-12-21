@@ -732,6 +732,10 @@ func (f *fakeWA) DecryptPollVote(ctx context.Context, evt *events.Message) (*waE
 	return nil, fmt.Errorf("not supported")
 }
 
+func (f *fakeWA) DecryptComment(context.Context, *events.Message) (*waE2E.Message, error) {
+	return nil, fmt.Errorf("no comment fixture")
+}
+
 func (f *fakeWA) DecryptSecretEncryptedMessage(ctx context.Context, evt *events.Message) (*waE2E.Message, error) {
 	f.mu.Lock()
 	cb := f.decryptSecretFunc

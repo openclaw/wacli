@@ -433,6 +433,7 @@ func (a *App) keepStoredChatName(pm wa.ParsedMessage, name string) string {
 }
 
 type messageStoreOptions struct {
+	historySync              bool
 	archiveIncoming          bool
 	archiveObservedMS        int64
 	archiveSettingObservedMS int64
@@ -557,7 +558,14 @@ func (a *App) storeParsedMessage(ctx context.Context, pm wa.ParsedMessage, optio
 		displayText = store.DeletedMessageDisplayText
 	}
 
+	var historyDiagnostic string
+	if options.historySync {
+		historyDiagnostic = pm.UnhandledPayload
+	}
 	if err := a.db.UpsertMessage(store.UpsertMessageParams{
+		HistoryDiagnostic:        historyDiagnostic,
+		ParentMsgID:              pm.ParentMsgID,
+		AssociationType:          pm.AssociationType,
 		MentionedJIDs:            pm.MentionedJIDs,
 		ArchiveIncoming:          options.archiveIncoming,
 		ArchiveObservedMS:        options.archiveObservedMS,
@@ -596,12 +604,12 @@ func (a *App) storeParsedMessage(ctx context.Context, pm wa.ParsedMessage, optio
 	if err := a.storeMemberLabel(ctx, pm.Chat, senderJID, pm.MemberLabel); err != nil {
 		return err
 	}
-	if pm.UnhandledPayload != "" {
+	if !options.historySync && pm.UnhandledPayload != "" {
 		if err := a.db.RecordMessageDiagnostic(chatJID, pm.ID, store.DiagnosticKind(pm.UnhandledPayload), pm.UnhandledPayload); err != nil {
 			return err
 		}
+		a.warnUnhandledPayload(pm)
 	}
-	a.warnUnhandledPayload(pm)
 	if pm.Location != nil {
 		if err := a.db.UpsertMessageLocation(store.MessageLocation{
 			ChatJID:   chatJID,

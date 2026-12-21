@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	waProto "go.mau.fi/whatsmeow/binary/proto"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 type businessMediaHeader interface {
@@ -39,6 +40,20 @@ func extractBusinessHeaderMedia(m *waProto.Message, pm *ParsedMessage) {
 }
 
 func extractMedia(m *waProto.Message, pm *ParsedMessage) {
+	// A group history share carries a downloadable bundle and a separate notice.
+	if b := m.GetMessageHistoryBundle(); b != nil {
+		pm.Media = &Media{
+			Type:          "group-history",
+			MimeType:      b.GetMimetype(),
+			DirectPath:    b.GetDirectPath(),
+			MediaKey:      clone(b.GetMediaKey()),
+			FileSHA256:    clone(b.GetFileSHA256()),
+			FileEncSHA256: clone(b.GetFileEncSHA256()),
+		}
+	}
+	if m.GetMessageHistoryNotice() != nil && pm.Text == "" {
+		pm.Text = "[Group history notice]"
+	}
 	if img := m.GetImageMessage(); img != nil {
 		if pm.Text == "" {
 			pm.Text = img.GetCaption()
@@ -151,4 +166,31 @@ func extractLocation(m *waProto.Message, pm *ParsedMessage) {
 		}
 		pm.Media = &Media{Type: "live_location", Caption: strings.TrimSpace(live.GetCaption())}
 	}
+}
+
+func extractHDParent(m *waProto.Message, pm *ParsedMessage) {
+	a := m.GetMessageContextInfo().GetMessageAssociation()
+	if a == nil || pm.Media == nil {
+		return
+	}
+	parent := a.GetParentMessageKey()
+	id := strings.TrimSpace(parent.GetID())
+	if id == "" || id == pm.ID {
+		return
+	}
+	switch a.GetAssociationType() {
+	case waE2E.MessageAssociation_HD_IMAGE_DUAL_UPLOAD:
+		if pm.Media.Type != "image" {
+			return
+		}
+	case waE2E.MessageAssociation_HD_VIDEO_DUAL_UPLOAD:
+		if pm.Media.Type != "video" && pm.Media.Type != "gif" {
+			return
+		}
+	default:
+		return
+	}
+	pm.HDParentKey = parent
+	pm.ParentMsgID = id
+	pm.AssociationType = a.GetAssociationType().String()
 }
