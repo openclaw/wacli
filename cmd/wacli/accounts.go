@@ -1,11 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"time"
 
 	"github.com/openclaw/wacli/internal/config"
@@ -14,14 +15,6 @@ import (
 	"github.com/openclaw/wacli/internal/out"
 	"github.com/spf13/cobra"
 )
-
-type accountPayload struct {
-	Name            string `json:"name"`
-	Label           string `json:"label,omitempty"`
-	ConfiguredStore string `json:"configured_store"`
-	StoreDir        string `json:"store_dir"`
-	Default         bool   `json:"default"`
-}
 
 func newAccountsCmd(flags *rootFlags) *cobra.Command {
 	cmd := &cobra.Command{
@@ -46,13 +39,13 @@ func newAccountsListCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			accounts := sortedAccounts(path, cfg)
-			payloads := accountPayloads(accounts)
+			accounts := config.ListAccounts(path, cfg)
+			slices.SortFunc(accounts, func(a, b config.Account) int { return cmp.Compare(a.Name, b.Name) })
 			if flags.asJSON {
 				return out.WriteJSON(os.Stdout, map[string]any{
 					"config_path":     path,
 					"default_account": cfg.DefaultAccount,
-					"accounts":        payloads,
+					"accounts":        accounts,
 				})
 			}
 			if len(accounts) == 0 {
@@ -108,13 +101,7 @@ func newAccountsAddCmd(flags *rootFlags) *cobra.Command {
 				if cfg.DefaultAccount == "" {
 					cfg.DefaultAccount = name
 				}
-				storeDir := config.ListAccounts(path, cfg)
-				for _, account := range storeDir {
-					if account.Name == name {
-						added = account
-						break
-					}
-				}
+				added, _ = cfg.Account(path, name)
 				if err := fsutil.EnsurePrivateDir(added.StoreDir); err != nil {
 					return fmt.Errorf("create account store: %w", err)
 				}
@@ -126,32 +113,26 @@ func newAccountsAddCmd(flags *rootFlags) *cobra.Command {
 				if flags.asJSON {
 					return out.WriteJSON(os.Stdout, map[string]any{
 						"config_path": path,
-						"account":     accountPayloadFromAccount(added),
+						"account":     added,
 					})
 				}
 				fmt.Fprintf(os.Stdout, "Account %s added at %s. Run `wacli --account %s auth` to authenticate.\n", name, added.StoreDir, name)
 				return nil
 			}
 
-			oldAccount := flags.account
-			oldStore := flags.storeDir
-			flags.account = name
-			flags.storeDir = ""
-			defer func() {
-				flags.account = oldAccount
-				flags.storeDir = oldStore
-			}()
-
+			authFlags := *flags
+			authFlags.account = name
+			authFlags.storeDir = ""
 			if !flags.asJSON {
 				fmt.Fprintf(os.Stdout, "Account %s added at %s\n", name, added.StoreDir)
 			}
-			res, err := runAuth(flags, opts)
+			res, err := runAuth(&authFlags, opts)
 			if err != nil {
 				return err
 			}
 			if flags.asJSON {
 				return out.WriteJSON(os.Stdout, map[string]any{
-					"account":         accountPayloadFromAccount(added),
+					"account":         added,
 					"authenticated":   true,
 					"messages_stored": res.MessagesStored,
 				})
@@ -211,13 +192,12 @@ func newAccountsShowCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			payload := accountPayloadFromAccount(account)
 			if flags.asJSON {
-				return out.WriteJSON(os.Stdout, payload)
+				return out.WriteJSON(os.Stdout, account)
 			}
-			fmt.Fprintf(os.Stdout, "Name: %s\nStore: %s\nDefault: %t\n", payload.Name, payload.StoreDir, payload.Default)
-			if payload.Label != "" {
-				fmt.Fprintf(os.Stdout, "Label: %s\n", payload.Label)
+			fmt.Fprintf(os.Stdout, "Name: %s\nStore: %s\nDefault: %t\n", account.Name, account.StoreDir, account.Default)
+			if account.Label != "" {
+				fmt.Fprintf(os.Stdout, "Label: %s\n", account.Label)
 			}
 			return nil
 		},
@@ -244,14 +224,11 @@ func newAccountsRemoveCmd(flags *rootFlags) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				entry, ok := cfg.Accounts[name]
+				account, ok := cfg.Account(path, name)
 				if !ok {
 					return fmt.Errorf("account %q is not configured", name)
 				}
-				storeDir = config.ListAccounts(path, &config.AccountsConfig{
-					DefaultAccount: cfg.DefaultAccount,
-					Accounts:       map[string]config.AccountEntry{name: entry},
-				})[0].StoreDir
+				storeDir = account.StoreDir
 				delete(cfg.Accounts, name)
 				if cfg.DefaultAccount == name {
 					cfg.DefaultAccount = ""
@@ -273,40 +250,10 @@ func newAccountsRemoveCmd(flags *rootFlags) *cobra.Command {
 }
 
 func withAccountsConfigLock(path string, flags *rootFlags, fn func() error) error {
-	var wait time.Duration
-	if flags != nil {
-		wait = flags.lockWait
-	}
-	lk, err := lock.AcquireWithTimeout(context.Background(), filepath.Dir(path), wait)
+	lk, err := lock.AcquireWithTimeout(context.Background(), filepath.Dir(path), flags.lockWait)
 	if err != nil {
 		return fmt.Errorf("lock account config: %w", err)
 	}
 	defer func() { _ = lk.Release() }()
 	return fn()
-}
-
-func sortedAccounts(path string, cfg *config.AccountsConfig) []config.Account {
-	accounts := config.ListAccounts(path, cfg)
-	sort.Slice(accounts, func(i, j int) bool {
-		return accounts[i].Name < accounts[j].Name
-	})
-	return accounts
-}
-
-func accountPayloads(accounts []config.Account) []accountPayload {
-	payloads := make([]accountPayload, 0, len(accounts))
-	for _, account := range accounts {
-		payloads = append(payloads, accountPayloadFromAccount(account))
-	}
-	return payloads
-}
-
-func accountPayloadFromAccount(account config.Account) accountPayload {
-	return accountPayload{
-		Name:            account.Name,
-		Label:           account.Label,
-		ConfiguredStore: account.ConfiguredStore,
-		StoreDir:        account.StoreDir,
-		Default:         account.Default,
-	}
 }

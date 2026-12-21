@@ -191,16 +191,13 @@ func resolveStoreDir(flags *rootFlags) (string, error) {
 	case os.Getenv(config.EnvStoreDir) != "":
 		storeDir = config.DefaultStoreDir()
 	default:
-		cfg, found, err := config.LoadAccountsConfigIfExists(config.DefaultConfigPath())
+		path := config.DefaultConfigPath()
+		cfg, _, err := config.LoadAccountsConfigIfExists(path)
 		if err != nil {
 			return "", err
 		}
-		if found && strings.TrimSpace(cfg.DefaultAccount) != "" {
-			resolved, _, err := config.ResolveAccountStore(config.DefaultConfigPath(), cfg.DefaultAccount)
-			if err != nil {
-				return "", err
-			}
-			storeDir = resolved
+		if account, ok := cfg.Account(path, cfg.DefaultAccount); ok {
+			storeDir = account.StoreDir
 		} else {
 			storeDir = config.DefaultStoreDir()
 		}
