@@ -19,7 +19,7 @@ import (
 func newMessagesForwardCmd(flags *rootFlags) *cobra.Command {
 	var chat string
 	var id string
-	var to string
+	var to, caption string
 	var pick int
 	postSendWait := postSendRetryReceiptWait
 
@@ -52,6 +52,11 @@ func newMessagesForwardCmd(flags *rootFlags) *cobra.Command {
 			}
 			if err := validateMessageCanForward(source); err != nil {
 				return err
+			}
+			if cmd.Flags().Changed("caption") {
+				if err := setForwardCaption(&source, caption); err != nil {
+					return err
+				}
 			}
 			var mediaInfo *store.MediaDownloadInfo
 			if strings.TrimSpace(source.MediaType) != "" {
@@ -134,9 +139,20 @@ func newMessagesForwardCmd(flags *rootFlags) *cobra.Command {
 	cmd.Flags().StringVar(&chat, "chat", "", "source chat JID or phone number")
 	cmd.Flags().StringVar(&id, "id", "", "source message ID to forward")
 	cmd.Flags().StringVar(&to, "to", "", "recipient JID, phone number, or contact/group/chat name")
+	cmd.Flags().StringVar(&caption, "caption", "", "replace a forwarded image, video, GIF or document caption (empty removes it)")
 	cmd.Flags().IntVar(&pick, "pick", 0, "when --to is ambiguous, pick the Nth match (1-indexed)")
 	cmd.Flags().DurationVar(&postSendWait, "post-send-wait", postSendRetryReceiptWait, "keep the connection alive after forward so retry receipts can be handled (0 disables)")
 	return cmd
+}
+
+func setForwardCaption(msg *store.Message, caption string) error {
+	switch strings.ToLower(strings.TrimSpace(msg.MediaType)) {
+	case "image", "video", "gif", "document":
+		msg.MediaCaption = caption
+		return nil
+	default:
+		return fmt.Errorf("--caption requires an image, video, GIF or document")
+	}
 }
 
 func validateMessageCanForward(msg store.Message) error {

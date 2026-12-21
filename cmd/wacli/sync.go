@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
+	"strings"
 	"time"
 
 	appPkg "github.com/openclaw/wacli/internal/app"
@@ -23,7 +25,7 @@ func newSyncCmd(flags *rootFlags) *cobra.Command {
 	var refreshGroups bool
 	var refreshChannels bool
 	var webhookURL string
-	var webhookSecret string
+	var webhookSecret, webhookSecretFile string
 	var webhookAllowPrivate bool
 	var webhookEventsFlag string
 	var sendSpacingFlag string
@@ -40,6 +42,19 @@ func newSyncCmd(flags *rootFlags) *cobra.Command {
 			maxMessages, maxDBSize, err := resolveSyncStorageLimits(storage)
 			if err != nil {
 				return err
+			}
+			secret := webhookSecret
+			if cmd.Flags().Changed("webhook-secret-file") {
+				if cmd.Flags().Changed("webhook-secret") {
+					return fmt.Errorf("--webhook-secret and --webhook-secret-file are mutually exclusive")
+				}
+				if webhookURL == "" {
+					return fmt.Errorf("--webhook-secret-file requires --webhook")
+				}
+				secret, err = readWebhookSecret(webhookSecretFile)
+				if err != nil {
+					return err
+				}
 			}
 			if webhookSecret != "" && webhookURL == "" {
 				return fmt.Errorf("--webhook-secret requires --webhook")
@@ -121,7 +136,7 @@ func newSyncCmd(flags *rootFlags) *cobra.Command {
 				MaxDBSizeBytes:      maxDBSize,
 				WarnNoLimits:        true,
 				WebhookURL:          webhookURL,
-				WebhookSecret:       webhookSecret,
+				WebhookSecret:       secret,
 				WebhookAllowPrivate: webhookAllowPrivate,
 				WebhookEvents:       webhookEvents,
 			})
@@ -152,6 +167,7 @@ func newSyncCmd(flags *rootFlags) *cobra.Command {
 	cmd.Flags().BoolVar(&refreshGroups, "refresh-groups", false, "refresh joined groups and participant snapshots (live)")
 	cmd.Flags().BoolVar(&refreshChannels, "refresh-channels", false, "refresh subscribed channels (live) into local DB")
 	cmd.Flags().StringVar(&webhookURL, "webhook", "", "URL to POST live message JSON")
+	cmd.Flags().StringVar(&webhookSecretFile, "webhook-secret-file", "", "read the webhook signing secret from a file")
 	cmd.Flags().StringVar(&webhookSecret, "webhook-secret", "", "HMAC-SHA256 secret for X-Wacli-Signature header")
 	cmd.Flags().BoolVar(&webhookAllowPrivate, "webhook-allow-private", false, "allow webhook URLs that resolve to localhost or private networks")
 	cmd.Flags().StringVar(&webhookEventsFlag, "webhook-events", string(appPkg.SyncWebhookEventMessage), "comma-separated event types to POST: message, receipt, chat_presence")
@@ -159,4 +175,35 @@ func newSyncCmd(flags *rootFlags) *cobra.Command {
 	cmd.Flags().StringVar(&storage.maxDBSize, "max-db-size", "", "maximum wacli.db disk usage before sync stops, e.g. 500MB or 2GB (default: WACLI_SYNC_MAX_DB_SIZE or unlimited)")
 	cmd.AddCommand(newSyncHealthCmd(flags))
 	return cmd
+}
+
+func readWebhookSecret(path string) (string, error) {
+	const limit = 64 << 10
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", fmt.Errorf("--webhook-secret-file: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("--webhook-secret-file must be a regular file")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("--webhook-secret-file: %w", err)
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil {
+		return "", fmt.Errorf("--webhook-secret-file: %w", err)
+	}
+	if len(data) > limit {
+		return "", fmt.Errorf("--webhook-secret-file exceeds 64 KiB")
+	}
+	secret := string(data)
+	if line, ok := strings.CutSuffix(secret, "\n"); ok {
+		secret = strings.TrimSuffix(line, "\r")
+	}
+	if strings.TrimSpace(secret) == "" {
+		return "", fmt.Errorf("--webhook-secret-file contains no signing secret")
+	}
+	return secret, nil
 }
