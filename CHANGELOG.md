@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Development: use the tiny AWS Crabbox class and automatic root disk sizing for routine checks.
+
 ## 0.29.0 - 2026-12-21
 
 **Highlights:** pin messages in chats and groups, change captions when forwarding media, and see which recipients read your messages. Go 1.27.5 fixes four security vulnerabilities that affect wacli.
