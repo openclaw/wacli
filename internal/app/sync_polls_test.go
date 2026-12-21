@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openclaw/wacli/internal/store"
 	"go.mau.fi/whatsmeow"
 	waProto "go.mau.fi/whatsmeow/binary/proto"
 	"go.mau.fi/whatsmeow/proto/waCommon"
@@ -423,7 +424,6 @@ func TestLiveSyncDecryptsAndStoresPollVote(t *testing.T) {
 
 	chat := types.JID{User: "555", Server: types.DefaultUserServer}
 	pollMsgID := "POLL-1"
-	options := []string{"Yes", "No", "Maybe"}
 
 	// Persist the poll first.
 	creationEvt := &events.Message{
@@ -483,7 +483,6 @@ func TestLiveSyncDecryptsAndStoresPollVote(t *testing.T) {
 	if !sameStringSet(votes[0].Selected, want) {
 		t.Fatalf("selected = %v want %v", votes[0].Selected, want)
 	}
-	_ = options
 }
 
 func TestMatchPollOptionsPreservesUnknownHashes(t *testing.T) {
@@ -535,22 +534,9 @@ func TestLiveSyncKeepsNewerSameSecondPollVote(t *testing.T) {
 		return &waE2E.PollVoteMessage{SelectedOptions: whatsmeow.HashPollOptions(selected)}, nil
 	}
 	makeVote := func(id string, senderTs time.Time) *events.Message {
-		return &events.Message{
-			Info: types.MessageInfo{
-				MessageSource: types.MessageSource{Chat: chat, Sender: voter},
-				ID:            id,
-				Timestamp:     base,
-			},
-			Message: &waProto.Message{
-				PollUpdateMessage: &waProto.PollUpdateMessage{
-					PollCreationMessageKey: &waProto.MessageKey{
-						ID:        proto.String(pollMsgID),
-						RemoteJID: proto.String(chat.String()),
-					},
-					SenderTimestampMS: proto.Int64(senderTs.UnixMilli()),
-				},
-			},
-		}
+		evt := livePollVote(chat, voter, base, pollMsgID, id)
+		evt.Message.PollUpdateMessage.SenderTimestampMS = proto.Int64(senderTs.UnixMilli())
+		return evt
 	}
 	a.handleLiveSyncMessage(context.Background(), SyncOptions{}, makeVote("VOTE-NEW", base.Add(900*time.Millisecond)), &messagesStored, func(string, string) {}, nil)
 	a.handleLiveSyncMessage(context.Background(), SyncOptions{}, makeVote("VOTE-OLD", base.Add(100*time.Millisecond)), &messagesStored, func(string, string) {}, nil)
@@ -595,22 +581,9 @@ func TestLiveSyncDeletesRetractedPollVote(t *testing.T) {
 		return &waE2E.PollVoteMessage{SelectedOptions: whatsmeow.HashPollOptions([]string{"Yes"})}, nil
 	}
 	makeVote := func(id string, ts time.Time) *events.Message {
-		return &events.Message{
-			Info: types.MessageInfo{
-				MessageSource: types.MessageSource{Chat: chat, Sender: voter},
-				ID:            id,
-				Timestamp:     ts,
-			},
-			Message: &waProto.Message{
-				PollUpdateMessage: &waProto.PollUpdateMessage{
-					PollCreationMessageKey: &waCommon.MessageKey{
-						ID:        proto.String(pollMsgID),
-						RemoteJID: proto.String(chat.String()),
-					},
-					SenderTimestampMS: proto.Int64(ts.UnixMilli()),
-				},
-			},
-		}
+		evt := livePollVote(chat, voter, ts, pollMsgID, id)
+		evt.Message.PollUpdateMessage.SenderTimestampMS = proto.Int64(ts.UnixMilli())
+		return evt
 	}
 	a.handleLiveSyncMessage(context.Background(), SyncOptions{}, makeVote("VOTE-YES", base.Add(time.Minute)), &messagesStored, func(string, string) {}, nil)
 	a.handleLiveSyncMessage(context.Background(), SyncOptions{}, makeVote("VOTE-CLEAR", base.Add(2*time.Minute)), &messagesStored, func(string, string) {}, nil)
@@ -732,4 +705,27 @@ func contains(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+func TestLiveVoteUsesStoredPollIdentity(t *testing.T) {
+	a := newTestApp(t)
+	f := newFakeWA()
+	a.wa = f
+	pn := types.NewJID("555", types.DefaultUserServer)
+	lid := types.NewJID("90001", types.HiddenUserServer)
+	voter := types.NewJID("777", types.DefaultUserServer)
+	created := time.Date(2026, 5, 9, 12, 0, 0, 0, time.UTC)
+	if err := a.db.UpsertPoll(store.Poll{ChatJID: pn.String(), MsgID: "poll", Question: "Lunch?", Options: []string{"Yes", "No"}, CreatedAt: created}); err != nil {
+		t.Fatal(err)
+	}
+	f.decryptPollVoteFunc = func(*events.Message) (*waE2E.PollVoteMessage, error) {
+		return &waE2E.PollVoteMessage{SelectedOptions: whatsmeow.HashPollOptions([]string{"Yes"})}, nil
+	}
+	evt := livePollVote(lid, voter, created.Add(time.Minute), "poll", "vote")
+	var stored atomic.Int64
+	a.handleLiveSyncMessage(t.Context(), SyncOptions{}, evt, &stored, func(string, string) {}, nil)
+	votes, err := a.db.ListPollVotes(pn.String(), "poll")
+	if err != nil || len(votes) != 1 || votes[0].VoteMsgID != "vote" {
+		t.Fatalf("vote for stored chat: %+v, err=%v", votes, err)
+	}
 }

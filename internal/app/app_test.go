@@ -104,124 +104,67 @@ func TestOpenWARejectsReadOnlyWithoutCreatingSession(t *testing.T) {
 	}
 }
 
-func TestReadOnlyLocalResolverReadsSessionLIDMap(t *testing.T) {
-	storeDir := t.TempDir()
-	writer, err := New(Options{StoreDir: storeDir})
+func openTestSessionResolver(t *testing.T, dir string, seed func(string)) LocalResolver {
+	t.Helper()
+	writer, err := New(Options{StoreDir: dir})
 	if err != nil {
-		t.Fatalf("New writer: %v", err)
+		t.Fatal(err)
 	}
 	writer.Close()
-
-	sessionPath := filepath.Join(storeDir, "session.db")
-	writeSessionLIDMap(t, sessionPath, "999123456789", "15551234567")
-
-	reader, err := New(Options{StoreDir: storeDir, ReadOnly: true})
+	session := filepath.Join(dir, "session.db")
+	seed(session)
+	reader, err := New(Options{StoreDir: dir, ReadOnly: true})
 	if err != nil {
-		t.Fatalf("New read-only: %v", err)
+		t.Fatal(err)
 	}
-	defer reader.Close()
-
+	t.Cleanup(reader.Close)
+	t.Cleanup(func() { assertNoAppSQLiteSidecars(t, session) })
 	resolver, err := reader.LocalResolver()
 	if err != nil {
-		t.Fatalf("LocalResolver: %v", err)
+		t.Fatal(err)
 	}
-	pn := types.JID{User: "15551234567", Server: types.DefaultUserServer}
-	lid := types.JID{User: "999123456789", Server: types.HiddenUserServer}
-	if got := resolver.ResolvePNToLID(context.Background(), pn); got != lid {
-		t.Fatalf("ResolvePNToLID = %s, want %s", got, lid)
-	}
-	if got := resolver.ResolveLIDToPN(context.Background(), lid); got != pn {
-		t.Fatalf("ResolveLIDToPN = %s, want %s", got, pn)
-	}
-	assertNoAppSQLiteSidecars(t, sessionPath)
+	return resolver
 }
 
-func TestReadOnlyLocalResolverUsesExactPercentEscapedStorePath(t *testing.T) {
-	storeDir := filepath.Join(t.TempDir(), "store%3fprod%23one")
-	writer, err := New(Options{StoreDir: storeDir})
-	if err != nil {
-		t.Fatalf("New writer: %v", err)
+func TestReadOnlyLocalResolverMappings(t *testing.T) {
+	for _, source := range []string{"map", "device", "percent-escaped path", "device before map"} {
+		t.Run(source, func(t *testing.T) {
+			dir := t.TempDir()
+			if source == "percent-escaped path" {
+				dir = filepath.Join(dir, "store%3fprod%23one")
+			}
+			pn := types.NewJID("15551234567", types.DefaultUserServer)
+			lid := types.NewJID("999123456789", types.HiddenUserServer)
+			r := openTestSessionResolver(t, dir, func(session string) {
+				switch source {
+				case "device", "device before map":
+					writeSessionDeviceLID(t, session, "15551234567:23@s.whatsapp.net", lid.String())
+					if source == "device before map" {
+						writeSessionLIDMap(t, session, "123", pn.User)
+					}
+				default:
+					writeSessionLIDMap(t, session, lid.User, pn.User)
+				}
+			})
+			for _, device := range []uint16{0, 7} {
+				pn.Device, lid.Device = device, device
+				if got := r.ResolvePNToLID(t.Context(), pn); got != lid {
+					t.Errorf("ResolvePNToLID(%s)=%s, want %s", pn, got, lid)
+				}
+				if got := r.ResolveLIDToPN(t.Context(), lid); got != pn {
+					t.Errorf("ResolveLIDToPN(%s)=%s, want %s", lid, got, pn)
+				}
+			}
+		})
 	}
-	writer.Close()
-
-	sessionPath := filepath.Join(storeDir, "session.db")
-	writeSessionLIDMap(t, sessionPath, "999123456789", "15551234567")
-
-	reader, err := New(Options{StoreDir: storeDir, ReadOnly: true})
-	if err != nil {
-		t.Fatalf("New read-only: %v", err)
-	}
-	defer reader.Close()
-
-	resolver, err := reader.LocalResolver()
-	if err != nil {
-		t.Fatalf("LocalResolver: %v", err)
-	}
-	lid := types.JID{User: "999123456789", Server: types.HiddenUserServer}
-	want := types.JID{User: "15551234567", Server: types.DefaultUserServer}
-	if got := resolver.ResolveLIDToPN(context.Background(), lid); got != want {
-		t.Fatalf("ResolveLIDToPN = %s, want %s", got, want)
-	}
-}
-
-func TestReadOnlyLocalResolverReadsOwnDeviceLID(t *testing.T) {
-	storeDir := t.TempDir()
-	writer, err := New(Options{StoreDir: storeDir})
-	if err != nil {
-		t.Fatalf("New writer: %v", err)
-	}
-	writer.Close()
-
-	sessionPath := filepath.Join(storeDir, "session.db")
-	writeSessionDeviceLID(t, sessionPath, "15551234567:23@s.whatsapp.net", "999123456789@lid")
-
-	reader, err := New(Options{StoreDir: storeDir, ReadOnly: true})
-	if err != nil {
-		t.Fatalf("New read-only: %v", err)
-	}
-	defer reader.Close()
-
-	resolver, err := reader.LocalResolver()
-	if err != nil {
-		t.Fatalf("LocalResolver: %v", err)
-	}
-	pn := types.JID{User: "15551234567", Server: types.DefaultUserServer}
-	lid := types.JID{User: "999123456789", Server: types.HiddenUserServer}
-	if got := resolver.ResolvePNToLID(context.Background(), pn); got != lid {
-		t.Fatalf("ResolvePNToLID = %s, want %s", got, lid)
-	}
-	if got := resolver.ResolveLIDToPN(context.Background(), lid); got != pn {
-		t.Fatalf("ResolveLIDToPN = %s, want %s", got, pn)
-	}
-	assertNoAppSQLiteSidecars(t, sessionPath)
 }
 
 func TestReadOnlyLocalResolverUsesRedactedPhoneName(t *testing.T) {
-	storeDir := t.TempDir()
-	writer, err := New(Options{StoreDir: storeDir})
-	if err != nil {
-		t.Fatalf("New writer: %v", err)
-	}
-	writer.Close()
-
-	sessionPath := filepath.Join(storeDir, "session.db")
-	writeSessionContact(t, sessionPath, "15551234567@s.whatsapp.net", "+1***4567")
-
-	reader, err := New(Options{StoreDir: storeDir, ReadOnly: true})
-	if err != nil {
-		t.Fatalf("New read-only: %v", err)
-	}
-	defer reader.Close()
-
-	resolver, err := reader.LocalResolver()
-	if err != nil {
-		t.Fatalf("LocalResolver: %v", err)
-	}
-	jid := types.JID{User: "15551234567", Server: types.DefaultUserServer}
-	if got := resolver.ResolveChatName(context.Background(), jid, ""); got != "+1***4567" {
+	jid := types.NewJID("15551234567", types.DefaultUserServer)
+	r := openTestSessionResolver(t, t.TempDir(), func(session string) { writeSessionContact(t, session, jid.String(), "+1***4567") })
+	if got := r.ResolveChatName(t.Context(), jid, ""); got != "+1***4567" {
 		t.Fatalf("ResolveChatName = %q, want redacted phone", got)
 	}
-	assertNoAppSQLiteSidecars(t, sessionPath)
 }
 
 func newTestApp(t *testing.T) *App {
