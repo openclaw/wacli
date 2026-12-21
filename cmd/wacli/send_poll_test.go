@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/openclaw/wacli/internal/app"
-	"github.com/openclaw/wacli/internal/lock"
 	"github.com/openclaw/wacli/internal/store"
 	"go.mau.fi/whatsmeow/types"
 )
@@ -77,12 +76,7 @@ func TestSendPollDelegatesValidatedOptions(t *testing.T) {
 	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
 	for _, ephemeral := range []bool{false, true} {
 		t.Run(fmt.Sprintf("ephemeral=%t", ephemeral), func(t *testing.T) {
-			dir := shortPresenceDelegateStoreDir(t)
-			lk, err := lock.Acquire(dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer lk.Release()
+			dir := lockedDelegateStore(t)
 			server := startPresenceDelegateTestSocket(t, dir, func(req sendDelegateRequest) sendDelegateResponse {
 				return sendDelegateResponse{OK: true, Sent: true, To: req.To, ID: "pollid", Question: req.Question, Options: req.Options}
 			})

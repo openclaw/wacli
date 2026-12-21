@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/openclaw/wacli/internal/lock"
 	waProto "go.mau.fi/whatsmeow/binary/proto"
 	"go.mau.fi/whatsmeow/types"
 )
@@ -36,12 +35,7 @@ func TestStatusDelegatesWhileStoreLocked(t *testing.T) {
 			name = "media"
 		}
 		t.Run(name, func(t *testing.T) {
-			dir := shortPresenceDelegateStoreDir(t)
-			lk, err := lock.Acquire(dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer lk.Release()
+			dir := lockedDelegateStore(t)
 			got := make(chan sendDelegateRequest, 1)
 			stop, err := startSendDelegateServerForStore(context.Background(), dir, sendSpacing{}, func(_ context.Context, req sendDelegateRequest) (sendDelegateResponse, error) {
 				got <- req

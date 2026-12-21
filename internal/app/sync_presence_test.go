@@ -3,84 +3,38 @@ package app
 import (
 	"context"
 	"errors"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/openclaw/wacli/internal/out"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
 
-// TestSyncSendsAvailablePresenceOnConnected ensures that when a sync session
-// connects, wacli broadcasts types.PresenceAvailable, and that it sends
-// types.PresenceUnavailable again when the session ends so the phone still
-// receives push notifications.
-func TestSyncSendsAvailablePresenceOnConnected(t *testing.T) {
-	a := newTestApp(t)
-	f := newFakeWA()
-	a.wa = f
-
-	raw := captureStderr(t, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_, err := a.Sync(ctx, SyncOptions{
-			Mode:         SyncModeOnce,
-			AllowQR:      false,
-			IdleExit:     time.Millisecond,
-			WarnNoLimits: false,
+func TestSyncPresenceOnConnect(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		connectEvents []any
+		want          []types.Presence
+	}{
+		{"connected", nil, []types.Presence{types.PresenceAvailable, types.PresenceAvailable, types.PresenceUnavailable}},
+		// The SDK needs a push name, so announce availability again once it arrives.
+		{"push name", []any{&events.PushNameSetting{}}, []types.Presence{types.PresenceAvailable, types.PresenceAvailable, types.PresenceAvailable, types.PresenceUnavailable}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestApp(t)
+			f := newFakeWA()
+			f.connectEvents = tc.connectEvents
+			a.wa = f
+			raw := captureSyncOnce(t, a, SyncOptions{}, false)
+			if !strings.Contains(raw, "\nConnected.\n") {
+				t.Fatalf("missing connected line in stderr:\n%s", raw)
+			}
+			assertPresenceCalls(t, f, tc.want...)
 		})
-		if err != nil {
-			t.Fatalf("Sync: %v", err)
-		}
-	})
-
-	if !strings.Contains(raw, "\nConnected.\n") {
-		t.Fatalf("missing connected line in stderr:\n%s", raw)
 	}
-
-	assertPresenceCalls(t, f, types.PresenceAvailable, types.PresenceAvailable, types.PresenceUnavailable)
 }
 
-// TestSyncSendsAvailablePresenceOnPushNameSetting ensures that once the
-// server tells us our pushname, wacli sends another presence update. This
-// mirrors the behavior of go-whatsapp-web-multidevice and is important because
-// whatsmeow's SendPresence requires a pushname to be set. When the sync
-// session ends, PresenceUnavailable is sent as well.
-func TestSyncSendsAvailablePresenceOnPushNameSetting(t *testing.T) {
-	a := newTestApp(t)
-	f := newFakeWA()
-	a.wa = f
-
-	// Fake the server sending a pushname update after the initial connect.
-	f.connectEvents = []any{&events.PushNameSetting{}}
-
-	raw := captureStderr(t, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_, err := a.Sync(ctx, SyncOptions{
-			Mode:         SyncModeOnce,
-			AllowQR:      false,
-			IdleExit:     time.Millisecond,
-			WarnNoLimits: false,
-		})
-		if err != nil {
-			t.Fatalf("Sync: %v", err)
-		}
-	})
-
-	if !strings.Contains(raw, "\nConnected.\n") {
-		t.Fatalf("missing connected line in stderr:\n%s", raw)
-	}
-
-	assertPresenceCalls(t, f, types.PresenceAvailable, types.PresenceAvailable, types.PresenceAvailable, types.PresenceUnavailable)
-}
-
-// TestSyncQuietPresenceModeSkipsAvailablePresence verifies the personal-mirror
-// mode does not mark the linked device globally available while sync is live,
-// including the lower-level authenticated-connect path, but still sends
-// unavailable on cleanup as a safe final state.
 func TestSyncQuietPresenceModeSkipsAvailablePresence(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -96,21 +50,7 @@ func TestSyncQuietPresenceModeSkipsAvailablePresence(t *testing.T) {
 			f.connectEvents = tt.connectEvents
 			a.wa = f
 
-			captureStderr(t, func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				defer cancel()
-				_, err := a.Sync(ctx, SyncOptions{
-					Mode:         SyncModeOnce,
-					AllowQR:      false,
-					IdleExit:     time.Millisecond,
-					WarnNoLimits: false,
-					PresenceMode: SyncPresenceModeQuiet,
-				})
-				if err != nil {
-					t.Fatalf("Sync: %v", err)
-				}
-			})
-
+			captureSyncOnce(t, a, SyncOptions{PresenceMode: SyncPresenceModeQuiet}, false)
 			assertPresenceCalls(t, f, types.PresenceUnavailable)
 		})
 	}
@@ -169,30 +109,13 @@ func TestSyncQuietPresenceModeSkipsAvailablePresenceAfterReconnect(t *testing.T)
 	assertPresenceCalls(t, f, types.PresenceUnavailable)
 }
 
-// TestSyncPresenceFailureWarnsAndContinues verifies that a failed presence
-// update is logged as a warning and does not abort the sync loop.
 func TestSyncPresenceFailureWarnsAndContinues(t *testing.T) {
 	a := newTestApp(t)
 	f := newFakeWA()
 	f.sendPresenceErr = errors.New("presence offline")
 	a.wa = f
 
-	raw := captureStderr(t, func() {
-		// Enable NDJSON events so warnings surface on stderr as JSON events.
-		a.opts.Events = out.NewEventWriter(os.Stderr, true)
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_, err := a.Sync(ctx, SyncOptions{
-			Mode:         SyncModeOnce,
-			AllowQR:      false,
-			IdleExit:     time.Millisecond,
-			WarnNoLimits: false,
-		})
-		if err != nil {
-			t.Fatalf("Sync: %v", err)
-		}
-	})
-
+	raw := captureSyncOnce(t, a, SyncOptions{}, true)
 	waitForPresenceCalls(t, f, 3)
 
 	if !strings.Contains(raw, "send_presence_failed") {
@@ -201,31 +124,6 @@ func TestSyncPresenceFailureWarnsAndContinues(t *testing.T) {
 	if !strings.Contains(raw, "presence offline") {
 		t.Fatalf("missing original error text in warning event in stderr:\n%s", raw)
 	}
-}
-
-// TestSyncSendsAvailablePresenceOnConnectedIsSynchronous ensures the event
-// handler presence call happens within the sync lifetime without requiring a
-// follow-mode loop.
-func TestSyncSendsAvailablePresenceOnConnectedIsSynchronous(t *testing.T) {
-	a := newTestApp(t)
-	f := newFakeWA()
-	a.wa = f
-
-	captureStderr(t, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_, err := a.Sync(ctx, SyncOptions{
-			Mode:         SyncModeOnce,
-			AllowQR:      false,
-			IdleExit:     time.Millisecond,
-			WarnNoLimits: false,
-		})
-		if err != nil {
-			t.Fatalf("Sync: %v", err)
-		}
-	})
-
-	waitForPresenceCalls(t, f, 3)
 }
 
 func assertPresenceCalls(t *testing.T, f *fakeWA, want ...types.Presence) {
@@ -264,10 +162,6 @@ func waitForPresenceCalls(t *testing.T, f *fakeWA, want int) {
 	}
 }
 
-// TestSyncSendsUnavailableOnErrorExit ensures the unavailable presence is
-// sent even when Sync returns early due to an AfterConnect error, not just
-// on the success path. This covers the P1 finding where storage-limit or
-// reconnect/error exits could leave the linked device marked available.
 func TestSyncSendsUnavailableOnErrorExit(t *testing.T) {
 	a := newTestApp(t)
 	f := newFakeWA()
@@ -290,8 +184,5 @@ func TestSyncSendsUnavailableOnErrorExit(t *testing.T) {
 		}
 	})
 
-	// The initial authenticated-connect presence and Connected event both send
-	// available in normal mode. The defer then sends unavailable on the error
-	// exit, proving cleanup runs on all post-connect exits.
 	assertPresenceCalls(t, f, types.PresenceAvailable, types.PresenceAvailable, types.PresenceUnavailable)
 }

@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	waProto "go.mau.fi/whatsmeow/binary/proto"
-	"go.mau.fi/whatsmeow/types"
 )
 
 func TestBuildStatusTextMessageUsesStatusStyling(t *testing.T) {
@@ -38,11 +37,5 @@ func TestSendStatusCommandExposesMediaFlags(t *testing.T) {
 		if cmd.Flags().Lookup(name) == nil {
 			t.Fatalf("missing --%s flag", name)
 		}
-	}
-}
-
-func TestStatusBroadcastJIDConstant(t *testing.T) {
-	if types.StatusBroadcastJID.String() != "status@broadcast" {
-		t.Fatalf("status broadcast JID = %q", types.StatusBroadcastJID.String())
 	}
 }
