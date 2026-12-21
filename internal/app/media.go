@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/openclaw/wacli/internal/fsutil"
 	"github.com/openclaw/wacli/internal/pathutil"
 	"github.com/openclaw/wacli/internal/store"
 )
@@ -173,57 +172,64 @@ func (a *App) runMediaWorkers(ctx context.Context, queue *mediaQueue, workers in
 
 	ctx, cancelWorkers := context.WithCancel(ctx)
 	var wg sync.WaitGroup
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range workers {
+		wg.Go(func() {
 			for {
 				select {
 				case <-ctx.Done():
 					return
 				case job := <-queue.jobs:
-					// Recover per job so a panic fails one download
-					// instead of killing the worker permanently (#52).
 					func() {
 						defer queue.done()
-						defer func() {
-							if r := recover(); r != nil {
-								if a.eventsEnabled() {
-									a.emitEvent("media_worker_panic", map[string]any{
-										"chat_jid": job.chatJID,
-										"msg_id":   job.msgID,
-										"panic":    fmt.Sprint(r),
-										"stack":    string(debug.Stack()),
-									})
-								} else {
-									fmt.Fprintf(os.Stderr, "media worker panic (recovered) for %s/%s: %v\n%s\n",
-										job.chatJID, job.msgID, r, debug.Stack())
-								}
-							}
-						}()
-						if strings.TrimSpace(job.chatJID) == "" || strings.TrimSpace(job.msgID) == "" {
-							return
-						}
-						if _, err := a.downloadMediaJob(ctx, job); err != nil {
-							a.emitWarning(
-								"media_download_failed",
-								fmt.Sprintf("media download failed for %s/%s: %v", job.chatJID, job.msgID, err),
-								map[string]any{"chat_jid": job.chatJID, "msg_id": job.msgID, "error": err.Error()},
-							)
+						if strings.TrimSpace(job.chatJID) != "" && strings.TrimSpace(job.msgID) != "" {
+							a.runMediaJob(ctx, job)
 						}
 					}()
 				}
 			}
-		}()
+		})
 	}
-
 	return wg.Wait, cancelWorkers, nil
 }
 
-// downloadMediaJob fetches the media for a single message to disk and records
-// the local path. It returns downloaded=true only when a file was actually
-// fetched; a job that is already downloaded or lacks the metadata needed to
-// download is skipped with downloaded=false and a nil error.
+type mediaJobResult int
+
+const (
+	mediaSkipped mediaJobResult = iota
+	mediaDownloaded
+	mediaFailed
+)
+
+// Recover per job so a malformed payload cannot stop a worker or strand the queue.
+func (a *App) runMediaJob(ctx context.Context, job mediaJob) (result mediaJobResult) {
+	defer func() {
+		if r := recover(); r != nil {
+			result = mediaFailed
+			if a.eventsEnabled() {
+				a.emitEvent("media_worker_panic", map[string]any{
+					"chat_jid": job.chatJID,
+					"msg_id":   job.msgID,
+					"panic":    fmt.Sprint(r),
+					"stack":    string(debug.Stack()),
+				})
+			} else {
+				fmt.Fprintf(os.Stderr, "media worker panic (recovered) for %s/%s: %v\n%s\n", job.chatJID, job.msgID, r, debug.Stack())
+			}
+		}
+	}()
+	downloaded, err := a.downloadMediaJob(ctx, job)
+	if err != nil {
+		a.emitWarning("media_download_failed",
+			fmt.Sprintf("media download failed for %s/%s: %v", job.chatJID, job.msgID, err),
+			map[string]any{"chat_jid": job.chatJID, "msg_id": job.msgID, "error": err.Error()})
+		return mediaFailed
+	}
+	if downloaded {
+		return mediaDownloaded
+	}
+	return mediaSkipped
+}
+
 func (a *App) downloadMediaJob(ctx context.Context, job mediaJob) (downloaded bool, err error) {
 	info, err := a.db.GetMediaDownloadInfo(job.chatJID, job.msgID)
 	if err != nil {
@@ -235,25 +241,14 @@ func (a *App) downloadMediaJob(ctx context.Context, job mediaJob) (downloaded bo
 	if strings.TrimSpace(info.LocalPath) != "" {
 		return false, nil
 	}
-	if strings.TrimSpace(info.MediaType) == "" || strings.TrimSpace(info.DirectPath) == "" || len(info.MediaKey) == 0 {
+	if !hasDownloadMetadata(info) {
 		return false, nil
 	}
 
-	targetPath, err := a.ResolveMediaOutputPath(info, "")
-	if err != nil {
-		return false, err
-	}
-	if err := fsutil.EnsurePrivateDir(filepath.Dir(targetPath)); err != nil {
-		return false, err
-	}
+	_, _, err = a.downloadMediaWithDirectPath(ctx, info, info.DirectPath, false, 0)
+	return err == nil, err
+}
 
-	if _, err := a.wa.DownloadMediaToFile(ctx, info.DirectPath, info.FileEncSHA256, info.FileSHA256, info.MediaKey, info.FileLength, info.MediaType, "", targetPath, 0); err != nil {
-		return false, err
-	}
-
-	now := nowUTC()
-	if err := a.db.MarkMediaDownloaded(info.ChatJID, info.MsgID, targetPath, now); err != nil {
-		return false, err
-	}
-	return true, nil
+func hasDownloadMetadata(info store.MediaDownloadInfo) bool {
+	return strings.TrimSpace(info.MediaType) != "" && strings.TrimSpace(info.DirectPath) != "" && len(info.MediaKey) != 0
 }
