@@ -177,7 +177,7 @@ func (a *App) handlePollAddOption(ctx context.Context, pm wa.ParsedMessage, evt 
 	if option == "" {
 		return
 	}
-	chatJID, pollMsgID, err := resolvePollAddKey(pm, add)
+	chatJID, pollMsgID, err := resolvePollKey(pm.Chat, add.PollChatJID, add.PollMessageID)
 	if err != nil {
 		a.emitWarning(
 			"poll_add_unknown_key",
@@ -186,18 +186,14 @@ func (a *App) handlePollAddOption(ctx context.Context, pm wa.ParsedMessage, evt 
 		)
 		return
 	}
-	poll, err := a.db.GetPoll(chatJID, pollMsgID)
+	poll, err := a.referencedPoll(chatJID, pollMsgID)
 	if err != nil {
-		if alt, altErr := a.db.FindPollByMsgID(pollMsgID); altErr == nil {
-			poll = alt
-		} else {
-			a.emitWarning(
-				"poll_add_unknown_poll",
-				fmt.Sprintf("warning: poll option %s references unknown poll %s/%s: %v", pm.ID, chatJID, pollMsgID, err),
-				map[string]any{"message_id": pm.ID, "poll_chat_jid": chatJID, "poll_msg_id": pollMsgID, "error": err.Error()},
-			)
-			return
-		}
+		a.emitWarning(
+			"poll_add_unknown_poll",
+			fmt.Sprintf("warning: poll option %s references unknown poll %s/%s: %v", pm.ID, chatJID, pollMsgID, err),
+			map[string]any{"message_id": pm.ID, "poll_chat_jid": chatJID, "poll_msg_id": pollMsgID, "error": err.Error()},
+		)
+		return
 	}
 	if slices.Contains(poll.Options, option) {
 		return
@@ -251,7 +247,7 @@ func (a *App) handlePollVote(ctx context.Context, pm wa.ParsedMessage, evt *even
 	if a.db == nil || pm.PollVote == nil || evt == nil {
 		return
 	}
-	chatJID, pollMsgID, err := resolvePollKey(pm)
+	chatJID, pollMsgID, err := resolvePollKey(pm.Chat, pm.PollVote.PollChatJID, pm.PollVote.PollMessageID)
 	if err != nil {
 		a.emitWarning(
 			"poll_vote_unknown_key",
@@ -261,28 +257,19 @@ func (a *App) handlePollVote(ctx context.Context, pm wa.ParsedMessage, evt *even
 		return
 	}
 
-	poll, err := a.db.GetPoll(chatJID, pollMsgID)
+	poll, err := a.referencedPoll(chatJID, pollMsgID)
 	if err != nil {
-		// Fall back to msg-id-only lookup. WhatsApp re-keys self-poll
-		// votes under the LID rather than the phone-number JID, so the
-		// (chat, id) tuple in the vote event won't match the row we
-		// stored when the poll was sent.
-		if alt, altErr := a.db.FindPollByMsgID(pollMsgID); altErr == nil {
-			poll = alt
-			chatJID = alt.ChatJID
-		} else {
-			a.emitWarning(
-				"poll_vote_unknown_poll",
-				fmt.Sprintf("warning: poll vote %s references unknown poll %s/%s: %v", pm.ID, chatJID, pollMsgID, err),
-				map[string]any{
-					"message_id":    pm.ID,
-					"poll_chat_jid": chatJID,
-					"poll_msg_id":   pollMsgID,
-					"error":         err.Error(),
-				},
-			)
-			return
-		}
+		a.emitWarning(
+			"poll_vote_unknown_poll",
+			fmt.Sprintf("warning: poll vote %s references unknown poll %s/%s: %v", pm.ID, chatJID, pollMsgID, err),
+			map[string]any{
+				"message_id":    pm.ID,
+				"poll_chat_jid": chatJID,
+				"poll_msg_id":   pollMsgID,
+				"error":         err.Error(),
+			},
+		)
+		return
 	}
 
 	decrypted, err := a.wa.DecryptPollVote(ctx, evt)
@@ -317,7 +304,7 @@ func (a *App) handlePollVote(ctx context.Context, pm wa.ParsedMessage, evt *even
 	votedAt := pollVoteTimestamp(pm)
 	// Retain empty selections so older replay cannot undo a retraction.
 	if err := a.db.UpsertPollVote(store.PollVote{
-		ChatJID:       chatJID,
+		ChatJID:       poll.ChatJID,
 		PollMsgID:     pollMsgID,
 		VoterJID:      voterJID,
 		VoteMsgID:     pm.ID,
@@ -340,28 +327,33 @@ func pollVoteTimestamp(pm wa.ParsedMessage) time.Time {
 	return pm.Timestamp
 }
 
-// resolvePollKey returns the (chat, msg_id) for the poll referenced by a
-// PollUpdateMessage. The PollCreationMessageKey embeds chat (RemoteJID) and
-// msg id; we trust that.
-func resolvePollKey(pm wa.ParsedMessage) (string, string, error) {
-	if pm.PollVote == nil {
-		return "", "", fmt.Errorf("not a poll vote")
+// WhatsApp can reference a self-poll under its LID after it was stored
+// under the phone JID. Keep the original lookup error if neither key works.
+func (a *App) referencedPoll(chat, id string) (store.Poll, error) {
+	poll, err := a.db.GetPoll(chat, id)
+	if err != nil {
+		if alt, altErr := a.db.FindPollByMsgID(id); altErr == nil {
+			return alt, nil
+		}
 	}
-	rawChat := strings.TrimSpace(pm.PollVote.PollChatJID)
+	return poll, err
+}
+
+func resolvePollKey(chat types.JID, rawChat, id string) (string, string, error) {
 	chatJID := ""
-	if rawChat != "" {
+	if rawChat = strings.TrimSpace(rawChat); rawChat != "" {
 		if jid, err := types.ParseJID(rawChat); err == nil {
 			chatJID = canonicalJIDString(jid)
 		}
 	}
 	if chatJID == "" {
-		chatJID = canonicalJIDString(pm.Chat)
+		chatJID = canonicalJIDString(chat)
 	}
-	pollMsgID := strings.TrimSpace(pm.PollVote.PollMessageID)
-	if chatJID == "" || pollMsgID == "" {
+	id = strings.TrimSpace(id)
+	if chatJID == "" || id == "" {
 		return "", "", fmt.Errorf("missing poll chat or id")
 	}
-	return chatJID, pollMsgID, nil
+	return chatJID, id, nil
 }
 
 func mergePollAddOption(wrapper, decrypted *wa.PollAddOptionRef) *wa.PollAddOptionRef {
@@ -385,27 +377,6 @@ func mergePollAddOption(wrapper, decrypted *wa.PollAddOptionRef) *wa.PollAddOpti
 		merged.PollSenderJID = decrypted.PollSenderJID
 	}
 	return &merged
-}
-
-func resolvePollAddKey(pm wa.ParsedMessage, add *wa.PollAddOptionRef) (string, string, error) {
-	if add == nil {
-		return "", "", fmt.Errorf("not a poll option add")
-	}
-	rawChat := strings.TrimSpace(add.PollChatJID)
-	chatJID := ""
-	if rawChat != "" {
-		if jid, err := types.ParseJID(rawChat); err == nil {
-			chatJID = canonicalJIDString(jid)
-		}
-	}
-	if chatJID == "" {
-		chatJID = canonicalJIDString(pm.Chat)
-	}
-	pollMsgID := strings.TrimSpace(add.PollMessageID)
-	if chatJID == "" || pollMsgID == "" {
-		return "", "", fmt.Errorf("missing poll chat or id")
-	}
-	return chatJID, pollMsgID, nil
 }
 
 type pollOptionMatches struct {
