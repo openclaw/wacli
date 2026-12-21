@@ -65,23 +65,9 @@ func TestAccountsConfigOverride(t *testing.T) {
 			t.Fatalf("accounts use: %v", err)
 		}
 	})
-	stdout := captureRootStdout(t, func() {
-		if err := execute([]string{"--json", "accounts", "list"}); err != nil {
-			t.Fatalf("accounts list: %v", err)
-		}
-	})
-	var payload struct {
-		Data struct {
-			ConfigPath     string           `json:"config_path"`
-			DefaultAccount string           `json:"default_account"`
-			Accounts       []accountPayload `json:"accounts"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal([]byte(stdout), &payload); err != nil {
-		t.Fatal(err)
-	}
-	if payload.Data.ConfigPath != path || payload.Data.DefaultAccount != "work" || len(payload.Data.Accounts) != 2 {
-		t.Fatalf("unexpected account registry: %+v", payload.Data)
+	registry := listAccountsJSON(t)
+	if registry.ConfigPath != path || registry.DefaultAccount != "work" || len(registry.Accounts) != 2 {
+		t.Fatalf("unexpected account registry: %+v", registry)
 	}
 	storeDir, _, err := config.ResolveAccountStore(path, "work")
 	if err != nil {
@@ -99,28 +85,18 @@ func TestAccountsConfigOverride(t *testing.T) {
 	}
 }
 
-func TestAccountsAddValidatesAuthFlagsBeforeSaving(t *testing.T) {
-	isolateAccountConfigHome(t)
-
-	err := execute([]string{"--json", "accounts", "add", "personal", "--qr-format", "text"})
-	if err == nil || !strings.Contains(err.Error(), "--qr-format=text cannot be combined with --json") {
-		t.Fatalf("execute error = %v, want QR/json validation error", err)
-	}
-	if _, statErr := os.Stat(config.DefaultConfigPath()); !os.IsNotExist(statErr) {
-		t.Fatalf("config stat error = %v, want not exist", statErr)
-	}
-	storeDir := filepath.Join(filepath.Dir(config.DefaultConfigPath()), "accounts", "personal")
-	if _, statErr := os.Stat(storeDir); !os.IsNotExist(statErr) {
-		t.Fatalf("store stat error = %v, want not exist", statErr)
-	}
-}
-
-func TestAccountsAddValidatesHistoryLimitsBeforeSaving(t *testing.T) {
+func TestAccountsAddValidatesBeforeSaving(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		args []string
 		want string
 	}{
+		{
+			name: "QR with JSON",
+			args: []string{"--json", "accounts", "add", "personal", "--qr-format", "text"},
+			want: "--qr-format=text cannot be combined with --json",
+		},
+		{name: "whitespace", args: []string{"accounts", "add", " personal ", "--no-auth"}, want: "whitespace"},
 		{
 			name: "negative",
 			args: []string{"accounts", "add", "personal", "--history-days", "-1"},
@@ -150,20 +126,33 @@ func TestAccountsAddValidatesHistoryLimitsBeforeSaving(t *testing.T) {
 	}
 }
 
-func TestAccountsAddRejectsWhitespaceName(t *testing.T) {
-	isolateAccountConfigHome(t)
+type accountList struct {
+	ConfigPath     string           `json:"config_path"`
+	DefaultAccount string           `json:"default_account"`
+	Accounts       []config.Account `json:"accounts"`
+}
 
-	err := execute([]string{"accounts", "add", " work ", "--no-auth"})
-	if err == nil || !strings.Contains(err.Error(), "whitespace") {
-		t.Fatalf("execute error = %v, want whitespace validation error", err)
+func listAccountsJSON(t *testing.T) accountList {
+	t.Helper()
+	stdout := captureRootStdout(t, func() {
+		if err := execute([]string{"--json", "accounts", "list"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	var payload struct {
+		Data accountList `json:"data"`
 	}
-	if _, statErr := os.Stat(config.DefaultConfigPath()); !os.IsNotExist(statErr) {
-		t.Fatalf("config stat error = %v, want not exist", statErr)
+	if err := json.Unmarshal([]byte(stdout), &payload); err != nil {
+		t.Fatal(err)
 	}
+	return payload.Data
 }
 
 func TestAccountsListJSON(t *testing.T) {
 	isolateAccountConfigHome(t)
+	if empty := listAccountsJSON(t); empty.Accounts == nil || len(empty.Accounts) != 0 {
+		t.Fatalf("expected empty accounts array, got %+v", empty)
+	}
 	cfgPath := config.DefaultConfigPath()
 	cfg := &config.AccountsConfig{
 		DefaultAccount: "work",
@@ -176,29 +165,11 @@ func TestAccountsListJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var stdout string
-	stdout = captureRootStdout(t, func() {
-		if err := execute([]string{"--json", "accounts", "list"}); err != nil {
-			t.Fatalf("execute accounts list: %v", err)
-		}
-	})
-
-	var payload struct {
-		Data struct {
-			DefaultAccount string `json:"default_account"`
-			Accounts       []struct {
-				Name    string `json:"name"`
-				Default bool   `json:"default"`
-			} `json:"accounts"`
-		} `json:"data"`
+	registry := listAccountsJSON(t)
+	if registry.DefaultAccount != "work" || len(registry.Accounts) != 2 {
+		t.Fatalf("payload = %+v, want work and 2 accounts", registry)
 	}
-	if err := json.Unmarshal([]byte(stdout), &payload); err != nil {
-		t.Fatalf("json.Unmarshal(%q): %v", stdout, err)
-	}
-	if payload.Data.DefaultAccount != "work" || len(payload.Data.Accounts) != 2 {
-		t.Fatalf("payload = %+v, want work and 2 accounts", payload)
-	}
-	if payload.Data.Accounts[0].Name != "personal" || payload.Data.Accounts[1].Name != "work" || !payload.Data.Accounts[1].Default {
-		t.Fatalf("accounts = %+v, want sorted personal/work with work default", payload.Data.Accounts)
+	if registry.Accounts[0].Name != "personal" || registry.Accounts[1].Name != "work" || !registry.Accounts[1].Default {
+		t.Fatalf("accounts = %+v, want sorted personal/work with work default", registry.Accounts)
 	}
 }

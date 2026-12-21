@@ -1,13 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"math"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
+
 	"strings"
 
 	"github.com/openclaw/wacli/internal/app"
@@ -77,11 +78,7 @@ func getContactForDisplay(ctx context.Context, a *app.App, rawJID string) (store
 	}
 	jid := resolveContactReadJID(ctx, resolver, rawJID)
 	for _, display := range contacts {
-		match := display.contact.JID == jid
-		for _, source := range display.sources {
-			match = match || source == jid
-		}
-		if !match {
+		if display.contact.JID != jid && !slices.Contains(display.sources, jid) {
 			continue
 		}
 		contact := display.contact
@@ -98,7 +95,7 @@ func getContactForDisplay(ctx context.Context, a *app.App, rawJID string) (store
 		for tag := range tags {
 			contact.Tags = append(contact.Tags, tag)
 		}
-		sort.Strings(contact.Tags)
+		slices.Sort(contact.Tags)
 		return contact, nil
 	}
 	return store.Contact{}, sql.ErrNoRows
@@ -120,12 +117,10 @@ func resolveContactReadJID(ctx context.Context, resolver app.LocalResolver, rawJ
 	if err != nil {
 		return rawJID
 	}
-	if jid.Server == types.HiddenUserServer {
-		if resolver != nil {
-			pn := resolver.ResolveLIDToPN(ctx, jid)
-			if pn.User != "" && pn.Server == types.DefaultUserServer {
-				return pn.ToNonAD().String()
-			}
+	if jid.Server == types.HiddenUserServer && resolver != nil {
+		pn := resolver.ResolveLIDToPN(ctx, jid)
+		if pn.User != "" && pn.Server == types.DefaultUserServer {
+			return pn.ToNonAD().String()
 		}
 	}
 	return canonicalCLIJID(jid).String()
@@ -223,19 +218,10 @@ func contactsForDisplay(ctx context.Context, a *app.App, resolver app.LocalResol
 			}
 		}
 	}
-	sort.Slice(result, func(i, j int) bool {
-		a, b := result[i].contact, result[j].contact
-		nameA, nameB := a.Name, b.Name
-		if nameA == "" {
-			nameA = a.JID
-		}
-		if nameB == "" {
-			nameB = b.JID
-		}
-		if nameA != nameB {
-			return nameA < nameB
-		}
-		return a.JID < b.JID
+	slices.SortFunc(result, func(left, right contactDisplay) int {
+		a, b := left.contact, right.contact
+		nameA, nameB := cmp.Or(a.Name, a.JID), cmp.Or(b.Name, b.JID)
+		return cmp.Or(cmp.Compare(nameA, nameB), cmp.Compare(a.JID, b.JID))
 	})
 	return result, nil
 }
@@ -243,20 +229,9 @@ func contactsForDisplay(ctx context.Context, a *app.App, resolver app.LocalResol
 // Prefer the PN row on conflicts, while retaining local metadata from either
 // representation. This is a view only: aliases, tags and rows stay untouched.
 func mergeDisplayContacts(primary, secondary store.Contact) store.Contact {
-	if primary.Alias == "" {
-		primary.Alias = secondary.Alias
-	}
-	if primary.SystemName == "" {
-		primary.SystemName = secondary.SystemName
-	}
-	switch {
-	case primary.Alias != "":
-		primary.Name = primary.Alias
-	case primary.SystemName != "":
-		primary.Name = primary.SystemName
-	case primary.Name == "":
-		primary.Name = secondary.Name
-	}
+	primary.Alias = cmp.Or(primary.Alias, secondary.Alias)
+	primary.SystemName = cmp.Or(primary.SystemName, secondary.SystemName)
+	primary.Name = cmp.Or(primary.Alias, primary.SystemName, primary.Name, secondary.Name)
 	if secondary.UpdatedAt.After(primary.UpdatedAt) {
 		primary.UpdatedAt = secondary.UpdatedAt
 	}
