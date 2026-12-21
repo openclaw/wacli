@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Sync: read webhook signing secrets from a private file with `--webhook-secret-file`. Thanks @ammichael (#614).
+- Messages: replace or remove captions when forwarding images, video, GIFs and documents. Thanks @carlosrve (#655).
+- Messages: pin and unpin stored messages in direct and group chats, including through a running sync. Thanks @brandon-julio-t (#658, #659).
+- Groups: delegate live `groups info` lookups to a running sync without blocking the send queue or overwriting newer roster updates. Thanks @carlosrve (#657).
 - Messages: link HD image and video uploads to the standard copy in local results and webhooks. Thanks @greenido (#613).
 - Messages: show each recipient’s delivery and read state on outgoing messages. Thanks @brandon-julio-t (#632, #633).
 - Sync: show the history type, chunk and progress when reported by the phone. Thanks @nicolasbiondic and @leorsw (#640, #611).

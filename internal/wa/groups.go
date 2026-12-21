@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"go.mau.fi/whatsmeow"
+	waBinary "go.mau.fi/whatsmeow/binary"
+	waStore "go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -268,4 +270,62 @@ func (c *Client) LeaveGroup(ctx context.Context, group types.JID) error {
 		return fmt.Errorf("not connected")
 	}
 	return cli.LeaveGroup(ctx, group)
+}
+
+// GroupInfoSnapshot uses the same query and decoder as GetGroupInfo without
+// replacing the SDK's send roster before sync has checked for newer updates.
+func (c *Client) GroupInfoSnapshot(ctx context.Context, jid types.JID) (*types.GroupInfo, error) {
+	c.mu.Lock()
+	cli := c.client
+	c.mu.Unlock()
+	if cli == nil || !cli.IsConnected() {
+		return nil, ErrNotConnected
+	}
+	sdk := cli.DangerousInternals()
+	reply, err := sdk.SendGroupIQ(ctx, "get", jid, waBinary.Node{Tag: "query", Attrs: waBinary.Attrs{"request": "interactive"}})
+	if err != nil {
+		return nil, err
+	}
+	group, ok := reply.GetOptionalChildByTag("group")
+	if !ok {
+		return nil, fmt.Errorf("group info not found for %s", jid)
+	}
+	return sdk.ParseGroupNode(&group)
+}
+
+// StoreGroupIdentities preserves the identity updates normally made by
+// whatsmeow.GetGroupInfo, independently of the SDK's send roster.
+func (c *Client) StoreGroupIdentities(ctx context.Context, info *types.GroupInfo) error {
+	c.mu.Lock()
+	cli := c.client
+	c.mu.Unlock()
+	if cli == nil || cli.Store == nil {
+		return ErrNotConnected
+	}
+	var mappings []waStore.LIDMapping
+	var redacted []waStore.RedactedPhoneEntry
+	add := func(lid, phone types.JID) {
+		if lid.Server == types.HiddenUserServer && phone.Server == types.DefaultUserServer && lid.User != "" && phone.User != "" {
+			mappings = append(mappings, waStore.LIDMapping{LID: lid.ToNonAD(), PN: phone.ToNonAD()})
+		}
+	}
+	for _, p := range info.Participants {
+		lid := p.LID
+		if lid.IsEmpty() && p.JID.Server == types.HiddenUserServer {
+			lid = p.JID
+		}
+		add(lid, p.PhoneNumber)
+		if p.DisplayName != "" && !lid.IsEmpty() {
+			redacted = append(redacted, waStore.RedactedPhoneEntry{JID: lid.ToNonAD(), RedactedPhone: p.DisplayName})
+		}
+	}
+	if len(mappings) != 0 {
+		if err := cli.Store.LIDs.PutManyLIDMappings(ctx, mappings); err != nil {
+			return err
+		}
+	}
+	if len(redacted) != 0 {
+		return cli.Store.Contacts.PutManyRedactedPhones(ctx, redacted)
+	}
+	return nil
 }

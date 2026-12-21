@@ -52,7 +52,15 @@ func (a *App) refreshGroups(ctx context.Context) error {
 }
 
 func (a *App) storeGroupInfo(ctx context.Context, group *types.GroupInfo) error {
-	ownerJID := a.canonicalStoreJID(ctx, group.OwnerJID).String()
+	// Snapshot queries intentionally do not update the SDK's participant
+	// cache, so use identities supplied in this reply before cached aliases.
+	memberJID := func(jid, phone types.JID) string {
+		if jid.Server == types.HiddenUserServer && phone.Server == types.DefaultUserServer && phone.User != "" {
+			return phone.ToNonAD().String()
+		}
+		return a.canonicalStoreJID(ctx, jid).String()
+	}
+	ownerJID := memberJID(group.OwnerJID, group.OwnerPN)
 	if err := a.db.UpsertGroupWithHierarchy(
 		group.JID.String(),
 		group.GroupName.Name,
@@ -74,7 +82,7 @@ func (a *App) storeGroupInfo(ctx context.Context, group *types.GroupInfo) error 
 		}
 		participants = append(participants, store.GroupParticipant{
 			GroupJID: group.JID.String(),
-			UserJID:  a.canonicalStoreJID(ctx, participant.JID).String(),
+			UserJID:  memberJID(participant.JID, participant.PhoneNumber),
 			Role:     role,
 		})
 	}

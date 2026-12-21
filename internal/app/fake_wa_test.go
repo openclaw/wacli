@@ -437,6 +437,21 @@ func (f *fakeWA) GetJoinedGroups(ctx context.Context) ([]*types.GroupInfo, error
 	return out, nil
 }
 
+func (f *fakeWA) StoreGroupIdentities(ctx context.Context, info *types.GroupInfo) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range info.Participants {
+		if p.JID.Server == types.HiddenUserServer && !p.PhoneNumber.IsEmpty() {
+			f.lids[p.JID.ToNonAD()] = p.PhoneNumber.ToNonAD()
+		}
+	}
+	return ctx.Err()
+}
+
+func (f *fakeWA) GroupInfoSnapshot(ctx context.Context, jid types.JID) (*types.GroupInfo, error) {
+	return f.GetGroupInfo(ctx, jid)
+}
+
 func (f *fakeWA) GetGroupInfo(ctx context.Context, jid types.JID) (*types.GroupInfo, error) {
 	f.mu.Lock()
 	f.groupInfoCalls++

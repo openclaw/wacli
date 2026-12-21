@@ -44,6 +44,8 @@ type WAClient interface {
 	GetAllContacts(ctx context.Context) (map[types.JID]types.ContactInfo, error)
 
 	GetJoinedGroups(ctx context.Context) ([]*types.GroupInfo, error)
+	StoreGroupIdentities(context.Context, *types.GroupInfo) error
+	GroupInfoSnapshot(ctx context.Context, jid types.JID) (*types.GroupInfo, error)
 	GetGroupInfo(ctx context.Context, jid types.JID) (*types.GroupInfo, error)
 	CreateGroup(ctx context.Context, req wa.CreateGroupRequest) (*types.GroupInfo, error)
 	SetGroupName(ctx context.Context, jid types.JID, name string) error
