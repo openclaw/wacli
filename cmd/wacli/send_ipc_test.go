@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -115,12 +116,7 @@ func TestSendDelegateRequestPreservesAllowSelfInJSON(t *testing.T) {
 
 func TestSendTextAllowSelfDelegatesThroughSendSocketWhenStoreLocked(t *testing.T) {
 	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
-	storeDir := shortPresenceDelegateStoreDir(t)
-	lk, err := lock.Acquire(storeDir)
-	if err != nil {
-		t.Fatalf("lock store: %v", err)
-	}
-	defer lk.Release()
+	storeDir := lockedDelegateStore(t)
 
 	server := startPresenceDelegateTestSocket(t, storeDir, func(req sendDelegateRequest) sendDelegateResponse {
 		return sendDelegateResponse{OK: true, Sent: true, To: "15551234567@s.whatsapp.net", ID: "self-id"}
@@ -155,12 +151,7 @@ func TestSendTextAllowSelfDelegatesThroughSendSocketWhenStoreLocked(t *testing.T
 
 func TestSendTextAllowSelfPreservesOlderDelegateRejection(t *testing.T) {
 	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
-	storeDir := shortPresenceDelegateStoreDir(t)
-	lk, err := lock.Acquire(storeDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer lk.Release()
+	storeDir := lockedDelegateStore(t)
 	server := startPresenceDelegateTestSocket(t, storeDir, func(req sendDelegateRequest) sendDelegateResponse {
 		// Older daemons ignore allow_self and retain their self-recipient guard.
 		return sendDelegateResponse{OK: false, Error: errSelfTextRecipient.Error()}
@@ -238,12 +229,7 @@ func TestSendDelegateRequestPreservesPresenceInJSON(t *testing.T) {
 
 func TestMessagesEditDelegatesThroughSendSocketWhenStoreLocked(t *testing.T) {
 	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
-	storeDir := shortPresenceDelegateStoreDir(t)
-	lk, err := lock.Acquire(storeDir)
-	if err != nil {
-		t.Fatalf("lock store: %v", err)
-	}
-	defer lk.Release()
+	storeDir := lockedDelegateStore(t)
 
 	server := startPresenceDelegateTestSocket(t, storeDir, func(req sendDelegateRequest) sendDelegateResponse {
 		return sendDelegateResponse{
@@ -289,12 +275,7 @@ func TestMessagesEditDelegatesThroughSendSocketWhenStoreLocked(t *testing.T) {
 
 func TestSendFileDelegatesMediaAsThroughSendSocketWhenStoreLocked(t *testing.T) {
 	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
-	storeDir := shortPresenceDelegateStoreDir(t)
-	lk, err := lock.Acquire(storeDir)
-	if err != nil {
-		t.Fatalf("lock store: %v", err)
-	}
-	defer lk.Release()
+	storeDir := lockedDelegateStore(t)
 
 	server := startPresenceDelegateTestSocket(t, storeDir, func(req sendDelegateRequest) sendDelegateResponse {
 		return sendDelegateResponse{
@@ -423,12 +404,7 @@ func TestExecuteDelegatedSendRefusesMalformedVoiceMetadataBeforeAppUse(t *testin
 
 func TestSendVoiceDelegatesVoiceMetadataThroughSendSocketWhenStoreLocked(t *testing.T) {
 	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
-	storeDir := shortPresenceDelegateStoreDir(t)
-	lk, err := lock.Acquire(storeDir)
-	if err != nil {
-		t.Fatalf("lock store: %v", err)
-	}
-	defer lk.Release()
+	storeDir := lockedDelegateStore(t)
 
 	server := startPresenceDelegateTestSocket(t, storeDir, func(req sendDelegateRequest) sendDelegateResponse {
 		return sendDelegateResponse{
@@ -473,12 +449,7 @@ func TestVoiceMetadataIsRefusedByOlderSync(t *testing.T) {
 		{"send", "file", "--file", "synthetic.ogg", "--ptt"},
 	} {
 		t.Run(command[1], func(t *testing.T) {
-			dir := shortPresenceDelegateStoreDir(t)
-			lk, err := lock.Acquire(dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer lk.Release()
+			dir := lockedDelegateStore(t)
 			server := startPresenceDelegateTestSocket(t, dir, func(req sendDelegateRequest) sendDelegateResponse {
 				if req.Kind == "voice" || req.Kind == "file" {
 					return sendDelegateResponse{OK: true, Sent: true, ID: "incorrectly-sent"}
@@ -496,23 +467,20 @@ func TestVoiceMetadataIsRefusedByOlderSync(t *testing.T) {
 	}
 }
 
-func TestExecuteDelegatedSendAcceptsEditKind(t *testing.T) {
-	// Reaching app use proves the daemon dispatcher recognized the edit kind.
-	defer func() { _ = recover() }()
+func TestExecuteDelegatedSendRoutesEditsToMessageLookup(t *testing.T) {
+	a, err := app.New(app.Options{StoreDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.Close)
 	for _, kind := range []string{"edit", editMentionsKind} {
-		func() {
-			defer func() { _ = recover() }()
-			_, err := executeDelegatedSend(context.Background(), nil, sendDelegateRequest{
-				Version: sendDelegateVersion,
-				Kind:    kind,
-				To:      "123@s.whatsapp.net",
-				ID:      "ABC",
-				Message: "edited",
-			})
-			if err != nil && strings.Contains(err.Error(), "unsupported send kind") {
-				t.Fatalf("%s rejected as unsupported kind: %v", kind, err)
-			}
-		}()
+		_, err := executeDelegatedSend(t.Context(), a, sendDelegateRequest{
+			Version: sendDelegateVersion, Kind: kind,
+			To: "15550101010@s.whatsapp.net", ID: "missing", Message: "edited",
+		})
+		if !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("%s: want missing target, got %v", kind, err)
+		}
 	}
 }
 
@@ -623,12 +591,7 @@ func (f *fakeDelegatedMarkReadApp) MarkChatRead(_ context.Context, chat types.JI
 
 func TestChatsMarkReadDelegatesThroughProductionServerWhenStoreLocked(t *testing.T) {
 	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
-	storeDir := shortPresenceDelegateStoreDir(t)
-	lk, err := lock.Acquire(storeDir)
-	if err != nil {
-		t.Fatalf("lock store: %v", err)
-	}
-	defer lk.Release()
+	storeDir := lockedDelegateStore(t)
 
 	fake := &fakeDelegatedMarkReadApp{
 		calls:        make(chan delegatedMarkReadCall, 3),
@@ -768,12 +731,7 @@ type fakeDelegatedChatStateApp struct {
 
 func TestExplicitReadBoundaryOldOwnerRejectsWithoutFallback(t *testing.T) {
 	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
-	storeDir := shortPresenceDelegateStoreDir(t)
-	lk, err := lock.Acquire(storeDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer lk.Release()
+	storeDir := lockedDelegateStore(t)
 	requests := make(chan sendDelegateRequest, 4)
 	stop, err := startSendDelegateServerForStore(context.Background(), storeDir, sendSpacing{}, func(_ context.Context, req sendDelegateRequest) (sendDelegateResponse, error) {
 		requests <- req
@@ -845,12 +803,7 @@ func TestExecuteDelegatedChatStateRejectsUnknownActionBeforeAppUse(t *testing.T)
 
 func TestChatsStateDelegatesThroughProductionServerWhenStoreLocked(t *testing.T) {
 	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
-	storeDir := shortPresenceDelegateStoreDir(t)
-	lk, err := lock.Acquire(storeDir)
-	if err != nil {
-		t.Fatalf("lock store: %v", err)
-	}
-	defer lk.Release()
+	storeDir := lockedDelegateStore(t)
 
 	fake := &fakeDelegatedChatStateApp{calls: make(chan string, 1)}
 	stop, err := startSendDelegateServerForStore(context.Background(), storeDir, sendSpacing{}, func(ctx context.Context, req sendDelegateRequest) (sendDelegateResponse, error) {
