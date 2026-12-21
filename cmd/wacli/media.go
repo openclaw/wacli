@@ -64,18 +64,11 @@ func newMediaRetryCmd(flags *rootFlags) *cobra.Command {
 			ctx, cancel := mediaBulkContext(cmd, flags)
 			defer cancel()
 
-			a, lk, err := newApp(ctx, flags, true, false)
+			a, lk, err := openLiveApp(ctx, flags)
 			if err != nil {
 				return err
 			}
 			defer closeApp(a, lk)
-
-			if err := a.EnsureAuthed(ctx); err != nil {
-				return err
-			}
-			if err := a.Connect(ctx, false, nil); err != nil {
-				return err
-			}
 
 			res, err := a.RetryMedia(ctx, app.RetryMediaOptions{
 				ChatJID:    strings.TrimSpace(chat),
@@ -166,18 +159,11 @@ func newMediaBackfillCmd(flags *rootFlags) *cobra.Command {
 			ctx, cancel := mediaBulkContext(cmd, flags)
 			defer cancel()
 
-			a, lk, err := newApp(ctx, flags, true, false)
+			a, lk, err := openLiveApp(ctx, flags)
 			if err != nil {
 				return err
 			}
 			defer closeApp(a, lk)
-
-			if err := a.EnsureAuthed(ctx); err != nil {
-				return err
-			}
-			if err := a.Connect(ctx, false, nil); err != nil {
-				return err
-			}
 
 			res, err := a.BackfillMedia(ctx, app.BackfillMediaOptions{
 				ChatJID: chat,

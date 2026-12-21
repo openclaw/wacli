@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/openclaw/wacli/internal/config"
+	"github.com/openclaw/wacli/internal/lock"
 )
 
 func captureRootStderr(t *testing.T, fn func()) string {
@@ -158,4 +159,24 @@ func isolateAccountConfigHome(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
 	t.Setenv(config.EnvStoreDir, "")
 	t.Setenv(config.EnvConfig, "")
+}
+
+func TestOpenLiveAppReleasesLockWhenUnauthenticated(t *testing.T) {
+	t.Setenv("WACLI_READONLY", "")
+	flags := &rootFlags{storeDir: t.TempDir()}
+	a, lk, err := openLiveApp(t.Context(), flags)
+	if err == nil {
+		closeApp(a, lk)
+		t.Fatal("empty store opened a live session")
+	}
+	if !strings.Contains(err.Error(), "not authenticated") {
+		t.Fatal(err)
+	}
+	next, err := lock.Acquire(flags.storeDir)
+	if err != nil {
+		t.Fatalf("reopen after failed authentication: %v", err)
+	}
+	if err := next.Release(); err != nil {
+		t.Fatal(err)
+	}
 }

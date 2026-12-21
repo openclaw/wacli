@@ -1,13 +1,10 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"image"
-	"image/color"
 	"image/draw"
-	"image/jpeg"
 	"os"
 	"strings"
 
@@ -42,7 +39,7 @@ func newGroupsPhotoSetCmd(flags *rootFlags) *cobra.Command {
 			if err := flags.requireWritable(); err != nil {
 				return err
 			}
-			imgBytes, err := readAsSquareJPEG(file)
+			imgBytes, err := readPictureJPEG(file, true)
 			if err != nil {
 				return fmt.Errorf("read image: %w", err)
 			}
@@ -85,18 +82,11 @@ func runGroupsPhoto(flags *rootFlags, jidStr string, avatar []byte) error {
 	ctx, cancel := withTimeout(context.Background(), flags)
 	defer cancel()
 
-	a, lk, err := newApp(ctx, flags, true, false)
+	a, lk, err := openLiveApp(ctx, flags)
 	if err != nil {
 		return err
 	}
 	defer closeApp(a, lk)
-
-	if err := a.EnsureAuthed(ctx); err != nil {
-		return err
-	}
-	if err := a.Connect(ctx, false, nil); err != nil {
-		return err
-	}
 	pictureID, err := a.WA().SetGroupPhoto(ctx, gjid, avatar)
 	if err != nil {
 		return fmt.Errorf("set group photo: %w", err)
@@ -105,46 +95,12 @@ func runGroupsPhoto(flags *rootFlags, jidStr string, avatar []byte) error {
 	if flags.asJSON {
 		return out.WriteJSON(os.Stdout, map[string]any{"jid": gjid.String(), "picture_id": pictureID, "removed": removed})
 	}
-	// Human confirmations go to stderr; stdout is for structured data.
 	if removed {
 		fmt.Fprintln(os.Stderr, "Group picture removed.")
 		return nil
 	}
 	fmt.Fprintf(os.Stderr, "Group picture updated (id: %s)\n", pictureID)
 	return nil
-}
-
-// readAsSquareJPEG reads a JPEG or PNG, center-crops it to a square (WhatsApp
-// shows group pictures as squares) before resizing it to at most 640px, so a
-// large rectangular photo keeps its resolution, and encodes it as JPEG.
-func readAsSquareJPEG(path string) ([]byte, error) {
-	data, err := readRegularFileLimited(path, profileMaxInputBytes)
-	if err != nil {
-		return nil, err
-	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil {
-		return nil, fmt.Errorf("unsupported image format: %w", err)
-	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > profileMaxInputPixels/cfg.Height {
-		return nil, fmt.Errorf("image dimensions are too large")
-	}
-	img, _, err := image.Decode(bytes.NewReader(data))
-	if err != nil {
-		return nil, fmt.Errorf("unsupported image format: %w", err)
-	}
-	img = resizeIfNeeded(cropSquare(img), profileMaxPx)
-
-	// Composite onto white background to flatten any alpha channel.
-	bounds := img.Bounds()
-	rgba := image.NewRGBA(bounds)
-	draw.Draw(rgba, bounds, &image.Uniform{color.White}, image.Point{}, draw.Src)
-	draw.Draw(rgba, bounds, img, bounds.Min, draw.Over)
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, rgba, &jpeg.Options{Quality: 85}); err != nil {
-		return nil, fmt.Errorf("encode jpeg: %w", err)
-	}
-	return buf.Bytes(), nil
 }
 
 // cropSquare returns the centered square of src.

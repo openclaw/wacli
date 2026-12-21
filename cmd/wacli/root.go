@@ -150,6 +150,26 @@ func newApp(ctx context.Context, flags *rootFlags, needLock bool, allowUnauthed 
 	return a, lk, nil
 }
 
+func openLiveApp(ctx context.Context, flags *rootFlags) (*app.App, *lock.Lock, error) {
+	a, lk, err := newApp(ctx, flags, true, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := connectAuthenticated(ctx, a); err != nil {
+		closeApp(a, lk)
+		return nil, nil, err
+	}
+	return a, lk, nil
+}
+
+// Commands that delegate on lock contention must handle newApp errors before connecting.
+func connectAuthenticated(ctx context.Context, a *app.App) error {
+	if err := a.EnsureAuthed(ctx); err != nil {
+		return err
+	}
+	return a.Connect(ctx, false, nil)
+}
+
 func resolveStoreDir(flags *rootFlags) (string, error) {
 	storeDir := ""
 	account := ""

@@ -29,9 +29,9 @@ func TestReadAsSquareJPEGCropsBeforeResizing(t *testing.T) {
 		t.Fatalf("encode: %v", err)
 	}
 	f.Close()
-	got, err := readAsSquareJPEG(path)
+	got, err := readPictureJPEG(path, true)
 	if err != nil {
-		t.Fatalf("readAsSquareJPEG: %v", err)
+		t.Fatalf("readPictureJPEG: %v", err)
 	}
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(got))
 	if err != nil {
