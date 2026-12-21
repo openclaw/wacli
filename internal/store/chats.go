@@ -87,6 +87,10 @@ func (d *DB) ListChatsFiltered(f ChatListFilter) ([]Chat, error) {
 	q += ` ORDER BY pinned DESC, last_message_ts DESC LIMIT ?`
 	args = append(args, f.Limit)
 
+	return d.queryChats(q, args...)
+}
+
+func (d *DB) queryChats(q string, args ...any) ([]Chat, error) {
 	rows, err := d.sql.Query(q, args...)
 	if err != nil {
 		return nil, err
@@ -273,7 +277,7 @@ func (d *DB) ListChatsOlderThan(days int) ([]Chat, error) {
 		return nil, fmt.Errorf("days must be positive")
 	}
 	cutoff := nowUTC().AddDate(0, 0, -days)
-	rows, err := d.sql.Query(`
+	return d.queryChats(`
 		SELECT jid, kind, name, last_message_ts, archived, pinned, muted_until, unread, unread_count
 		FROM (
 			SELECT
@@ -297,26 +301,6 @@ func (d *DB) ListChatsOlderThan(days int) ([]Chat, error) {
 		WHERE activity_ts > 0 AND activity_ts < ?
 		ORDER BY activity_ts ASC
 	`, unix(cutoff))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []Chat
-	for rows.Next() {
-		var c Chat
-		var ts int64
-		var archived, pinned, unread, unreadCount int
-		if err := rows.Scan(&c.JID, &c.Kind, &c.Name, &ts, &archived, &pinned, &c.MutedUntil, &unread, &unreadCount); err != nil {
-			return nil, err
-		}
-		c.LastMessageTS = fromUnix(ts)
-		c.Archived = archived != 0
-		c.Pinned = pinned != 0
-		applyChatUnread(&c, unread, unreadCount)
-		out = append(out, c)
-	}
-	return out, rows.Err()
 }
 
 func (d *DB) CountChatMessages(jid string) (int64, error) {
