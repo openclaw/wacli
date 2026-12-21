@@ -1,54 +1,46 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"strings"
 	"time"
 
+	"github.com/openclaw/wacli/internal/out"
 	"github.com/openclaw/wacli/internal/store"
 )
+
+func writeMessageRow(w io.Writer, m store.Message, text string, width int, full bool) {
+	fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n",
+		m.Timestamp.Local().Format(time.DateTime),
+		tableCell(cmp.Or(m.ChatName, m.ChatJID), 24, full),
+		tableCell(messageFrom(m), 18, full),
+		tableCell(m.MsgID, 14, full),
+		tableCell(text, width, full),
+	)
+}
 
 func writeMessagesList(dst io.Writer, msgs []store.Message, fullOutput bool) error {
 	w := newTableWriter(dst)
 	fmt.Fprintln(w, "TIME\tCHAT\tFROM\tID\tTEXT")
 	for _, m := range msgs {
-		chatLabel := m.ChatName
-		if chatLabel == "" {
-			chatLabel = m.ChatJID
-		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n",
-			m.Timestamp.Local().Format("2006-01-02 15:04:05"),
-			tableCell(chatLabel, 24, fullOutput),
-			tableCell(messageFrom(m), 18, fullOutput),
-			tableCell(m.MsgID, 14, fullOutput),
-			tableCell(messageLine(m), 80, fullOutput),
-		)
+		writeMessageRow(w, m, messageLine(m), 80, fullOutput)
 	}
 	return w.Flush()
 }
 
 func writeMessagesSearch(dst io.Writer, msgs []store.Message, fullOutput bool) error {
 	w := newTableWriter(dst)
-	fmt.Fprintf(w, "TIME\tCHAT\tFROM\tID\tMATCH\n")
+	fmt.Fprintln(w, "TIME\tCHAT\tFROM\tID\tMATCH")
 	for _, m := range msgs {
-		chatLabel := m.ChatName
-		if chatLabel == "" {
-			chatLabel = m.ChatJID
-		}
 		match := m.Snippet
 		if match == "" {
 			match = messageLine(m)
 		} else if q := quotePrefix(m); q != "" {
 			match = q + " " + match
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n",
-			m.Timestamp.Local().Format("2006-01-02 15:04:05"),
-			tableCell(chatLabel, 24, fullOutput),
-			tableCell(messageFrom(m), 18, fullOutput),
-			tableCell(m.MsgID, 14, fullOutput),
-			tableCell(match, 90, fullOutput),
-		)
+		writeMessageRow(w, m, match, 90, fullOutput)
 	}
 	return w.Flush()
 }
@@ -57,18 +49,8 @@ func writeMessagesStarred(dst io.Writer, msgs []store.Message, fullOutput bool) 
 	w := newTableWriter(dst)
 	fmt.Fprintln(w, "STARRED\tTIME\tCHAT\tFROM\tID\tTEXT")
 	for _, m := range msgs {
-		chatLabel := m.ChatName
-		if chatLabel == "" {
-			chatLabel = m.ChatJID
-		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
-			m.StarredAt.Local().Format("2006-01-02 15:04:05"),
-			m.Timestamp.Local().Format("2006-01-02 15:04:05"),
-			tableCell(chatLabel, 24, fullOutput),
-			tableCell(messageFrom(m), 18, fullOutput),
-			tableCell(m.MsgID, 14, fullOutput),
-			tableCell(messageLine(m), 80, fullOutput),
-		)
+		fmt.Fprintf(w, "%s\t", m.StarredAt.Local().Format(time.DateTime))
+		writeMessageRow(w, m, messageLine(m), 80, fullOutput)
 	}
 	return w.Flush()
 }
@@ -144,9 +126,9 @@ func writeMessageShow(dst io.Writer, m store.Message) error {
 	if q := quotePrefix(m); q != "" {
 		body = q + "\n" + ownLine(m)
 	}
-	fmt.Fprintf(dst, "\n%s\n", sanitizeBody(body))
+	fmt.Fprintf(dst, "\n%s\n", out.SanitizeBody(body))
 	if raw := messageRawText(m); raw != "" {
-		fmt.Fprintf(dst, "\nRaw text:\n%s\n", sanitizeBody(raw))
+		fmt.Fprintf(dst, "\nRaw text:\n%s\n", out.SanitizeBody(raw))
 	}
 	return nil
 }
@@ -160,7 +142,7 @@ func writeMessageContext(dst io.Writer, msgs []store.Message, selectedID string,
 			line = ">> " + line
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n",
-			m.Timestamp.Local().Format("2006-01-02 15:04:05"),
+			m.Timestamp.Local().Format(time.DateTime),
 			tableCell(messageFrom(m), 18, fullOutput),
 			tableCell(m.MsgID, 14, fullOutput),
 			tableCell(line, 100, fullOutput),
@@ -228,9 +210,6 @@ func messageContextLine(m store.Message) string {
 	return messageLine(m)
 }
 
-// messageLine is a message's line in the tables: a reply's quote, who wrote
-// it and its words in «» (withQuotes), then its own words; a media message's
-// caption after its placeholder ("Sent image: …").
 func messageLine(m store.Message) string {
 	if q := quotePrefix(m); q != "" {
 		return q + " " + ownLine(m)
@@ -238,8 +217,6 @@ func messageLine(m store.Message) string {
 	return withCaption(m, messageText(m))
 }
 
-// quotePrefix is a reply's quote as withQuotes filled it, "> Name: «words»",
-// or "" for any other message. Table formatting owns any truncation.
 func quotePrefix(m store.Message) string {
 	if m.Revoked || m.DeletedForMe {
 		return ""
@@ -254,8 +231,6 @@ func quotePrefix(m store.Message) string {
 	return "> «" + q + "»"
 }
 
-// ownLine is a message's own line: without a reply's quote, its caption after
-// a media placeholder.
 func ownLine(m store.Message) string {
 	text := messageText(m)
 	if _, own, ok := replyParts(m); ok {
@@ -284,33 +259,35 @@ func replyParts(m store.Message) (quote, own string, ok bool) {
 	return strings.TrimSpace(quote), own, true
 }
 
-// withCaption puts a media message's caption (a document's file name) after
-// its placeholder, the line's last: sync stores the placeholder alone.
+// Append the caption only when sync stored a placeholder as the final line.
 func withCaption(m store.Message, text string) string {
 	if strings.TrimSpace(m.MediaType) == "" {
 		return text
 	}
-	p, said := mediaPlaceholder(m.MediaType), []string{}
+	placeholder := mediaPlaceholder(m.MediaType)
+	if text != placeholder && !strings.HasSuffix(text, "\n"+placeholder) {
+		return text
+	}
+	var details []string
 	caption := strings.TrimSpace(m.MediaCaption)
 	if caption == "" {
 		caption = strings.TrimSpace(m.Text)
-		if caption == p || (strings.EqualFold(m.MediaType, "audio") && caption == "[Audio]") {
+		if caption == placeholder || (strings.EqualFold(m.MediaType, "audio") && caption == "[Audio]") {
 			caption = ""
 		}
 	}
 	if caption != "" {
-		said = append(said, caption)
+		details = append(details, caption)
 	}
-	if f := strings.TrimSpace(m.Filename); f != "" && strings.EqualFold(m.MediaType, "document") && (len(said) == 0 || said[0] != f) {
-		said = append(said, f)
+	if f := strings.TrimSpace(m.Filename); f != "" && strings.EqualFold(m.MediaType, "document") && caption != f {
+		details = append(details, f)
 	}
-	if len(said) == 0 || (text != p && !strings.HasSuffix(text, "\n"+p)) {
+	if len(details) == 0 {
 		return text
 	}
-	return text + ": " + strings.Join(said, " · ")
+	return text + ": " + strings.Join(details, " · ")
 }
 
-// mediaPlaceholder is the line sync stores for a media message.
 func mediaPlaceholder(mediaType string) string {
 	return "Sent " + strings.ReplaceAll(messageMediaLabel(mediaType), "_", " ")
 }

@@ -75,9 +75,20 @@ func TestWriteErrorJSONAndText(t *testing.T) {
 	}
 }
 
-func TestSanitizeBodyPreservesMessageLayout(t *testing.T) {
-	got := SanitizeBody("one\n\ttwo\x1b[31m\rthree\x7f")
-	if got != "one\n\ttwothree" {
-		t.Fatalf("SanitizeBody = %q", got)
+func TestSanitizeTerminal(t *testing.T) {
+	for _, tc := range []struct{ input, human, body string }{
+		{"one\n\ttwo\x1b[31m\rthree\x7f", "one two three", "one\n\ttwothree"},
+		{"  A  B\u0085C  ", "A  B C", "  A  BC  "},
+		{"A\x1b]title\a\xff\x1b[0mB", "A B", "AB"},
+		{"A\x1b]title\x1b\\B", "A B", "AB"},
+		{"前\x1b[12", "前", "前"},
+		{"a\xffb\ufffd", "ab\ufffd", "ab\ufffd"},
+	} {
+		if got := SanitizeHuman(tc.input); got != tc.human {
+			t.Errorf("SanitizeHuman(%q)=%q, want %q", tc.input, got, tc.human)
+		}
+		if got := SanitizeBody(tc.input); got != tc.body {
+			t.Errorf("SanitizeBody(%q)=%q, want %q", tc.input, got, tc.body)
+		}
 	}
 }

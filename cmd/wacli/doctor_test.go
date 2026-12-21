@@ -59,24 +59,20 @@ func TestDoctorConnectionState(t *testing.T) {
 	}
 }
 
-func TestDoctorStoreStatsFromStoreStats(t *testing.T) {
-	when := time.Date(2024, 4, 1, 12, 30, 0, 0, time.FixedZone("offset", 2*60*60))
-	got := doctorStoreStatsFromStoreStats(store.StoreStats{
-		Messages:      4,
-		Chats:         3,
-		Contacts:      2,
-		Groups:        1,
-		LastMessageTS: when.Unix(),
+func readDoctorReport(t *testing.T, dir string) doctorReport {
+	t.Helper()
+	stdout := captureRootStdout(t, func() {
+		if err := execute([]string{"--store", dir, "--read-only", "--json", "doctor"}); err != nil {
+			t.Fatal(err)
+		}
 	})
-	if got.Messages != 4 || got.Chats != 3 || got.Contacts != 2 || got.Groups != 1 {
-		t.Fatalf("unexpected counts: %+v", got)
+	var got struct {
+		Data doctorReport `json:"data"`
 	}
-	if !got.StatsKnown {
-		t.Fatal("StatsKnown = false, want true")
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("unmarshal: %v\n%s", err, stdout)
 	}
-	if got.LastSyncAt != "" {
-		t.Fatalf("LastSyncAt = %q", got.LastSyncAt)
-	}
+	return got.Data
 }
 
 func TestWriteDoctorReportIncludesLinkedJIDAndStats(t *testing.T) {
@@ -88,12 +84,8 @@ func TestWriteDoctorReportIncludesLinkedJIDAndStats(t *testing.T) {
 		ConnectionState: "disconnected",
 		FTSEnabled:      true,
 		Store: &doctorStoreStats{
-			StatsKnown: true,
-			Messages:   9,
-			Chats:      8,
-			Contacts:   7,
-			Groups:     6,
-			LastSyncAt: "2024-04-01T10:30:00Z",
+			DoctorCounts: &DoctorCounts{Messages: 9, Chats: 8, Contacts: 7, Groups: 6},
+			LastSyncAt:   "2024-04-01T10:30:00Z",
 		},
 	})
 
@@ -145,132 +137,60 @@ func TestDoctorReadOnlyIgnoresStaleLockText(t *testing.T) {
 		t.Fatalf("Release: %v", err)
 	}
 
-	stdout := captureRootStdout(t, func() {
-		if err := execute([]string{"--store", storeDir, "--read-only", "--json", "doctor"}); err != nil {
-			t.Fatalf("execute doctor: %v", err)
-		}
-	})
-	var got struct {
-		Data doctorReport `json:"data"`
-	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &got); err != nil {
-		t.Fatalf("unmarshal: %v\n%s", err, stdout)
-	}
-	if got.Data.LockHeld {
-		t.Fatalf("lock_held = true for stale lock text")
+	if readDoctorReport(t, storeDir).LockHeld {
+		t.Fatal("lock_held = true for stale lock text")
 	}
 }
 
-func TestDoctorReportsLastActivityFromHeartbeat(t *testing.T) {
-	storeDir := filepath.Join(t.TempDir(), "store")
-	if err := os.MkdirAll(storeDir, 0o700); err != nil {
-		t.Fatalf("MkdirAll: %v", err)
+func TestDoctorCountsJSON(t *testing.T) {
+	for _, tc := range []struct {
+		counts *DoctorCounts
+		want   string
+	}{
+		{nil, `{"last_activity_at":"now"}`},
+		{&DoctorCounts{}, `{"messages":0,"chats":0,"contacts":0,"groups":0,"last_activity_at":"now"}`},
+	} {
+		got, err := json.Marshal(doctorStoreStats{DoctorCounts: tc.counts, LastActivityAt: "now"})
+		if err != nil || string(got) != tc.want {
+			t.Errorf("store JSON = %s, err = %v, want %s", got, err, tc.want)
+		}
 	}
-	// Create a minimal DB so doctor can open it.
-	db, err := store.Open(filepath.Join(storeDir, "wacli.db"))
+}
+
+func TestDoctorHeartbeatWithAndWithoutStore(t *testing.T) {
+	dir := t.TempDir()
+	want := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC).Format(time.RFC3339)
+	if err := os.WriteFile(filepath.Join(dir, "HEARTBEAT"), []byte(want), 0600); err != nil {
+		t.Fatal(err)
+	}
+	missing := readDoctorReport(t, dir)
+	if missing.StoreError == "" || missing.Store == nil || missing.Store.LastActivityAt != want || missing.Store.DoctorCounts != nil {
+		t.Fatalf("heartbeat without database: %+v, error=%q", missing.Store, missing.StoreError)
+	}
+	db, err := store.Open(filepath.Join(dir, "wacli.db"))
 	if err != nil {
-		t.Fatalf("Open store: %v", err)
+		t.Fatal(err)
 	}
-	db.Close()
-
-	want := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	if err := os.WriteFile(filepath.Join(storeDir, "HEARTBEAT"), []byte(want.Format(time.RFC3339)), 0o644); err != nil {
-		t.Fatalf("write heartbeat: %v", err)
+	if err := db.UpsertChat("123@s.whatsapp.net", "dm", "Alice", time.Now()); err != nil {
+		t.Fatal(err)
 	}
-
-	stdout := captureRootStdout(t, func() {
-		if err := execute([]string{"--store", storeDir, "--read-only", "--json", "doctor"}); err != nil {
-			t.Fatalf("execute doctor: %v", err)
-		}
-	})
-	var got struct {
-		Data struct {
-			Store struct {
-				LastActivityAt string `json:"last_activity_at"`
-			} `json:"store"`
-		} `json:"data"`
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
 	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &got); err != nil {
-		t.Fatalf("unmarshal: %v\n%s", err, stdout)
-	}
-	if got.Data.Store.LastActivityAt != want.UTC().Format(time.RFC3339) {
-		t.Fatalf("last_activity_at = %q, want %q", got.Data.Store.LastActivityAt, want.UTC().Format(time.RFC3339))
-	}
-}
-
-func TestDoctorReportsLastActivityWhenStoreDBMissing(t *testing.T) {
-	storeDir := filepath.Join(t.TempDir(), "store")
-	if err := os.MkdirAll(storeDir, 0o700); err != nil {
-		t.Fatalf("MkdirAll: %v", err)
-	}
-	want := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	if err := os.WriteFile(filepath.Join(storeDir, "HEARTBEAT"), []byte(want.Format(time.RFC3339)), 0o644); err != nil {
-		t.Fatalf("write heartbeat: %v", err)
-	}
-
-	stdout := captureRootStdout(t, func() {
-		if err := execute([]string{"--store", storeDir, "--read-only", "--json", "doctor"}); err != nil {
-			t.Fatalf("execute doctor: %v", err)
-		}
-	})
-	var got struct {
-		Data struct {
-			Store struct {
-				LastActivityAt string `json:"last_activity_at"`
-			} `json:"store"`
-			StoreError string `json:"store_error"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &got); err != nil {
-		t.Fatalf("unmarshal: %v\n%s", err, stdout)
-	}
-	if got.Data.Store.LastActivityAt != want.UTC().Format(time.RFC3339) {
-		t.Fatalf("last_activity_at = %q, want %q", got.Data.Store.LastActivityAt, want.UTC().Format(time.RFC3339))
-	}
-	if got.Data.StoreError == "" {
-		t.Fatal("expected missing store DB error")
-	}
-	var raw map[string]any
-	if err := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &raw); err != nil {
-		t.Fatalf("unmarshal raw: %v\n%s", err, stdout)
-	}
-	data, ok := raw["data"].(map[string]any)
-	if !ok {
-		t.Fatalf("missing data object in %#v", raw)
-	}
-	storeObj, ok := data["store"].(map[string]any)
-	if !ok {
-		t.Fatalf("missing store object in %#v", data)
-	}
-	for _, name := range []string{"messages", "chats", "contacts", "groups"} {
-		if _, ok := storeObj[name]; ok {
-			t.Fatalf("heartbeat-only store object includes %q: %#v", name, storeObj)
-		}
+	got := readDoctorReport(t, dir)
+	if got.StoreError != "" || got.Store == nil || got.Store.LastActivityAt != want || got.Store.DoctorCounts == nil || *got.Store.DoctorCounts != (DoctorCounts{Chats: 1}) || got.Store.LastSyncAt != "" {
+		t.Fatalf("populated database: %+v, error=%q", got.Store, got.StoreError)
 	}
 }
 
 func TestDoctorReportsCorruptStore(t *testing.T) {
-	storeDir := filepath.Join(t.TempDir(), "store")
-	if err := os.MkdirAll(storeDir, 0o700); err != nil {
-		t.Fatalf("MkdirAll: %v", err)
-	}
+	storeDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(storeDir, "wacli.db"), []byte("not sqlite"), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	stdout := captureRootStdout(t, func() {
-		if err := execute([]string{"--store", storeDir, "--read-only", "--json", "doctor"}); err != nil {
-			t.Fatalf("execute doctor: %v", err)
-		}
-	})
-	var got struct {
-		Data doctorReport `json:"data"`
-	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &got); err != nil {
-		t.Fatalf("unmarshal: %v\n%s", err, stdout)
-	}
-	if got.Data.StoreError == "" {
-		t.Fatalf("store_error is empty for corrupt store: %s", stdout)
+	if readDoctorReport(t, storeDir).StoreError == "" {
+		t.Fatal("store_error is empty for corrupt store")
 	}
 }
 
@@ -280,18 +200,8 @@ func TestDoctorReportsRevokedSessionAsLoggedOut(t *testing.T) {
 		t.Fatalf("MarkSessionRevoked: %v", err)
 	}
 
-	stdout := captureRootStdout(t, func() {
-		if err := execute([]string{"--store", storeDir, "--read-only", "--json", "doctor"}); err != nil {
-			t.Fatalf("execute doctor: %v", err)
-		}
-	})
-	var got struct {
-		Data doctorReport `json:"data"`
-	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &got); err != nil {
-		t.Fatalf("unmarshal: %v\n%s", err, stdout)
-	}
-	if got.Data.Authed || !got.Data.SessionRevoked || got.Data.ConnectionState != "logged_out" {
-		t.Fatalf("revoked doctor state = %+v", got.Data)
+	got := readDoctorReport(t, storeDir)
+	if got.Authed || !got.SessionRevoked || got.ConnectionState != "logged_out" {
+		t.Fatalf("revoked doctor state = %+v", got)
 	}
 }
