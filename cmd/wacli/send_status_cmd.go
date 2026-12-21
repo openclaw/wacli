@@ -23,10 +23,6 @@ type statusTextOptions struct {
 	Font            *int32
 }
 
-type statusMessageSender interface {
-	SendProtoMessage(ctx context.Context, to types.JID, msg *waProto.Message) (types.MessageID, error)
-}
-
 const sendStatusKind = "status"
 
 func newSendStatusCmd(flags *rootFlags) *cobra.Command {
@@ -72,10 +68,7 @@ func newSendStatusCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 			defer closeApp(a, lk)
-			if err := a.EnsureAuthed(ctx); err != nil {
-				return err
-			}
-			if err := a.Connect(ctx, false, nil); err != nil {
+			if err := connectAuthenticated(ctx, a); err != nil {
 				return err
 			}
 			resp, err := executeDelegatedStatus(ctx, a, req)
@@ -127,12 +120,7 @@ func executeDelegatedStatus(ctx context.Context, a *app.App, req sendDelegateReq
 	return resp, nil
 }
 
-type statusSendApp interface {
-	WA() app.WAClient
-	DB() *store.DB
-}
-
-func sendStatus(ctx context.Context, a statusSendApp, req sendDelegateRequest) (sendDelegateResponse, error) {
+func sendStatus(ctx context.Context, a sendApp, req sendDelegateRequest) (sendDelegateResponse, error) {
 	if err := validateStatusRequest(req); err != nil {
 		return sendDelegateResponse{}, err
 	}
@@ -152,7 +140,7 @@ func sendStatus(ctx context.Context, a statusSendApp, req sendDelegateRequest) (
 	if err != nil {
 		return sendDelegateResponse{}, err
 	}
-	id, err := sendStatusTextMessage(ctx, a.WA(), msg)
+	id, err := a.WA().SendProtoMessage(ctx, types.StatusBroadcastJID, msg)
 	if err != nil {
 		return sendDelegateResponse{}, err
 	}
@@ -214,8 +202,4 @@ func parseStatusBackground(s string) (uint32, error) {
 		return 0, fmt.Errorf("invalid --background-color: %w", err)
 	}
 	return uint32(v), nil
-}
-
-func sendStatusTextMessage(ctx context.Context, sender statusMessageSender, msg *waProto.Message) (types.MessageID, error) {
-	return sender.SendProtoMessage(ctx, types.StatusBroadcastJID, msg)
 }

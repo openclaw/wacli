@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/openclaw/wacli/internal/app"
 	"github.com/openclaw/wacli/internal/store"
 	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/whatsmeow"
@@ -37,10 +36,7 @@ type webPStickerMetadata struct {
 	animated bool
 }
 
-func sendSticker(ctx context.Context, a interface {
-	WA() app.WAClient
-	DB() *store.DB
-}, to types.JID, filePath string, opts sendStickerOptions) (sendFileOutcome, error) {
+func sendSticker(ctx context.Context, a sendApp, to types.JID, filePath string, opts sendStickerOptions) (sendFileOutcome, error) {
 	data, err := readSendFileData(filePath)
 	if err != nil {
 		return sendFileOutcome{}, err

@@ -37,12 +37,6 @@ func newPollsCmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
-// ---- vote -----------------------------------------------------------------
-
-type pollVoteSender interface {
-	SendPollVote(ctx context.Context, pollInfo *types.MessageInfo, options []string) (types.MessageID, error)
-}
-
 type pollVoteApp interface {
 	DB() *store.DB
 	WA() app.WAClient
@@ -87,7 +81,7 @@ func newPollVoteCmdWithApp(flags *rootFlags, open func(context.Context) (pollVot
 
 			a, close, err := open(ctx)
 			if err != nil {
-				resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{
+				return delegateSendAndPrint(ctx, flags, err, sendDelegateRequest{
 					Kind:           "poll_vote",
 					To:             to,
 					Pick:           pick,
@@ -96,13 +90,6 @@ func newPollVoteCmdWithApp(flags *rootFlags, open func(context.Context) (pollVot
 					Options:        cleaned,
 					PostSendWaitMS: durationMillis(postSendWait),
 				})
-				if delegated {
-					if delegateErr != nil {
-						return delegateErr
-					}
-					return writeDelegatedSendOutput(flags, "poll_vote", resp)
-				}
-				return err
 			}
 			defer close()
 
@@ -437,8 +424,6 @@ func executeDelegatedPollVote(ctx context.Context, a pollVoteApp, req sendDelega
 	return resp, nil
 }
 
-// ---- show -----------------------------------------------------------------
-
 func newPollShowCmd(flags *rootFlags) *cobra.Command {
 	var to string
 	var pick int
@@ -620,8 +605,6 @@ func renderPollShow(w *os.File, a *app.App, ctx context.Context, poll store.Poll
 		fmt.Fprintf(w, "  %s — %s [%s]\n", sanitize(who), strings.Join(selected, ", "), v.VotedAt.Format(time.RFC3339))
 	}
 }
-
-// ---- list -----------------------------------------------------------------
 
 func newPollsListCmd(flags *rootFlags) *cobra.Command {
 	var chat string

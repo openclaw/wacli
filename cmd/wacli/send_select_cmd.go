@@ -27,10 +27,6 @@ const (
 	selectResponseInteractive = "interactive_response"
 )
 
-type selectSender interface {
-	SendProtoMessage(ctx context.Context, to types.JID, msg *waProto.Message) (types.MessageID, error)
-}
-
 type selectRequest struct {
 	Label        string
 	ButtonID     string
@@ -98,7 +94,7 @@ func newSendSelectCmd(flags *rootFlags) *cobra.Command {
 
 			a, lk, err := newApp(ctx, flags, true, false)
 			if err != nil {
-				resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{
+				return delegateSendAndPrint(ctx, flags, err, sendDelegateRequest{
 					Kind:           "button_list_select",
 					To:             to,
 					Pick:           pick,
@@ -110,13 +106,6 @@ func newSendSelectCmd(flags *rootFlags) *cobra.Command {
 					Sender:         senderOverride,
 					PostSendWaitMS: durationMillis(postSendWait),
 				})
-				if delegated {
-					if delegateErr != nil {
-						return delegateErr
-					}
-					return writeDelegatedSendOutput(flags, "button_list_select", resp)
-				}
-				return err
 			}
 			defer closeApp(a, lk)
 
@@ -199,7 +188,7 @@ func sendButtonListSelection(ctx context.Context, a *app.App, chat types.JID, ta
 		return selectResult{}, err
 	}
 	sentID, err := runSendOperation(ctx, reconnectForSend(a), func(ctx context.Context) (types.MessageID, error) {
-		return sendSelectProto(ctx, a.WA(), chat, msg)
+		return a.WA().SendProtoMessage(ctx, chat, msg)
 	})
 	if err != nil {
 		return selectResult{}, err
@@ -218,10 +207,6 @@ func sendButtonListSelection(ctx context.Context, a *app.App, chat types.JID, ta
 		res.StoreWarning = storeErr.Error()
 	}
 	return res, nil
-}
-
-func sendSelectProto(ctx context.Context, sender selectSender, to types.JID, msg *waProto.Message) (types.MessageID, error) {
-	return sender.SendProtoMessage(ctx, to, msg)
 }
 
 func loadSelectTargetMessage(ctx context.Context, a *app.App, chat types.JID, msgID string) (store.Message, string, error) {
