@@ -92,7 +92,7 @@ func (d *DB) GetPoll(chatJID, msgID string) (Poll, error) {
 	if err != nil {
 		return Poll{}, err
 	}
-	return pollFromGetRow(row)
+	return pollFromRow(row)
 }
 
 // FindPollByMsgID returns the most recent poll matching the given msg_id
@@ -108,7 +108,7 @@ func (d *DB) FindPollByMsgID(msgID string) (Poll, error) {
 	if err != nil {
 		return Poll{}, err
 	}
-	return pollFromFindRow(row)
+	return pollFromRow(storedb.GetPollRow(row))
 }
 
 // ListPolls returns polls ordered most-recent-first.
@@ -116,42 +116,37 @@ func (d *DB) ListPolls(filter PollListFilter) ([]Poll, error) {
 	if d == nil {
 		return nil, fmt.Errorf("nil db")
 	}
+	ids := filter.ChatJIDs
+	if len(ids) == 0 {
+		ids = []string{filter.ChatJID}
+	}
+	chatJIDs := uniqueNonEmptyStrings(ids)
+	if len(chatJIDs) <= 1 {
+		var chat string
+		if len(chatJIDs) == 1 {
+			chat = chatJIDs[0]
+		}
+		rows, err := d.q.ListPolls(storeCtx(), storedb.ListPollsParams{
+			Column1: chat,
+			ChatJid: chat,
+			Limit:   int64(limitOrAll(filter.Limit)),
+			Offset:  int64(filter.Offset),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("query polls: %w", err)
+		}
+		return pollsFromRows(rows)
+	}
+
 	q := `SELECT p.chat_jid, p.msg_id, COALESCE(p.sender_jid,''), p.question, p.options_json, p.selectable_count, p.created_ts
 	      FROM polls p
 	      LEFT JOIN messages m ON m.chat_jid = p.chat_jid AND m.msg_id = p.msg_id
 	      WHERE (m.msg_id IS NULL OR m.deleted_at IS NULL)
 	        AND NOT EXISTS (SELECT 1 FROM message_payload_purges x WHERE x.chat_jid = p.chat_jid AND x.msg_id = p.msg_id)`
 	args := []any{}
-	chatJIDs := cleanPollFilterChatJIDs(filter)
-	switch {
-	case len(chatJIDs) == 1:
-		rows, err := d.q.ListPolls(storeCtx(), storedb.ListPollsParams{
-			Column1: chatJIDs[0],
-			ChatJid: chatJIDs[0],
-			Limit:   int64(limitOrAll(filter.Limit)),
-			Offset:  int64(filter.Offset),
-		})
-		if err != nil {
-			return nil, fmt.Errorf("query polls: %w", err)
-		}
-		return pollsFromRows(rows)
-	case len(chatJIDs) > 1:
-		q += " AND p.chat_jid IN (?" + strings.Repeat(",?", len(chatJIDs)-1) + ")"
-		for _, chatJID := range chatJIDs {
-			args = append(args, chatJID)
-		}
-	}
-	if len(chatJIDs) == 0 {
-		rows, err := d.q.ListPolls(storeCtx(), storedb.ListPollsParams{
-			Column1: "",
-			ChatJid: "",
-			Limit:   int64(limitOrAll(filter.Limit)),
-			Offset:  int64(filter.Offset),
-		})
-		if err != nil {
-			return nil, fmt.Errorf("query polls: %w", err)
-		}
-		return pollsFromRows(rows)
+	q += " AND p.chat_jid IN (?" + strings.Repeat(",?", len(chatJIDs)-1) + ")"
+	for _, chatJID := range chatJIDs {
+		args = append(args, chatJID)
 	}
 	q += " ORDER BY p.created_ts DESC, p.msg_id DESC"
 	if filter.Limit > 0 {
@@ -170,21 +165,13 @@ func (d *DB) ListPolls(filter PollListFilter) ([]Poll, error) {
 
 	var out []Poll
 	for rows.Next() {
-		var (
-			p          Poll
-			optsRaw    string
-			createdTS  int64
-			selectable int64
-		)
-		if err := rows.Scan(&p.ChatJID, &p.MsgID, &p.SenderJID, &p.Question, &optsRaw, &selectable, &createdTS); err != nil {
+		var row storedb.GetPollRow
+		if err := rows.Scan(&row.ChatJid, &row.MsgID, &row.SenderJid, &row.Question, &row.OptionsJson, &row.SelectableCount, &row.CreatedTs); err != nil {
 			return nil, fmt.Errorf("scan poll: %w", err)
 		}
-		p.SelectableCount = uint32(selectable)
-		p.CreatedAt = time.Unix(createdTS, 0).UTC()
-		if optsRaw != "" {
-			if err := json.Unmarshal([]byte(optsRaw), &p.Options); err != nil {
-				return nil, fmt.Errorf("unmarshal options: %w", err)
-			}
+		p, err := pollFromRow(row)
+		if err != nil {
+			return nil, err
 		}
 		out = append(out, p)
 	}
@@ -192,27 +179,6 @@ func (d *DB) ListPolls(filter PollListFilter) ([]Poll, error) {
 		return nil, err
 	}
 	return out, nil
-}
-
-func cleanPollFilterChatJIDs(filter PollListFilter) []string {
-	candidates := filter.ChatJIDs
-	if len(candidates) == 0 && strings.TrimSpace(filter.ChatJID) != "" {
-		candidates = []string{filter.ChatJID}
-	}
-	out := make([]string, 0, len(candidates))
-	seen := make(map[string]struct{}, len(candidates))
-	for _, chatJID := range candidates {
-		chatJID = strings.TrimSpace(chatJID)
-		if chatJID == "" {
-			continue
-		}
-		if _, ok := seen[chatJID]; ok {
-			continue
-		}
-		seen[chatJID] = struct{}{}
-		out = append(out, chatJID)
-	}
-	return out
 }
 
 // UpsertPollVote replaces the vote row for (chat, poll, voter).
@@ -304,7 +270,7 @@ func (d *DB) DeletePoll(chatJID, msgID string) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer tx.Rollback()
 
 	q := d.q.WithTx(tx)
 	ctx := storeCtx()
@@ -324,18 +290,10 @@ func limitOrAll(limit int) int {
 	return 1_000_000_000
 }
 
-func pollFromGetRow(row storedb.GetPollRow) (Poll, error) {
-	return pollFromScalars(row.ChatJid, row.MsgID, row.SenderJid, row.Question, row.OptionsJson, row.SelectableCount, row.CreatedTs)
-}
-
-func pollFromFindRow(row storedb.FindPollByMsgIDRow) (Poll, error) {
-	return pollFromScalars(row.ChatJid, row.MsgID, row.SenderJid, row.Question, row.OptionsJson, row.SelectableCount, row.CreatedTs)
-}
-
 func pollsFromRows(rows []storedb.ListPollsRow) ([]Poll, error) {
 	out := make([]Poll, 0, len(rows))
 	for _, row := range rows {
-		p, err := pollFromScalars(row.ChatJid, row.MsgID, row.SenderJid, row.Question, row.OptionsJson, row.SelectableCount, row.CreatedTs)
+		p, err := pollFromRow(storedb.GetPollRow(row))
 		if err != nil {
 			return nil, err
 		}
@@ -344,17 +302,17 @@ func pollsFromRows(rows []storedb.ListPollsRow) ([]Poll, error) {
 	return out, nil
 }
 
-func pollFromScalars(chatJID, msgID, senderJID, question, optsRaw string, selectable, createdTS int64) (Poll, error) {
+func pollFromRow(row storedb.GetPollRow) (Poll, error) {
 	p := Poll{
-		ChatJID:         chatJID,
-		MsgID:           msgID,
-		SenderJID:       senderJID,
-		Question:        question,
-		SelectableCount: uint32(selectable),
-		CreatedAt:       time.Unix(createdTS, 0).UTC(),
+		ChatJID:         row.ChatJid,
+		MsgID:           row.MsgID,
+		SenderJID:       row.SenderJid,
+		Question:        row.Question,
+		SelectableCount: uint32(row.SelectableCount),
+		CreatedAt:       time.Unix(row.CreatedTs, 0).UTC(),
 	}
-	if optsRaw != "" {
-		if err := json.Unmarshal([]byte(optsRaw), &p.Options); err != nil {
+	if row.OptionsJson != "" {
+		if err := json.Unmarshal([]byte(row.OptionsJson), &p.Options); err != nil {
 			return Poll{}, fmt.Errorf("unmarshal options: %w", err)
 		}
 	}
