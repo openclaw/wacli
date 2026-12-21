@@ -96,9 +96,16 @@ func TestListChatsOlderThan(t *testing.T) {
 	seedChatMessage(t, db, "old@s.whatsapp.net", "dm", now.AddDate(0, 0, -200))
 	seedChatMessage(t, db, "recent@s.whatsapp.net", "dm", now.AddDate(0, 0, -30))
 
+	if err := db.SetChatUnreadCount("old@s.whatsapp.net", 4); err != nil {
+		t.Fatal(err)
+	}
 	chats, err := db.ListChatsOlderThan(180)
 	if err != nil || len(chats) != 1 || chats[0].JID != "old@s.whatsapp.net" {
 		t.Fatalf("ListChatsOlderThan = %v, %v, want only the old chat", chats, err)
+	}
+	want, err := db.GetChat("old@s.whatsapp.net")
+	if err != nil || chats[0] != want {
+		t.Fatalf("old chat = %+v, GetChat = %+v, %v", chats[0], want, err)
 	}
 }
 
@@ -317,6 +324,12 @@ func TestListPrunableGroupsHonorsAgeAndIncludeActive(t *testing.T) {
 		got := make([]string, len(groups))
 		for i, g := range groups {
 			got[i] = g.JID
+			if g.OwnerJID != "owner@s.whatsapp.net" || g.CreatedAt.Unix() != created.Unix() {
+				t.Errorf("lost group metadata: %+v", g)
+			}
+			if g.JID == "old-left@g.us" && g.LeftAt.Unix() != oldLeft.Unix() {
+				t.Errorf("left time = %v, want %v", g.LeftAt, oldLeft)
+			}
 		}
 		slices.Sort(got)
 		if !slices.Equal(got, tc.want) {
