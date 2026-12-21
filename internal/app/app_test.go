@@ -177,6 +177,14 @@ func newTestApp(t *testing.T) *App {
 	return a
 }
 
+func newFakeSyncApp(t *testing.T) (*App, *fakeWA) {
+	t.Helper()
+	a := newTestApp(t)
+	f := newFakeWA()
+	a.wa = f
+	return a, f
+}
+
 func writeSessionContact(t *testing.T, path, jid, redacted string) {
 	t.Helper()
 	db, err := sql.Open("sqlite3", path)
