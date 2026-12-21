@@ -36,18 +36,11 @@ func newChannelsListCmd(flags *rootFlags) *cobra.Command {
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
 
-			a, lk, err := newApp(ctx, flags, true, false)
+			a, lk, err := openLiveApp(ctx, flags)
 			if err != nil {
 				return err
 			}
 			defer closeApp(a, lk)
-
-			if err := a.EnsureAuthed(ctx); err != nil {
-				return err
-			}
-			if err := a.Connect(ctx, false, nil); err != nil {
-				return err
-			}
 
 			list, err := a.WA().GetSubscribedNewsletters(ctx)
 			if err != nil {
@@ -97,18 +90,11 @@ func newChannelsInfoCmd(flags *rootFlags) *cobra.Command {
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
 
-			a, lk, err := newApp(ctx, flags, true, false)
+			a, lk, err := openLiveApp(ctx, flags)
 			if err != nil {
 				return err
 			}
 			defer closeApp(a, lk)
-
-			if err := a.EnsureAuthed(ctx); err != nil {
-				return err
-			}
-			if err := a.Connect(ctx, false, nil); err != nil {
-				return err
-			}
 
 			jid, err := parseChannelJID(jidStr)
 			if err != nil {
@@ -162,18 +148,11 @@ func newChannelsJoinCmd(flags *rootFlags) *cobra.Command {
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
 
-			a, lk, err := newApp(ctx, flags, true, false)
+			a, lk, err := openLiveApp(ctx, flags)
 			if err != nil {
 				return err
 			}
 			defer closeApp(a, lk)
-
-			if err := a.EnsureAuthed(ctx); err != nil {
-				return err
-			}
-			if err := a.Connect(ctx, false, nil); err != nil {
-				return err
-			}
 
 			meta, err := a.WA().GetNewsletterInfoWithInvite(ctx, strings.TrimSpace(invite))
 			if err != nil {
@@ -216,18 +195,11 @@ func newChannelsLeaveCmd(flags *rootFlags) *cobra.Command {
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
 
-			a, lk, err := newApp(ctx, flags, true, false)
+			a, lk, err := openLiveApp(ctx, flags)
 			if err != nil {
 				return err
 			}
 			defer closeApp(a, lk)
-
-			if err := a.EnsureAuthed(ctx); err != nil {
-				return err
-			}
-			if err := a.Connect(ctx, false, nil); err != nil {
-				return err
-			}
 
 			jid, err := parseChannelJID(jidStr)
 			if err != nil {

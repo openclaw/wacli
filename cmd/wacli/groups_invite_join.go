@@ -24,32 +24,16 @@ func newGroupsInviteLinkCmd(flags *rootFlags) *cobra.Command {
 		Use:   "link",
 		Short: "Get or revoke invite links",
 	}
-	cmd.AddCommand(newGroupsInviteLinkGetCmd(flags))
-	cmd.AddCommand(newGroupsInviteLinkRevokeCmd(flags))
+	cmd.AddCommand(newGroupsInviteActionCmd(flags, "get", "Get invite link", false))
+	cmd.AddCommand(newGroupsInviteActionCmd(flags, "revoke", "Revoke/reset invite link", true))
 	return cmd
 }
 
-func newGroupsInviteLinkGetCmd(flags *rootFlags) *cobra.Command {
+func newGroupsInviteActionCmd(flags *rootFlags, use, short string, reset bool) *cobra.Command {
 	var jidStr string
 	cmd := &cobra.Command{
-		Use:   "get",
-		Short: "Get invite link",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if strings.TrimSpace(jidStr) == "" {
-				return fmt.Errorf("--jid is required")
-			}
-			return runGroupsInviteLink(flags, jidStr, false)
-		},
-	}
-	cmd.Flags().StringVar(&jidStr, "jid", "", "group JID (…@g.us)")
-	return cmd
-}
-
-func newGroupsInviteLinkRevokeCmd(flags *rootFlags) *cobra.Command {
-	var jidStr string
-	cmd := &cobra.Command{
-		Use:   "revoke",
-		Short: "Revoke/reset invite link",
+		Use:   use,
+		Short: short,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if strings.TrimSpace(jidStr) == "" {
 				return fmt.Errorf("--jid is required")
@@ -57,52 +41,42 @@ func newGroupsInviteLinkRevokeCmd(flags *rootFlags) *cobra.Command {
 			if err := flags.requireWritable(); err != nil {
 				return err
 			}
-			return runGroupsInviteLink(flags, jidStr, true)
+			gjid, err := parseGroupJID(jidStr)
+			if err != nil {
+				return err
+			}
+			ctx, cancel := withTimeout(context.Background(), flags)
+			defer cancel()
+
+			a, lk, err := newApp(ctx, flags, true, false)
+			if err != nil {
+				resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{
+					Kind:             groupInviteLinkKind,
+					To:               gjid.String(),
+					GroupResetInvite: reset,
+				})
+				if delegated {
+					if delegateErr != nil {
+						return explainGroupDelegateError(delegateErr, groupInviteLinkKind, "groups invite link")
+					}
+					return writeGroupInviteLinkResult(flags, resp.To, resp.Link, reset)
+				}
+				return err
+			}
+			defer closeApp(a, lk)
+
+			if err := connectAuthenticated(ctx, a); err != nil {
+				return err
+			}
+			link, err := a.WA().GetGroupInviteLink(ctx, gjid, reset)
+			if err != nil {
+				return err
+			}
+			return writeGroupInviteLinkResult(flags, gjid.String(), link, reset)
 		},
 	}
 	cmd.Flags().StringVar(&jidStr, "jid", "", "group JID (…@g.us)")
 	return cmd
-}
-
-func runGroupsInviteLink(flags *rootFlags, jidStr string, reset bool) error {
-	if err := flags.requireWritable(); err != nil {
-		return err
-	}
-	gjid, err := parseGroupJID(jidStr)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := withTimeout(context.Background(), flags)
-	defer cancel()
-
-	a, lk, err := newApp(ctx, flags, true, false)
-	if err != nil {
-		resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{
-			Kind:             groupInviteLinkKind,
-			To:               gjid.String(),
-			GroupResetInvite: reset,
-		})
-		if delegated {
-			if delegateErr != nil {
-				return explainGroupDelegateError(delegateErr, groupInviteLinkKind, "groups invite link")
-			}
-			return writeGroupInviteLinkResult(flags, resp.To, resp.Link, reset)
-		}
-		return err
-	}
-	defer closeApp(a, lk)
-
-	if err := a.EnsureAuthed(ctx); err != nil {
-		return err
-	}
-	if err := a.Connect(ctx, false, nil); err != nil {
-		return err
-	}
-	link, err := a.WA().GetGroupInviteLink(ctx, gjid, reset)
-	if err != nil {
-		return err
-	}
-	return writeGroupInviteLinkResult(flags, gjid.String(), link, reset)
 }
 
 func newGroupsJoinCmd(flags *rootFlags) *cobra.Command {
@@ -120,25 +94,16 @@ func newGroupsJoinCmd(flags *rootFlags) *cobra.Command {
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
 
-			a, lk, err := newApp(ctx, flags, true, false)
+			a, lk, err := openLiveApp(ctx, flags)
 			if err != nil {
 				return err
 			}
 			defer closeApp(a, lk)
-
-			if err := a.EnsureAuthed(ctx); err != nil {
-				return err
-			}
-			if err := a.Connect(ctx, false, nil); err != nil {
-				return err
-			}
 			jid, err := a.WA().JoinGroupWithLink(ctx, code)
 			if err != nil {
 				return err
 			}
-			if info, err := a.WA().GetGroupInfo(ctx, jid); err == nil && info != nil {
-				_ = persistGroupInfo(ctx, a.DB(), a.WA(), info)
-			}
+			refreshGroupAfterChange(ctx, a, jid)
 			if flags.asJSON {
 				return out.WriteJSON(os.Stdout, map[string]any{"jid": jid.String(), "joined": true})
 			}
