@@ -16,7 +16,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const sourceVersion = "0.28.0"
+const sourceVersion = "0.29.0"
 
 var version string
 
