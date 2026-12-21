@@ -503,6 +503,14 @@ func migrateLIDMessagesToPN(tx *sql.Tx, lidJID, pnJID string) error {
 		return fmt.Errorf("preserve purged lid message tombstones: %w", err)
 	}
 
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO hd_media_parents(message_rowid,parent_id,association_type)
+ SELECT dest.rowid,hd.parent_id,hd.association_type FROM hd_media_parents hd
+ JOIN messages src ON src.rowid=hd.message_rowid
+ JOIN messages dest ON dest.chat_jid=? AND dest.msg_id=src.msg_id AND dest.media_type=src.media_type
+ WHERE src.chat_jid=? AND dest.deleted_at IS NULL AND dest.payload_purged_at IS NULL
+ AND dest.revoked=0 AND dest.deleted_for_me=0`, pnJID, lidJID); err != nil {
+		return err
+	}
 	if err := migrateMentionIdentity(tx, lidJID, pnJID, selectedMentions); err != nil {
 		return err
 	}

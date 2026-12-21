@@ -626,6 +626,42 @@ func (a *App) handleStarEvent(ctx context.Context, evt *events.Star) error {
 	return nil
 }
 
+func (a *App) validateHDParent(ctx context.Context, pm *wa.ParsedMessage) {
+	key := pm.HDParentKey
+	if key == nil {
+		return
+	}
+	pm.HDParentKey = nil
+	if !a.messageKeyChatMatches(ctx, pm.Chat, pm.FromMe, key) || !a.hdAuthorMatches(ctx, pm, key.GetParticipant()) {
+		pm.ParentMsgID, pm.AssociationType = "", ""
+	}
+}
+
+func (a *App) hdAuthorMatches(ctx context.Context, pm *wa.ParsedMessage, participant string) bool {
+	if participant == "" {
+		return true
+	}
+	author, err := types.ParseJID(participant)
+	if err != nil || author.User == "" || (author.Server != types.DefaultUserServer && author.Server != types.HiddenUserServer) {
+		return false
+	}
+	if pm.FromMe {
+		for _, own := range a.linkedIdentities() {
+			if a.sameCanonicalIdentity(ctx, own, author) {
+				return true
+			}
+		}
+		return false
+	}
+	sender, err := types.ParseJID(pm.SenderJID)
+	if pm.SenderJID == "" && (pm.Chat.Server == types.DefaultUserServer || pm.Chat.Server == types.HiddenUserServer) {
+		sender = pm.Chat
+	} else if err != nil || sender.Server == types.GroupServer {
+		return false
+	}
+	return a.sameCanonicalIdentity(ctx, sender, author)
+}
+
 func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *events.Message, messagesStored *atomic.Int64, enqueueMedia func(string, string), enqueueWebhook func(wa.ParsedMessage), limits ...*syncStorageLimits) {
 	if historySyncNotificationFromMessage(v) != nil {
 		return
@@ -637,6 +673,9 @@ func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *ev
 		return
 	}
 	pm := wa.ParseLiveMessage(v)
+	if v.Message.GetEncCommentMessage() != nil {
+		a.decryptComment(ctx, &pm, v)
+	}
 	if pm.ReactionToID != "" && pm.ReactionEmoji == "" && v.Message != nil && v.Message.GetEncReactionMessage() != nil {
 		a.decryptEncryptedReaction(ctx, &pm, v)
 	}
@@ -649,6 +688,7 @@ func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *ev
 			return
 		}
 	}
+	a.validateHDParent(ctx, &pm)
 	incrementUnread := a.shouldIncrementLiveUnread(ctx, pm)
 	storeOptions := messageStoreOptions{archiveIncoming: incrementUnread && !pm.Edited && !archiveDisabled, archiveObservedMS: observedArchiveMS, archiveSettingObservedMS: observedSettingMS}
 	stored := false
@@ -770,7 +810,21 @@ func (w *historyUnhandledPayloadWarnings) flush(a *App) {
 func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events.HistorySync, messagesStored, lastEvent *atomic.Int64, enqueueMedia func(string, string), limits ...*syncStorageLimits) {
 	var unhandledWarnings historyUnhandledPayloadWarnings
 	defer unhandledWarnings.flush(a)
-	a.emitOrPrint("history_sync", map[string]any{"conversations": len(v.Data.Conversations)}, "\nProcessing history sync (%d conversations)...\n", len(v.Data.Conversations))
+	fields := map[string]any{"conversations": len(v.Data.Conversations)}
+	detail := fmt.Sprintf("%d conversations", len(v.Data.Conversations))
+	if v.Data.SyncType != nil {
+		fields["sync_type"] = v.Data.GetSyncType().String()
+		detail += ", type " + v.Data.GetSyncType().String()
+	}
+	if v.Data.ChunkOrder != nil {
+		fields["chunk_order"] = v.Data.GetChunkOrder()
+		detail += fmt.Sprintf(", chunk %d", v.Data.GetChunkOrder())
+	}
+	if v.Data.Progress != nil {
+		fields["progress"] = v.Data.GetProgress()
+		detail += fmt.Sprintf(", progress %d", v.Data.GetProgress())
+	}
+	a.emitOrPrint("history_sync", fields, "\nProcessing history sync (%s)...\n", detail)
 	a.storeHistoryCallLogRecords(ctx, v, lastEvent)
 	for _, conv := range v.Data.Conversations {
 		lastEvent.Store(nowUTC().UnixNano())
@@ -814,6 +868,23 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 				}
 				pm = wa.ParseLiveMessage(evt)
 			}
+			if unwrapped.Message.GetEncCommentMessage() != nil {
+				evt, err := a.wa.ParseWebMessage(pm.Chat, m.Message)
+				if err != nil {
+					pm.UnhandledPayload = "encCommentMessage:parse_failed"
+				} else {
+					// For outgoing group history with no explicit author, ParseWebMessage
+					// supplies a phone JID but EncryptComment used the device LID.
+					if pm.FromMe && m.Message.GetOriginalSelfAuthorUserJIDString() == "" {
+						if lid, err := types.ParseJID(a.wa.LinkedLID()); err == nil && lid.Server == types.HiddenUserServer {
+							evt.Info.Sender = lid.ToNonAD()
+						}
+					}
+					// History can omit the group participant for our own messages.
+					pm.SenderJID = evt.Info.Sender.String()
+					a.decryptComment(ctx, &pm, evt)
+				}
+			}
 			var pollEvt *events.Message
 			if normalized, evt, ok := a.normalizeHistoryPollMessage(pm, m.Message); ok {
 				pm = normalized
@@ -831,9 +902,8 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 					a.decryptEncryptedReaction(ctx, &pm, evt)
 				}
 			}
-			storedPM := pm
-			storedPM.UnhandledPayload = ""
-			if err := a.storeParsedMessageForSync(ctx, storedPM, messageStoreOptions{skipOwnReadMark: true}, limits...); err == nil {
+			a.validateHDParent(ctx, &pm)
+			if err := a.storeParsedMessageForSync(ctx, pm, messageStoreOptions{skipOwnReadMark: true, historySync: true}, limits...); err == nil {
 				unhandledWarnings.observe(a, pm)
 				a.emitSyncProgress(messagesStored.Add(1))
 				if pm.Poll != nil || pm.PollAdd != nil || pm.PollVote != nil {

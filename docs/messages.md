@@ -137,6 +137,9 @@ wacli --read-only --json messages list --sender "Ada" --limit 100
 - `--type` accepts `text`, `image`, `video`, `audio`, or `document`. Round video notes are stored as `video`.
 - Shared WhatsApp contact cards are stored as searchable text with contact names and phone numbers when WhatsApp includes a vCard payload, including iPhone cards that group properties as `item1.TEL` and `item1.FN`.
 - Rich responses (including Meta AI text replies) retain visible text from the unified response, with legacy submessages as a fallback. Thinking-status and internal metadata text are excluded. Existing placeholders need message re-delivery or history re-ingestion; this does not change edit identity or protocol-event retention.
+- HD photo and video uploads remain separate rows. Once a matching standard copy from the same sender is present in the chat, the HD row and new webhooks carry `ParentMsgID` and `AssociationType` (`HD_IMAGE_DUAL_UPLOAD` or `HD_VIDEO_DUAL_UPLOAD`). Resolve the parent within the same chat. Older rows need redelivery to acquire the link.
+- Shared group history bundles appear as `group-history` media. Use `media download --chat JID --id MSG_ID` to save the bundle. The companion notice has no attachment. Downloading a bundle does not import the messages it contains.
+- Encrypted announcement replies use the original message secret when available. The reply keeps its own identity and references the announcement. If the secret is missing or decoding fails, the unreadable diagnostic records `encCommentMessage:missing_secret` or `encCommentMessage:decrypt_failed` without payload content.
 - Associated-child and group-status-mention wrappers retain their inner text, media, and reply context. Group invitations expose their caption, with the group name as a fallback. These parser fixes apply on re-ingestion; they cannot recover absent payloads or missing decryption keys.
 - History sync unwraps disappearing-message, view-once, and document-with-caption envelopes the same way live messages are unwrapped, so their text, media, and reply context are stored instead of `(message)`.
 - Business templates, interactive messages, and legacy button messages retain document, image, and video header attachments alongside their body text and buttons. These attachments use the normal media download and backfill commands. Previously stored text-only rows need message re-delivery or history re-ingestion to recover missing attachment metadata; the original payload is not retained locally.
@@ -152,7 +155,7 @@ Malformed receipt entries are skipped while valid entries in the same batch are 
 
 Some group receipts arrive without naming the message they report on. They are skipped with a single `message_receipt_unattributed` warning per sync and do not hold back freshness: no message can be identified from those entries. Malformed chat or sender identities and storage errors still suppress freshness.
 
-`messages show` reports the same two counts, and an identity migration from a `@lid` chat to its phone number carries the reports with their messages, counting a recipient that reported under both identities once.
+`messages show` reports the same two counts plus `Receipts`: each recipient's name, JID, furthest state (`delivered`, `read` or `played`) and when they reported it, so you can see who in a group has read a message. A member with no row has reported nothing yet. An identity migration from a `@lid` chat to its phone number carries the reports with their messages, counting a recipient that reported under both identities once.
 
 Only reports that arrive while `sync` is connected are kept: WhatsApp announces each one once and does not repeat it. Messages sent before a store started keeping them, or while nothing was connected, stay at zero on both counts, which means "sent, nothing reported" rather than "not delivered". Your own notes chat receives no report at all, since the only recipient is the account itself. Reports about incoming messages are not kept: they say nothing about your own.
 
@@ -217,6 +220,8 @@ wacli messages forward --chat 1234567890@s.whatsapp.net --id ABC123 --to "Family
 Raw message text, captions, and explicit edits retain their original whitespace in stored records and JSON output. Human display text remains normalized. Content trimmed by an older version cannot be reconstructed from the local store alone.
 
 ## Unreadable-message diagnostics
+
+Newly imported history rows retain diagnostics without replacing a previous observation or renewing its retention window. The warning limit affects terminal output only.
 
 Newly observed unreadable events and unhandled payloads can add a `diagnostic`
 object to read-only message JSON: `kind`, `detail`, and `observed_at` (Unix

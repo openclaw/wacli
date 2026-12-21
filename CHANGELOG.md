@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Messages: link HD image and video uploads to the standard copy in local results and webhooks. Thanks @greenido (#613).
+- Messages: show each recipient’s delivery and read state on outgoing messages. Thanks @brandon-julio-t (#632, #633).
+- Sync: show the history type, chunk and progress when reported by the phone. Thanks @nicolasbiondic and @leorsw (#640, #611).
+- Sync: keep unreadable-message diagnostics on history import without extending their retention on replay. Thanks @brandon-julio-t (#644, #645).
+- Sync: retain shared group history bundles for download and label the accompanying notice. Thanks @brandon-julio-t (#651, #652).
+- Sync: read encrypted community replies when the original message secret is available and diagnose missing or unreadable replies. Thanks @espetro (#653).
+- Send: preserve the quoted message and sender locally for sticker replies. Thanks @ViaxCo (#650).
+
 - Auth: clear confirmed revoked sessions offline without losing the archive, reject revoked authentication results, and stop rejected phone-code waits and identify phone pairing timeouts. Thanks @bpdhuyve and @Alfredao (#617, #636).
 - Send: resolve direct-chat reaction ownership from local history in direct and delegated sends; warn when the target is absent. Thanks @brandon-julio-t (#618, #619).
 - Dependencies: refresh WhatsApp, networking, SQLite and SQL tooling modules plus pnpm and Node after the 48-hour cooldown; build with Go 1.27.5 while retaining the Go 1.27.0 and Node 24 minimums.

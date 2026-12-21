@@ -138,3 +138,29 @@ func TestDiagnosticIdentityDoesNotReclassifyReadableMessage(t *testing.T) {
 		t.Fatalf("readable reclassified: %+v %v", m, err)
 	}
 }
+
+func TestHistoryReplayDoesNotRestoreEvictedDiagnostic(t *testing.T) {
+	d := openTestDB(t)
+	const chat = "123@s.whatsapp.net"
+	if err := d.UpsertChatMetadata(chat, "dm", "Test"); err != nil {
+		t.Fatal(err)
+	}
+	p := UpsertMessageParams{ChatJID: chat, MsgID: "unreadable", DisplayText: "(message)", Timestamp: time.Unix(1, 0), HistoryDiagnostic: "unsupported"}
+	if err := d.UpsertMessage(p); err != nil {
+		t.Fatal(err)
+	}
+	row, err := d.GetMessage(chat, p.MsgID)
+	if err != nil || row.Diagnostic == nil {
+		t.Fatalf("missing initial diagnostic %v", err)
+	}
+	if _, err := d.sql.Exec(`DELETE FROM message_diagnostics`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.UpsertMessage(p); err != nil {
+		t.Fatal(err)
+	}
+	row, err = d.GetMessage(chat, p.MsgID)
+	if err != nil || row.Diagnostic != nil {
+		t.Fatalf("replay restored diagnostic %+v, %v", row.Diagnostic, err)
+	}
+}

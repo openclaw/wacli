@@ -81,15 +81,11 @@ func resolveMessageSenderNamesInView(ctx context.Context, a *app.App, db *store.
 	return withQuotes(ctx, a, db, resolveSenderNamesInView(ctx, a, db, msgs))
 }
 
-// withQuotes fills each reply's quote, for every view and --json alike: sync
-// stored the quote without its author, and a media message as its placeholder
-// alone ("> Sent image"). Who wrote the quoted message and what it says come
-// from the original in the store ("me" for the account's own; a media
-// message's caption, a document's file name); without it, the quote sync
-// stored and the quoted sender's name (a contact's, else the number).
-func withQuotes(ctx context.Context, a *app.App, db *store.DB, msgs []store.Message) []store.Message {
+// jidNamer names a chat member as the archive knows them: a contact's alias or
+// name, else the number. Lookups are cached per call.
+func jidNamer(ctx context.Context, a *app.App, db *store.DB) func(string) string {
 	names := map[string]string{}
-	name := func(jid string) string {
+	return func(jid string) string {
 		jid = strings.TrimSpace(jid)
 		if n, ok := names[jid]; ok || jid == "" {
 			return n
@@ -106,6 +102,16 @@ func withQuotes(ctx context.Context, a *app.App, db *store.DB, msgs []store.Mess
 		names[jid] = n
 		return n
 	}
+}
+
+// withQuotes fills each reply's quote, for every view and --json alike: sync
+// stored the quote without its author, and a media message as its placeholder
+// alone ("> Sent image"). Who wrote the quoted message and what it says come
+// from the original in the store ("me" for the account's own; a media
+// message's caption, a document's file name); without it, the quote sync
+// stored and the quoted sender's name (a contact's, else the number).
+func withQuotes(ctx context.Context, a *app.App, db *store.DB, msgs []store.Message) []store.Message {
+	name := jidNamer(ctx, a, db)
 	for i := range msgs {
 		m := &msgs[i]
 		if m.Revoked || m.DeletedForMe {
@@ -215,11 +221,12 @@ func getMessageByChatFilter(db *store.DB, chatJIDs []string, id string) (store.M
 	for _, chatJID := range chatJIDs {
 		m, err := db.GetMessage(chatJID, id)
 		if err == nil {
-			// GetMessage reads its own columns, so the delivery state has to be
-			// filled in here for `show` to agree with `list`.
-			if counts, cerr := db.MessageReceipts(m.ChatJID, m.MsgID); cerr == nil {
-				m.DeliveredTo = counts.Delivered
-				m.ReadBy = counts.Read
+			if m.FromMe {
+				receipts, err := db.MessageReceipts(m.ChatJID, m.MsgID)
+				if err != nil {
+					return store.Message{}, err
+				}
+				m.DeliveredTo, m.ReadBy, m.Receipts = receipts.Delivered, receipts.Read, receipts.Recipients
 			}
 			return m, nil
 		}

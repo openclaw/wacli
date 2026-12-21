@@ -74,7 +74,10 @@ type PollAddOptionRef struct {
 }
 
 type ParsedMessage struct {
-	MemberLabel      *waE2E.MemberLabel `json:"-"`
+	HDParentKey      *waProto.MessageKey `json:"-"`
+	ParentMsgID      string              `json:",omitempty"`
+	AssociationType  string              `json:",omitempty"`
+	MemberLabel      *waE2E.MemberLabel  `json:"-"`
 	MentionedJIDs    []string
 	Chat             types.JID
 	ID               string
@@ -249,7 +252,9 @@ func extractWAProto(m *waProto.Message, pm *ParsedMessage) *waProto.Message {
 		return m
 	}
 	if inner := contentWrapper(m); inner != nil {
-		return extractWAProto(inner, pm)
+		leaf := extractWAProto(inner, pm)
+		extractHDParent(m, pm)
+		return leaf
 	}
 	if comment := m.GetCommentMessage(); comment.GetMessage() != nil {
 		leaf := extractWAProto(comment.GetMessage(), pm)
@@ -270,6 +275,7 @@ func extractWAProto(m *waProto.Message, pm *ParsedMessage) *waProto.Message {
 	extractReaction(m, pm)
 	extractPlainText(m, pm)
 	extractMedia(m, pm)
+	extractHDParent(m, pm)
 	extractLocation(m, pm)
 	extractContactText(m, pm)
 	extractBusinessText(m, pm)

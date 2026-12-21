@@ -85,6 +85,8 @@ func MediaTypeFromString(mediaType string) (whatsmeow.MediaType, error) {
 		return whatsmeow.MediaVideo, nil
 	case "audio":
 		return whatsmeow.MediaAudio, nil
+	case "group-history":
+		return whatsmeow.MediaGroupHistory, nil
 	case "document":
 		return whatsmeow.MediaDocument, nil
 	case "sticker":
@@ -304,6 +306,8 @@ func directMediaMMSType(mediaType whatsmeow.MediaType) string {
 		return "audio"
 	case whatsmeow.MediaVideo:
 		return "video"
+	case whatsmeow.MediaGroupHistory:
+		return "group-history"
 	case whatsmeow.MediaDocument:
 		return "document"
 	default:

@@ -46,7 +46,7 @@ func (a *App) secretEditSenderMatches(ctx context.Context, evt *events.Message, 
 	return a.sameCanonicalIdentity(ctx, evt.Info.Sender, originalSender)
 }
 
-func (a *App) secretEditChatMatches(ctx context.Context, evt *events.Message, target *waCommon.MessageKey) bool {
+func (a *App) messageKeyChatMatches(ctx context.Context, chat types.JID, fromMe bool, target *waCommon.MessageKey) bool {
 	targetChatRaw := strings.TrimSpace(target.GetRemoteJID())
 	if targetChatRaw == "" {
 		return true
@@ -55,13 +55,13 @@ func (a *App) secretEditChatMatches(ctx context.Context, evt *events.Message, ta
 	if err != nil || targetChat.IsEmpty() {
 		return false
 	}
-	if a.sameCanonicalIdentity(ctx, evt.Info.Chat, targetChat) {
+	if a.sameCanonicalIdentity(ctx, chat, targetChat) {
 		return true
 	}
 	// A sender writes its own message's key from its side of a 1:1 chat, so an
-	// incoming edit's fromMe key names this account rather than the sender.
-	if evt.Info.IsFromMe || !target.GetFromMe() ||
-		(evt.Info.Chat.Server != types.DefaultUserServer && evt.Info.Chat.Server != types.HiddenUserServer) {
+	// incoming message's fromMe key names this account rather than the sender.
+	if fromMe || !target.GetFromMe() ||
+		(chat.Server != types.DefaultUserServer && chat.Server != types.HiddenUserServer) {
 		return false
 	}
 	for _, own := range a.linkedIdentities() {
@@ -142,7 +142,7 @@ func (a *App) decryptSecretEdit(ctx context.Context, evt *events.Message) (*even
 		)
 		return nil, false
 	}
-	if !a.secretEditChatMatches(ctx, evt, target) {
+	if !a.messageKeyChatMatches(ctx, evt.Info.Chat, evt.Info.IsFromMe, target) {
 		a.emitWarning(
 			"encrypted_edit_chat_mismatch",
 			fmt.Sprintf("warning: encrypted edit %s target chat does not match the authenticated chat", messageID),
