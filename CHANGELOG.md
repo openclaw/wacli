@@ -2,22 +2,25 @@
 
 ## Unreleased
 
-- Docs: link the GNOME Files companion for sending files and folders. Thanks @mjq2027 (#642).
-- Sync: read webhook signing secrets from a private file with `--webhook-secret-file`. Thanks @ammichael (#614).
-- Messages: replace or remove captions when forwarding images, video, GIFs and documents. Thanks @carlosrve (#655).
-- Messages: pin and unpin stored messages in direct and group chats, including through a running sync. Thanks @brandon-julio-t (#658, #659).
-- Groups: delegate live `groups info` lookups to a running sync without blocking the send queue or overwriting newer roster updates. Thanks @carlosrve (#657).
-- Messages: link HD image and video uploads to the standard copy in local results and webhooks. Thanks @greenido (#613).
-- Messages: show each recipient’s delivery and read state on outgoing messages. Thanks @brandon-julio-t (#632, #633).
-- Sync: show the history type, chunk and progress when reported by the phone. Thanks @nicolasbiondic and @leorsw (#640, #611).
-- Sync: keep unreadable-message diagnostics on history import without extending their retention on replay. Thanks @brandon-julio-t (#644, #645).
-- Sync: retain shared group history bundles for download and label the accompanying notice. Thanks @brandon-julio-t (#651, #652).
-- Sync: read encrypted community replies when the original message secret is available and diagnose missing or unreadable replies. Thanks @espetro (#653).
-- Send: preserve the quoted message and sender locally for sticker replies. Thanks @ViaxCo (#650).
+## 0.29.0 - 2026-12-21
 
+**Highlights:** pin messages in chats and groups, change captions when forwarding media, and see which recipients read your messages. Go 1.27.5 fixes four security vulnerabilities that affect wacli.
+
+- Messages: pin and unpin stored messages in direct and group chats, including through a running sync. Thanks @brandon-julio-t (#658, #659).
+- Messages: replace or remove captions when forwarding images, video, GIFs and documents. Thanks @carlosrve (#655).
+- Messages: show each recipient’s delivery and read state on outgoing messages. Thanks @brandon-julio-t (#632, #633).
+- Sync: read webhook signing secrets from a private file with `--webhook-secret-file`. Thanks @ammichael (#614).
+- Groups: delegate live `groups info` lookups to a running sync without blocking the send queue or overwriting newer roster updates. Thanks @carlosrve (#657).
 - Auth: clear confirmed revoked sessions offline without losing the archive, reject revoked authentication results, and stop rejected phone-code waits and identify phone pairing timeouts. Thanks @bpdhuyve and @Alfredao (#617, #636).
 - Send: resolve direct-chat reaction ownership from local history in direct and delegated sends; warn when the target is absent. Thanks @brandon-julio-t (#618, #619).
+- Sync: read encrypted community replies when the original message secret is available and diagnose missing or unreadable replies. Thanks @espetro (#653).
+- Messages: link HD image and video uploads to the standard copy in local results and webhooks. Thanks @greenido (#613).
+- Send: preserve the quoted message and sender locally for sticker replies. Thanks @ViaxCo (#650).
+- Sync: retain shared group history bundles for download and label the accompanying notice. Thanks @brandon-julio-t (#651, #652).
+- Sync: show the history type, chunk and progress when reported by the phone. Thanks @nicolasbiondic and @leorsw (#640, #611).
+- Sync: keep unreadable-message diagnostics on history import without extending their retention on replay. Thanks @brandon-julio-t (#644, #645).
 - Dependencies: refresh WhatsApp, networking, SQLite and SQL tooling modules plus pnpm and Node after the 48-hour cooldown; build with Go 1.27.5 while retaining the Go 1.27.0 and Node 24 minimums.
+- Docs: link the GNOME Files companion for sending files and folders. Thanks @mjq2027 (#642).
 
 ## 0.28.0 - 2026-12-08
 
