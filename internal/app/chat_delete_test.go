@@ -49,6 +49,8 @@ func deleteChatCalls(f *fakeWA) []fakeDeleteChatCall {
 func TestDeleteChatNamesTheNewestStoredMessageAtOrBeforeThrough(t *testing.T) {
 	a, f := deleteChatTestApp(t)
 	chat := types.JID{User: "15550006666", Server: types.DefaultUserServer}
+	lid := types.JID{User: "200000000000006", Server: types.HiddenUserServer}
+	f.lids[lid] = chat
 	through := time.Date(2026, 3, 4, 10, 0, 0, 0, time.UTC)
 	storeChatMessage(t, a, chat, "theirs", through.Add(-time.Hour), false)
 	storeChatMessage(t, a, chat, "mine", through.Add(-time.Minute), true)
@@ -65,8 +67,8 @@ func TestDeleteChatNamesTheNewestStoredMessageAtOrBeforeThrough(t *testing.T) {
 		t.Fatalf("delete calls = %+v, want one", calls)
 	}
 	call := calls[0]
-	if call.target != chat || !call.lastMsgTS.Equal(through.Add(-time.Minute)) {
-		t.Fatalf("delete call = %+v, want %s through %s", call, chat, through.Add(-time.Minute))
+	if call.target != lid || !call.lastMsgTS.Equal(through.Add(-time.Minute)) {
+		t.Fatalf("delete call = %+v, want %s through %s", call, lid, through.Add(-time.Minute))
 	}
 	if key := call.lastMsgKey; key == nil || key.GetID() != "mine" || !key.GetFromMe() || key.GetRemoteJID() != chat.String() || key.GetParticipant() != "" {
 		t.Fatalf("last message key = %+v, want his own message in %s", call.lastMsgKey, chat)
@@ -147,6 +149,7 @@ func TestDeleteChatRefusesEveryChatButAOneToOne(t *testing.T) {
 func TestDeleteChatWithoutAStoredMessageReachesThroughTheTime(t *testing.T) {
 	a, f := deleteChatTestApp(t)
 	chat := types.JID{User: "15550009999", Server: types.DefaultUserServer}
+	f.lids[types.JID{User: "200000000000009", Server: types.HiddenUserServer}] = chat
 	if err := a.db.UpsertChat(chat.String(), "dm", "Lia Conti", time.Time{}); err != nil {
 		t.Fatalf("UpsertChat: %v", err)
 	}
@@ -214,9 +217,26 @@ func TestDeleteChatOfAPhoneNumberTargetsItsLID(t *testing.T) {
 	}
 }
 
+func TestDeleteChatRefusesAPhoneNumberWithoutAKnownLID(t *testing.T) {
+	a, f := deleteChatTestApp(t)
+	chat := types.JID{User: "15550002323", Server: types.DefaultUserServer}
+	through := time.Date(2026, 3, 4, 10, 0, 0, 0, time.UTC)
+	storeChatMessage(t, a, chat, "last", through, false)
+
+	_, err := a.DeleteChat(context.Background(), chat, through)
+	var refusal *ChatDeleteRefusal
+	if !errors.As(err, &refusal) || refusal.Code != ChatDeleteLIDUnknown {
+		t.Fatalf("error = %v, want a %s refusal", err, ChatDeleteLIDUnknown)
+	}
+	if calls := deleteChatCalls(f); len(calls) != 0 {
+		t.Fatalf("delete calls = %+v, want none", calls)
+	}
+}
+
 func TestDeleteChatReturnsWhatsAppsError(t *testing.T) {
 	a, f := deleteChatTestApp(t)
 	chat := types.JID{User: "15550003434", Server: types.DefaultUserServer}
+	f.lids[types.JID{User: "200000000000034", Server: types.HiddenUserServer}] = chat
 	through := time.Date(2026, 3, 4, 10, 0, 0, 0, time.UTC)
 	storeChatMessage(t, a, chat, "last", through.Add(-time.Minute), false)
 	f.deleteChatErr = errors.New("server rejected patch")

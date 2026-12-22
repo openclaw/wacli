@@ -132,6 +132,9 @@ func TestDeleteChatSocketContract(t *testing.T) {
 		{name: "not found", err: refusal(app.ChatDeleteNotFound, "no chat is stored"), want: map[string]any{
 			"ok": false, "code": "not_found", "error": "not_found: no chat is stored",
 		}},
+		{name: "LID unknown", err: refusal(app.ChatDeleteLIDUnknown, "no LID is known"), want: map[string]any{
+			"ok": false, "code": "lid_unknown", "error": "lid_unknown: no LID is known",
+		}},
 		{name: "not one to one", err: fmt.Errorf("delete: %w", refusal(app.ChatDeleteNotOneToOne, "a group")), want: map[string]any{
 			"ok": false, "code": "not_one_to_one", "error": "delete: not_one_to_one: a group",
 		}},

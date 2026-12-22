@@ -16,6 +16,7 @@ const (
 	ChatDeleteNotFound      = "not_found"
 	ChatDeleteNewerMessages = "newer_messages"
 	ChatDeleteNotOneToOne   = "not_one_to_one"
+	ChatDeleteLIDUnknown    = "lid_unknown"
 )
 
 // ChatDeleteRefusal is a chat delete refused before anything reached WhatsApp.
@@ -44,8 +45,10 @@ type ChatDeleted struct {
 // DeleteChat deletes a one-to-one chat for this account through the given
 // time. It names the newest stored message at or before that time as the last
 // message, so anything after it stays, and refuses when the store holds a
-// message later than the time: the caller has not seen it. The local store
-// keeps the chat, as it does when the chat is deleted on the phone.
+// message later than the time: the caller has not seen it. It also refuses a
+// phone number whose LID is unknown, which WhatsApp would delete only in part.
+// The local store keeps the chat, as it does when the chat is deleted on the
+// phone.
 func (a *App) DeleteChat(ctx context.Context, jid types.JID, through time.Time) (ChatDeleted, error) {
 	// Normalize before classifying: IsBot recognizes a legacy bot number on the
 	// phone-number server, such as Meta AI's, only without a device part.
@@ -62,7 +65,9 @@ func (a *App) DeleteChat(ctx context.Context, jid types.JID, through time.Time) 
 		return ChatDeleted{}, err
 	}
 	defer release()
-	// Read the store after the pre-write sync, as close to the send as it gets.
+	target := a.wa.ResolvePNToLID(ctx, jid).ToNonAD()
+	// Read the store after the pre-write sync and the lookup, which may ask
+	// WhatsApp: as close to the send as it gets.
 	r, err := a.db.ChatDeleteRange(a.chatDeleteJIDs(ctx, jid), through)
 	if err != nil {
 		return ChatDeleted{}, fmt.Errorf("read chat %s for delete: %w", jid, err)
@@ -74,6 +79,12 @@ func (a *App) DeleteChat(ctx context.Context, jid types.JID, through time.Time) 
 		return ChatDeleted{}, &ChatDeleteRefusal{Code: ChatDeleteNewerMessages, Reason: fmt.Sprintf(
 			"%d stored message(s) in %s are later than %s, the newest at %s; nothing was deleted",
 			r.Newer, jid, through.UTC().Format(time.RFC3339), r.NewestAt.Format(time.RFC3339))}
+	}
+	if target.IsEmpty() || target.Server != types.HiddenUserServer {
+		// The primary phone names its chats by LID. Named by phone number, it
+		// deletes the messages before the last one but keeps that one.
+		return ChatDeleted{}, &ChatDeleteRefusal{Code: ChatDeleteLIDUnknown, Reason: fmt.Sprintf(
+			"no LID is known for %s, and WhatsApp would keep the last message of a delete by phone number; try again later or name the chat by its @lid address", jid)}
 	}
 	deleted := ChatDeleted{Chat: jid, Through: through.UTC().Truncate(time.Second)}
 	var lastKey *waCommon.MessageKey
@@ -87,7 +98,7 @@ func (a *App) DeleteChat(ctx context.Context, jid types.JID, through time.Time) 
 	if err != nil {
 		return ChatDeleted{}, err
 	}
-	postSendEvents, err := a.wa.DeleteChat(ctx, a.chatDeleteTarget(ctx, jid), deleted.Through, lastKey, func() { pending.reserve(a) })
+	postSendEvents, err := a.wa.DeleteChat(ctx, target, deleted.Through, lastKey, func() { pending.reserve(a) })
 	if err != nil {
 		return ChatDeleted{}, errors.Join(err, a.failLocalAppStateWrite(ctx, &pending, postSendEvents))
 	}
@@ -98,16 +109,6 @@ func (a *App) DeleteChat(ctx context.Context, jid types.JID, through time.Time) 
 		return ChatDeleted{}, err
 	}
 	return deleted, nil
-}
-
-// chatDeleteTarget is the JID the delete names the chat by: its LID when one is
-// known, as the primary phone does. Named by phone number, the phone deletes the
-// messages before the last one but keeps that one.
-func (a *App) chatDeleteTarget(ctx context.Context, jid types.JID) types.JID {
-	if lid := a.wa.ResolvePNToLID(ctx, jid).ToNonAD(); !lid.IsEmpty() && lid.Server == types.HiddenUserServer {
-		return lid
-	}
-	return jid
 }
 
 // chatDeleteJIDs is every JID the store may hold the chat under: the one asked
