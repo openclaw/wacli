@@ -151,7 +151,7 @@ wacli send file --to 1234567890 --file /tmp/report --filename report.pdf
 wacli send sticker --to 1234567890 --file ./sticker-512.webp
 wacli send voice --to 1234567890 --file ./voice.ogg
 wacli send voice --to 1234567890 --file ./voice.ogg --seconds 24 --waveform "$LEVELS"
-wacli send location --to 1234567890 --latitude 51.4779 --longitude=-0.0015 --name "Royal Observatory"
+wacli send location --to 1234567890 --latitude 51.4779 --longitude -0.0015 --name "Royal Observatory"
 wacli send contact --to 1234567890 --name "Jane Doe" --phone "+1 555 0100" --org "Example Inc"
 wacli send contact --to "Family" --vcard ./jane.vcf
 wacli send react --to 1234567890 --id ABC123 --reaction "❤️"

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- CLI: reject blank arguments and show help before running commands. A blank `--jid` could permanently delete every eligible local chat and its messages during single-chat cleanup, and blank `--account` or `--store` could target the wrong archive. Export no longer overwrites files named `-h` or `--help` when you ask for help.
+- CLI: reject blank arguments and show help before running commands. A blank `--jid` could permanently delete every eligible local chat and its messages during single-chat cleanup, and blank `--account` or `--store` could target the wrong archive. Export help leaves files untouched. Negative coordinates and text such as `--message "- milk"` still work with a space.
 - Messages: show stored buttons, search their labels and URLs, and read location coordinates in `messages show` and JSON. Sync warns about partial business messages and no longer treats unsupported native-flow buttons as quick replies. Thanks @dimstunt (#680).
 - Docs: give wacli its own logo, show a real search in the README and on wacli.sh, and add a link preview image that apps can display. Maintainer notes no longer appear on published pages.
 
