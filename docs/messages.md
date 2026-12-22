@@ -16,9 +16,9 @@ wacli messages show --chat JID --id MSG_ID
 wacli messages context --chat JID --id MSG_ID [--before N] [--after N]
 wacli messages edit --chat JID --id MSG_ID --message TEXT [--mention USER] [--post-send-wait 2s]
 wacli messages pin --chat JID --id MSG_ID [--for 24h|7d|30d] [--unpin] [--post-send-wait 2s]
-wacli messages delete --chat JID --id MSG_ID [--for-me] [--delete-media] [--post-send-wait 2s]
+wacli messages delete --chat JID --id MSG_ID [--sender JID | --for-me [--delete-media]] [--post-send-wait 2s]
 wacli messages purge --chat JID --id MSG_ID [--dry-run] [--confirm]
-wacli messages revoke --chat JID --id MSG_ID [--post-send-wait 2s]
+wacli messages revoke --chat JID --id MSG_ID [--sender JID] [--post-send-wait 2s]
 wacli messages forward --chat JID --id MSG_ID --to RECIPIENT [--caption TEXT] [--pick N] [--post-send-wait 2s]
 ```
 
@@ -190,9 +190,10 @@ JSON adds `quoted_sender_name` and `quoted_text` to replies. Both are looked up 
 - `messages forward` preserves the original caption by default. Use `--caption "New caption"` to replace it or `--caption ""` to remove it from an image, video, GIF or document. The forward reuses the attachment and keeps the forwarding marker. Text, audio and sticker forwards reject this option.
 - `messages pin` pins a stored message, yours or someone else's, at the top of its chat for everyone, as WhatsApp's own Pin does. `--for` sets how long it stays pinned (24h, 7d or 30d, default 7d), and `--unpin` removes the pin. In a group where only admins can edit group info, only an admin can pin. A running `sync --follow` from before `messages pin` refuses the request and sends nothing; restart sync after upgrading.
 - `messages delete` revokes one of your own sent messages for everyone. `messages revoke` is the explicit form of the same delete-for-everyone operation.
+- In groups where you are an admin, `delete` and `revoke` can also remove another member's message for everyone. By default, wacli uses the stored sender. Pass `--sender JID` (phone number, `@s.whatsapp.net`, or `@lid`) to supply the original sender or a verified alias. The revoke keeps the stored participant when you supply an alias. A conflicting sender is rejected. If the sender is missing locally, wacli sends the request but leaves the local row unchanged until sync confirms the deletion. Only `revoke` can target a message missing from the local store. Use `--sender` only in groups and only for deletion for everyone. WhatsApp checks your admin rights when it receives the revoke.
 - `messages delete --for-me` removes a stored message only for your WhatsApp account using WhatsApp's `deleteMessageForMe` app-state patch; it can target messages sent by you or by others. `--delete-media` is only valid with `--for-me`.
 - `messages forward` forwards a stored text, image, video, GIF, audio, sticker, or document message to another recipient and marks the outgoing copy as forwarded. Media forwards require synced media metadata; reaction forwarding is not supported.
-- These commands look up the target in the local store first and honor `--read-only`/`WACLI_READONLY`. Delete-for-everyone and edit require a message sent by you.
+- These commands look up the target in the local store first and honor `--read-only`/`WACLI_READONLY`. You can only edit your own messages.
 - Deleted messages and WhatsApp delete-for-me events are kept as local tombstones with `deleted_at` and `deletion_reason`. Their original text, reply, interactive, and media metadata remains available to direct `messages show`, but tombstones stay hidden from normal list/search/starred/export results and FTS.
 - Sync, history, and backfill ingestion merge messages by chat JID and message ID. A message missing from any partial import is left unchanged, and a later live copy does not resurrect an existing tombstone.
 - `messages purge` is the deliberate payload-erasure path. It only accepts an already tombstoned row, removes downloaded local media, clears its retained `wacli.db` payload, and requires confirmation unless `--confirm` is passed. A minimal tombstone with `payload_purged_at` and a non-cascading purge-ledger key remain so later sync or history imports cannot restore the payload after chat cleanup.
@@ -218,6 +219,7 @@ wacli messages delete --chat 1234567890@s.whatsapp.net --id ABC123
 wacli messages delete --chat 1234567890@s.whatsapp.net --id ABC123 --for-me
 wacli messages purge --chat 1234567890@s.whatsapp.net --id ABC123 --dry-run
 wacli messages revoke --chat 1234567890@s.whatsapp.net --id ABC123
+wacli messages delete --chat 123456789-123345@g.us --id ABC123 --sender 1234567890@s.whatsapp.net
 wacli messages forward --chat 1234567890@s.whatsapp.net --id ABC123 --to "Family"
 ```
 
