@@ -26,7 +26,10 @@ func (c *Client) init() (err error) {
 	// Buffered decrypt reads then writes session.db while a send can write
 	// concurrently. Reserve the writer up front: SQLite cannot wait when
 	// upgrading a deferred read transaction to a write.
-	container, err := sqlstore.New(ctx, "sqlite3", sqliteutil.FileURI(c.opts.StorePath, "_foreign_keys=on&_txlock=immediate"), dbLog)
+	// Buffered deliveries commit twice per message. Append to the WAL
+	// instead of creating and syncing a rollback journal on every write.
+	// Keep a sync at each commit so the session and buffer survive a crash.
+	container, err := sqlstore.New(ctx, "sqlite3", sqliteutil.FileURI(c.opts.StorePath, "_foreign_keys=on&_txlock=immediate&_journal_mode=WAL&_synchronous=FULL"), dbLog)
 	if err != nil {
 		return fmt.Errorf("open whatsmeow store: %w", err)
 	}
