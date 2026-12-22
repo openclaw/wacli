@@ -193,6 +193,27 @@ func TestDeleteChatOfALIDReadsThePhoneNumberRows(t *testing.T) {
 	}
 }
 
+func TestDeleteChatOfAPhoneNumberTargetsItsLID(t *testing.T) {
+	a, f := deleteChatTestApp(t)
+	pn := types.JID{User: "15550001212", Server: types.DefaultUserServer}
+	lid := types.JID{User: "200000000000002", Server: types.HiddenUserServer}
+	f.lids[lid] = pn
+	through := time.Date(2026, 3, 4, 10, 0, 0, 0, time.UTC)
+	storeChatMessage(t, a, pn, "pn-last", through, false)
+
+	deleted, err := a.DeleteChat(context.Background(), pn, through)
+	if err != nil {
+		t.Fatalf("DeleteChat: %v", err)
+	}
+	if deleted.Chat != pn || deleted.LastMessageID != "pn-last" {
+		t.Fatalf("deleted = %+v, want the phone number asked for", deleted)
+	}
+	calls := deleteChatCalls(f)
+	if len(calls) != 1 || calls[0].target != lid || calls[0].lastMsgKey.GetRemoteJID() != pn.String() {
+		t.Fatalf("delete calls = %+v, want the LID with the stored message's key", calls)
+	}
+}
+
 func TestDeleteChatReturnsWhatsAppsError(t *testing.T) {
 	a, f := deleteChatTestApp(t)
 	chat := types.JID{User: "15550003434", Server: types.DefaultUserServer}

@@ -87,7 +87,7 @@ func (a *App) DeleteChat(ctx context.Context, jid types.JID, through time.Time) 
 	if err != nil {
 		return ChatDeleted{}, err
 	}
-	postSendEvents, err := a.wa.DeleteChat(ctx, jid, deleted.Through, lastKey, func() { pending.reserve(a) })
+	postSendEvents, err := a.wa.DeleteChat(ctx, a.chatDeleteTarget(ctx, jid), deleted.Through, lastKey, func() { pending.reserve(a) })
 	if err != nil {
 		return ChatDeleted{}, errors.Join(err, a.failLocalAppStateWrite(ctx, &pending, postSendEvents))
 	}
@@ -98,6 +98,16 @@ func (a *App) DeleteChat(ctx context.Context, jid types.JID, through time.Time) 
 		return ChatDeleted{}, err
 	}
 	return deleted, nil
+}
+
+// chatDeleteTarget is the JID the delete names the chat by: its LID when one is
+// known, as the primary phone does. Named by phone number, the phone deletes the
+// messages before the last one but keeps that one.
+func (a *App) chatDeleteTarget(ctx context.Context, jid types.JID) types.JID {
+	if lid := a.wa.ResolvePNToLID(ctx, jid).ToNonAD(); !lid.IsEmpty() && lid.Server == types.HiddenUserServer {
+		return lid
+	}
+	return jid
 }
 
 // chatDeleteJIDs is every JID the store may hold the chat under: the one asked
