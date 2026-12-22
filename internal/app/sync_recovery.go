@@ -121,7 +121,7 @@ func (a *App) warnAppStateRecovery(name string, err error) {
 		map[string]any{"name": name, "error": err.Error()})
 }
 
-func (a *App) syncAppStateDeltas(ctx context.Context, recoveries *sync.Map) error {
+func (a *App) syncAppStateDeltas(ctx context.Context, recoveries *sync.Map, limits ...*syncStorageLimits) error {
 	var persistErr error
 	pending, err := a.db.AppStateRecoveryCollections()
 	if err != nil {
@@ -162,7 +162,11 @@ func (a *App) syncAppStateDeltas(ctx context.Context, recoveries *sync.Map) erro
 		if name == appstate.WAPatchRegularLow {
 			// With a zero cursor whatsmeow promotes this ordinary fetch to
 			// a full sync. Keep its completion with exactly its own mutations.
-			fetchErr, persistErr = a.fetchAndPersistAppState(ctx, name, false, &appStatePersistenceTracker{startup: true})
+			tracker := &appStatePersistenceTracker{startup: true}
+			if len(limits) > 0 {
+				tracker.limits = limits[0]
+			}
+			fetchErr, persistErr = a.fetchAndPersistAppState(ctx, name, false, tracker)
 			if persistErr != nil {
 				a.warnAppStateRecovery(string(name), persistErr)
 			}

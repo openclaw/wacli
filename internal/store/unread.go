@@ -29,13 +29,12 @@ func (d *DB) ReadCoversArchiveField(field ChatArchiveField) (bool, error) {
 	return covered, err
 }
 
-// ReadClearedMarkerAfter checks the actual read effect. A partial read can
-// leave a marker in place even when its action timestamp is newer.
+// A subsequent delivery can increment the unread count without reversing
+// the stored action that cleared a manual unread marker.
 func (d *DB) ReadClearedMarkerAfter(jid string, actionMS int64) (bool, error) {
 	var cleared bool
 	err := d.sql.QueryRow(`SELECT EXISTS(SELECT 1 FROM chats
-    WHERE jid=? AND read_marker_cleared_ms>? AND history_marked_at IS NULL
-    AND unread=0 AND unread_count=0 AND read_through_ts>0)`, jid, actionMS).Scan(&cleared)
+    WHERE jid=? AND read_marker_cleared_ms>?)`, jid, actionMS).Scan(&cleared)
 	return cleared, err
 }
 
@@ -221,6 +220,12 @@ func clearChatUnreadThrough(db *sql.Tx, jid string, through time.Time, ids []str
    AND (
     NOT :keepNewer OR ((COALESCE(history_unread_ts,0),COALESCE(history_unread_order,0)) <= (excluded.history_read_at,excluded.history_read_order)
       AND (COALESCE(history_read_at,0),COALESCE(history_read_order,0)) <= (excluded.history_read_at,excluded.history_read_order))
+    -- A newer partial receipt can overtake a buffered read. Let the
+    -- original read clear an older marker if its own range covers it.
+    OR (unread_count=0 AND history_read_order>excluded.history_read_order
+      AND (COALESCE(history_marked_at,0),COALESCE(history_marked_order,0)) <= (excluded.history_read_at,excluded.history_read_order)
+      AND (COALESCE(history_unread_ts,0),COALESCE(history_unread_order,0)) <= (excluded.history_read_at,excluded.history_read_order)
+      AND (NOT :preserve OR (SELECT count FROM remaining)=0))
     OR (unread_count>0 AND (excluded.read_through_ts,COALESCE(excluded.read_through_rowid,0))
       > (COALESCE(read_through_ts,0),COALESCE(read_through_rowid,0))
       AND ((COALESCE(history_count_ts,0),COALESCE(history_count_order,0)) <= (excluded.history_read_at,excluded.history_read_order)

@@ -189,6 +189,7 @@ func (s *appStatePersistenceSequencer) initLocked() {
 }
 
 type appStatePersistenceTracker struct {
+	limits        *syncStorageLimits
 	preservePin   map[int]bool
 	eligibleUnpin map[int]bool
 	admission     int64

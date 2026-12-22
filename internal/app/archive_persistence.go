@@ -201,9 +201,9 @@ func (w *archiveWrites) note(key archiveKey, order archiveOrder) {
 
 func (w *archiveWrites) retire(key archiveKey) {
 	delete(w.missing, key)
-	if len(w.missing) == 0 && w.completed {
-		w.retry.Store(true)
-	}
+	// A delta can repair a field before any completion in this process.
+	// Persist the reduced set now. Only a completed batch can settle gaps.
+	w.retry.Store(true)
 }
 
 // A stored read can cover a missing unread marker. The reverse is not
@@ -211,10 +211,19 @@ func (w *archiveWrites) retire(key archiveKey) {
 func (a *App) coverPendingReads(ctx context.Context, chat string) error {
 	w := &a.archiveWrites
 	for k, field := range w.missing {
-		if field.Kind != "read" || field.Chat != chat {
+		if chat != "" && field.Chat != chat {
 			continue
 		}
-		covered, err := a.messageDB(ctx).ReadCoversArchiveField(field)
+		var covered bool
+		var err error
+		switch field.Kind {
+		case "read":
+			covered, err = a.messageDB(ctx).ReadCoversArchiveField(field)
+		case "unread":
+			if field.ActionMS > 0 {
+				covered, err = a.messageDB(ctx).ReadClearedMarkerAfter(field.Chat, field.ActionMS)
+			}
+		}
 		if err != nil {
 			return err
 		}
@@ -222,16 +231,7 @@ func (a *App) coverPendingReads(ctx context.Context, chat string) error {
 			w.retire(k)
 		}
 	}
-	key := archiveKey{"unread", chat}
-	field, ok := w.missing[key]
-	if !ok || field.ActionMS <= 0 {
-		return nil
-	}
-	cleared, err := a.messageDB(ctx).ReadClearedMarkerAfter(chat, field.ActionMS)
-	if cleared {
-		w.retire(key)
-	}
-	return err
+	return nil
 }
 
 // The ordered queue also receives delayed SDK dispatches. A newer write to
@@ -452,6 +452,11 @@ func (a *App) drainArchiveWrites(ctx context.Context, prior int) error {
 		if !w.stored[key].newerThan(m.order, key.kind) || w.needsImplicitUnpin(m, key) {
 			w.failed = append(w.failed, m)
 		}
+	}
+	// Read-self receipts can repair a previously failed range without
+	// dispatching another app-state mutation for that chat.
+	if err := a.coverPendingReads(ctx, ""); err != nil {
+		return errors.Join(firstErr, err)
 	}
 	if len(w.failed) > 0 || len(w.missing) > 0 {
 		if err := a.markArchiveSnapshot(ctx); err != nil {

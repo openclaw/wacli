@@ -714,6 +714,18 @@ func (a *App) fetchAndPersistAppState(ctx context.Context, collection appstate.W
 		defer releaseFetch()
 		eventsToPersist, fetchErr = a.wa.FetchAppStateEvents(ctx, string(collection), fullSync, false)
 	}()
+	// This private fetch bypasses the live handler. Hold freshness until
+	// the ordered writer publishes the result, before the next collection.
+	limits := tracker.limits
+	if limits != nil && len(eventsToPersist) > 0 {
+		limits.appStatePending.Add(1)
+		defer func() {
+			if persistenceErr != nil {
+				limits.persistenceFailed.Store(true)
+			}
+			limits.appStatePending.Add(-1)
+		}()
+	}
 	// The cursor reserves persistence order. Read markers only arrived
 	// when the fetch returned, possibly after a reply during the fetch.
 	tracker.received = time.Now()

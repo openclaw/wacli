@@ -203,7 +203,7 @@ func (a *App) Sync(ctx context.Context, opts SyncOptions) (SyncResult, error) {
 	if err := a.migrateHistoricalLIDs(syncCtx); err != nil {
 		return SyncResult{MessagesStored: messagesStored.Load()}, err
 	}
-	if err := a.syncAppStateDeltas(syncCtx, appStateRecoveries); err != nil {
+	if err := a.syncAppStateDeltas(syncCtx, appStateRecoveries, limits); err != nil {
 		limits.persistenceFailed.Store(true)
 	}
 

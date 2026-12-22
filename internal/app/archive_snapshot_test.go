@@ -1628,3 +1628,178 @@ func TestArchiveRestartWiderReadCoversFailedRange(t *testing.T) {
 		}
 	}
 }
+
+func TestArchiveRepairDeltaSurvivesRestartBeforeCompletion(t *testing.T) {
+	a := newTestApp(t)
+	dir := a.StoreDir()
+	chat := types.NewJID("15550000163", types.DefaultUserServer)
+	if _, err := a.db.AdmitChatArchiveFields([]store.ChatArchiveField{{Kind: "pin", Chat: chat.String(), Version: 9, Pinned: true}}); err != nil {
+		t.Fatal(err)
+	}
+	a.Close()
+	next, err := New(Options{StoreDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	next.wa = newFakeWA()
+	ctx := t.Context()
+	if err := next.persistAppStateEvent(ctx, &events.Pin{JID: chat, Action: &waSyncAction.PinAction{Pinned: proto.Bool(true)}}, &appStatePersistenceTracker{version: 10}); err != nil {
+		t.Fatal(err)
+	}
+	if rows, _ := archiveSettlementState(t, next, chat.String()); rows != 0 {
+		t.Fatal("delta settled an omitted preference")
+	}
+	next.Close()
+	reopened, err := New(Options{StoreDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	reopened.wa = newFakeWA()
+	if pending, err := reopened.db.ChatArchiveRecoveryRequired(); err != nil || !pending {
+		t.Fatal("lost incomplete snapshot marker", err)
+	}
+	if err := reopened.persistFetchedAppStateEvents(ctx, []any{&events.AppStateSyncComplete{Name: appstate.WAPatchRegularLow, Version: 11}}, &appStatePersistenceTracker{}); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := reopened.db.ChatArchiveRecoveryRequired(); err != nil || pending {
+		t.Fatal("repaired pin still pending after complete snapshot", err)
+	}
+	if got, err := reopened.db.GetChat(chat.String()); err != nil || !got.Pinned {
+		t.Fatal("repaired pin lost on restart", err)
+	}
+}
+
+func TestArchiveStartupFailurePrecedesOfflineFreshness(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		a := newTestApp(t)
+		f := &appStateContextWA{fakeWA: newFakeWA()}
+		a.wa = f
+		chat := types.NewJID("15550000164", types.DefaultUserServer)
+		f.requestAppStateRecovery = func(context.Context, string) (types.MessageID, error) { return "waiting", nil }
+		if err := a.db.SetChatArchived(chat.String(), true); err != nil {
+			t.Fatal(err)
+		}
+		if failed {
+			failArchiveWrites(t, a)
+		}
+		f.fetchEvents = func(_ context.Context, name string, _, _ bool) ([]any, error) {
+			if name != string(appstate.WAPatchRegularLow) {
+				return nil, nil
+			}
+			return []any{&events.Archive{JID: chat, Timestamp: time.Unix(10, 0), FromFullSync: true, Action: &waSyncAction.ArchiveChatAction{Archived: proto.Bool(false)}}, &events.AppStateSyncComplete{Name: appstate.WAPatchRegularLow, Version: 9}}, nil
+		}
+		checked := false
+		f.fetchAppState = func(_ context.Context, name string, _, _ bool) error {
+			if name == string(appstate.WAPatchRegular) {
+				f.emit(&events.OfflineSyncCompleted{})
+				got, err := a.db.LastSuccessfulSync()
+				if err != nil || (got == nil) != failed {
+					t.Errorf("failed=%v freshness=%v err=%v", failed, got, err)
+				}
+				checked = true
+			}
+			return nil
+		}
+		if _, err := a.Sync(t.Context(), SyncOptions{Mode: SyncModeOnce, IdleExit: time.Millisecond}); err != nil || !checked {
+			t.Fatalf("offline marker checked=%v err=%v", checked, err)
+		}
+	}
+}
+
+func TestArchiveWiderBufferedReadBeforeShorterReceipt(t *testing.T) {
+	for _, newerMarker := range []bool{false, true} {
+		a, f := newFakeSyncApp(t)
+		if err := a.OpenWA(); err != nil {
+			t.Fatal(err)
+		}
+		chat := types.NewJID("15550000165", types.DefaultUserServer)
+		at := time.Unix(10, 0)
+		if err := a.db.UpsertChat(chat.String(), "dm", "Synthetic", at); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{"first", "last"} {
+			if err := a.db.UpsertMessage(store.UpsertMessageParams{ChatJID: chat.String(), MsgID: id, Timestamp: at, Text: id}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := a.db.MarkChatUnreadAt(chat.String(), time.Unix(15, 0)); err != nil {
+			t.Fatal(err)
+		}
+		read := boundaryReadEvent(chat, at, "last")
+		read.Timestamp = time.Unix(20, 0)
+		read.FromFullSync = true
+		f.emit(read)
+		if newerMarker {
+			if err := a.db.MarkChatUnreadAt(chat.String(), time.Unix(25, 0)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a.handleReceiptPersistenceEvent(t.Context(), &events.Receipt{MessageSource: types.MessageSource{Chat: chat}, Type: types.ReceiptTypeReadSelf, Timestamp: time.Unix(30, 0), MessageIDs: []types.MessageID{"first"}})
+		f.emit(&events.AppStateSyncComplete{Name: appstate.WAPatchRegularLow, Version: 9})
+		assertBoundaryMarker(t, a, chat, newerMarker)
+	}
+}
+
+func TestArchiveRestartReceiptRepairsBeforeEmptySnapshot(t *testing.T) {
+	a, _ := newFakeSyncApp(t)
+	chat, at := seedExplicitReadBoundary(t, a, false)
+	ctx := t.Context()
+	failed := boundaryReadEvent(chat, at, "handled")
+	if _, err := a.db.AdmitChatArchiveFields(a.pendingMutationFields(ctx, a.archiveMutation(failed, 9))); err != nil {
+		t.Fatal(err)
+	}
+	a.Close()
+	next, err := New(Options{StoreDir: a.StoreDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	next.wa = newFakeWA()
+	for i, id := range []string{"earlier", "newer"} {
+		next.handleReceiptPersistenceEvent(ctx, &events.Receipt{MessageSource: types.MessageSource{Chat: chat}, Type: types.ReceiptTypeReadSelf, Timestamp: time.Now().Add(time.Second), MessageIDs: []types.MessageID{id}})
+		batch := []any{&events.AppStateSyncComplete{Name: appstate.WAPatchRegularLow, Version: 10 + uint64(i)}}
+		err := next.persistFetchedAppStateEvents(ctx, batch, &appStatePersistenceTracker{})
+		if (err != nil) != (i == 0) {
+			t.Fatalf("receipt through %s: %v", id, err)
+		}
+		if pending, err := next.db.ChatArchiveRecoveryRequired(); err != nil || pending != (i == 0) {
+			t.Fatalf("%s pending=%v err=%v", id, pending, err)
+		}
+	}
+}
+
+func TestArchiveRestartNewMessageKeepsReceiptRepair(t *testing.T) {
+	a, _ := newFakeSyncApp(t)
+	chat := types.NewJID("15550000166", types.DefaultUserServer)
+	if err := a.db.UpsertChat(chat.String(), "dm", "Synthetic", time.Unix(10, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.db.UpsertMessage(store.UpsertMessageParams{ChatJID: chat.String(), MsgID: "first", Timestamp: time.Unix(10, 0), Text: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.AdmitChatArchiveFields([]store.ChatArchiveField{{Kind: "unread", Chat: chat.String(), Version: 9, ActionMS: 20000}}); err != nil {
+		t.Fatal(err)
+	}
+	a.Close()
+	next, err := New(Options{StoreDir: a.StoreDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	next.wa = newFakeWA()
+	next.handleReceiptPersistenceEvent(t.Context(), &events.Receipt{MessageSource: types.MessageSource{Chat: chat}, Type: types.ReceiptTypeReadSelf, Timestamp: time.Unix(30, 0), MessageIDs: []types.MessageID{"first"}})
+	if err := next.db.UpsertMessage(store.UpsertMessageParams{ChatJID: chat.String(), MsgID: "later", Timestamp: time.Unix(40, 0), Text: "next", IncrementUnread: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := next.persistFetchedAppStateEvents(t.Context(), []any{&events.AppStateSyncComplete{Name: appstate.WAPatchRegularLow, Version: 11}}, &appStatePersistenceTracker{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := next.db.GetChat(chat.String()); err != nil || got.UnreadCount != 1 {
+		t.Fatalf("unread=%d err=%v", got.UnreadCount, err)
+	}
+	if pending, err := next.db.ChatArchiveRecoveryRequired(); err != nil || pending {
+		t.Fatal("later message undid a stored repair", err)
+	}
+}
