@@ -46,9 +46,16 @@ func newMessagesDeleteCmd(flags *rootFlags) *cobra.Command {
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
 
-			a, lk, err := newApp(ctx, flags, true, false)
+			flags, err := bindDeleteStore(flags)
 			if err != nil {
 				return err
+			}
+			a, lk, err := newApp(ctx, flags, true, false)
+			if err != nil {
+				if forMe {
+					return err
+				}
+				return delegateDeleteOrLockError(ctx, flags, err, chat, id, sender, postSendWait)
 			}
 			defer closeApp(a, lk)
 
@@ -173,9 +180,13 @@ func newMessagesRevokeCmd(flags *rootFlags) *cobra.Command {
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
 
-			a, lk, err := newApp(ctx, flags, true, false)
+			flags, err := bindDeleteStore(flags)
 			if err != nil {
 				return err
+			}
+			a, lk, err := newApp(ctx, flags, true, false)
+			if err != nil {
+				return delegateDeleteOrLockError(ctx, flags, err, chat, id, sender, postSendWait)
 			}
 			defer closeApp(a, lk)
 
@@ -322,7 +333,7 @@ func resolveRevokeSender(ctx context.Context, resolver lidSenderResolver, msg st
 	sender = sender.ToNonAD()
 	if found && override != "" && strings.TrimSpace(msg.SenderJID) != "" {
 		stored, err := wa.ParseUserOrJID(msg.SenderJID)
-		if err != nil || resolver.ResolveLIDToPN(ctx, stored.ToNonAD()) != resolver.ResolveLIDToPN(ctx, sender) {
+		if err != nil || !sameRevokeSender(ctx, resolver, stored.ToNonAD(), sender) {
 			return types.EmptyJID, fmt.Errorf("--sender does not match the stored author or a verified alias")
 		}
 		// An alias verifies identity but must not change the participant key.
@@ -331,7 +342,11 @@ func resolveRevokeSender(ctx context.Context, resolver lidSenderResolver, msg st
 	return sender, nil
 }
 
-func recordRevoke(db *store.DB, msg store.Message) error {
+func sameRevokeSender(ctx context.Context, resolver lidSenderResolver, stored, supplied types.JID) bool {
+	return stored == supplied || (resolver != nil && resolver.ResolveLIDToPN(ctx, stored) == resolver.ResolveLIDToPN(ctx, supplied))
+}
+
+func recordRevoke(db deleteStore, msg store.Message) error {
 	// A send acknowledgement cannot confirm an unverified participant.
 	if !msg.FromMe && strings.TrimSpace(msg.SenderJID) == "" {
 		return nil
