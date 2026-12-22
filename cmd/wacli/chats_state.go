@@ -100,7 +100,7 @@ func newChatsMarkReadCmd(flags *rootFlags, read bool) *cobra.Command {
 		Use:   use,
 		Short: short,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if cmd.Flags().Changed("through-message-id") && (strings.TrimSpace(opts.throughMessageID) == "" || opts.throughMessageID != strings.TrimSpace(opts.throughMessageID)) {
+			if opts.throughMessageID != strings.TrimSpace(opts.throughMessageID) {
 				return fmt.Errorf("--through-message-id requires an exact nonempty message ID")
 			}
 			delegate := sendDelegateRequest{Kind: markReadDelegateKind(opts.receipts, opts.throughMessageID), Read: &read, Receipts: opts.receipts, ThroughMessageID: opts.throughMessageID}

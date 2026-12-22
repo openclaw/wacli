@@ -265,7 +265,7 @@ func TestPresenceSubscribeRejectsInvalidFlagsBeforeStoreAccess(t *testing.T) {
 		want string
 	}{
 		{name: "no contact", args: nil, want: "--to is required"},
-		{name: "negative wait", args: []string{"--to", "+15551234567", "--wait", "-1s"}, want: "--wait must be >= 0"},
+		{name: "negative wait", args: []string{"--to", "+15551234567", "--wait=-1s"}, want: "--wait must be >= 0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			args := append([]string{"--account", "does-not-exist", "presence", "subscribe"}, tc.args...)

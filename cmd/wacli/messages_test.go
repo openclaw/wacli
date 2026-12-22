@@ -825,9 +825,8 @@ func TestResolveRevokeSender(t *testing.T) {
 
 func TestDeleteRejectsUnusableSender(t *testing.T) {
 	for _, args := range [][]string{{"--sender", " "}, {"--sender", "123", "--for-me"}} {
-		cmd := newMessagesDeleteCmd(&rootFlags{})
-		cmd.SetArgs(append([]string{"--chat", "123@g.us", "--id", "mid"}, args...))
-		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "--sender") {
+		base := []string{"--store", t.TempDir(), "--read-only", "messages", "delete", "--chat", "123@g.us", "--id", "mid"}
+		if err := execute(append(base, args...)); err == nil || !strings.Contains(err.Error(), "--sender") {
 			t.Fatalf("args %v: %v", args, err)
 		}
 	}

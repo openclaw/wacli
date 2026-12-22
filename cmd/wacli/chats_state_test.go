@@ -71,7 +71,7 @@ func TestExplicitReadBoundaryRequestValidation(t *testing.T) {
 		captureRootStderr(t, func() {
 			err = execute([]string{"--store", t.TempDir(), "chats", "mark-read", "--chat", "123@s.whatsapp.net", "--through-message-id", id})
 		})
-		if err == nil || !strings.Contains(err.Error(), "requires an exact nonempty message ID") {
+		if err == nil || !strings.Contains(err.Error(), "--through-message-id") {
 			t.Fatalf("ID %q: %v", id, err)
 		}
 	}

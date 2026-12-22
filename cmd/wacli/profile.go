@@ -118,9 +118,6 @@ func newProfileSetAboutCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 			about := strings.TrimSpace(args[0])
-			if about == "" {
-				return fmt.Errorf("about text is required")
-			}
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
 			a, lk, err := openLiveApp(ctx, flags)
@@ -151,9 +148,6 @@ func newProfileSetNameCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 			name := strings.TrimSpace(args[0])
-			if name == "" {
-				return fmt.Errorf("profile name is required")
-			}
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
 			a, lk, err := openLiveApp(ctx, flags)

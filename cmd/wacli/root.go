@@ -53,6 +53,22 @@ type rootFlags struct {
 }
 
 func execute(args []string) error {
+	root, flags := newRootCmd()
+	help, err := checkArguments(root, args)
+	if help != nil {
+		return help.Help()
+	}
+	if err == nil {
+		root.SetArgs(args)
+		err = root.Execute()
+	}
+	if err != nil {
+		writeRootError(*flags, err)
+	}
+	return err
+}
+
+func newRootCmd() (*cobra.Command, *rootFlags) {
 	var flags rootFlags
 
 	rootCmd := &cobra.Command{
@@ -63,6 +79,10 @@ func execute(args []string) error {
 		SilenceErrors: true,
 		Version:       effectiveVersion(),
 		PersistentPreRun: func(cmd *cobra.Command, args []string) {
+			if cmd.Name() == "help" || cmd.DisableFlagParsing {
+				return
+			}
+			applyDeviceLabel()
 			wa.SetLibsignalEvents(out.NewEventWriter(os.Stderr, flags.events))
 		},
 	}
@@ -99,12 +119,9 @@ func execute(args []string) error {
 	rootCmd.AddCommand(newDocsCmd(&flags))
 	rootCmd.AddCommand(newStoreCmd(&flags))
 
-	rootCmd.SetArgs(args)
-	if err := rootCmd.Execute(); err != nil {
-		writeRootError(flags, err)
-		return err
-	}
-	return nil
+	rootCmd.InitDefaultHelpCmd()
+	rootCmd.InitDefaultCompletionCmd()
+	return rootCmd, &flags
 }
 
 func writeRootError(flags rootFlags, err error) {
