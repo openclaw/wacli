@@ -146,6 +146,8 @@ type App struct {
 	status                  *syncStatus
 	chatStateSync           chan struct{}
 	appStatePersist         appStatePersistenceSequencer
+	archiveSnapshots        archiveSnapshots
+	archiveWrites           archiveWrites
 	chatStateHandlers       atomic.Int32
 	archiveObservationMu    sync.Mutex
 	archiveObserved         map[string]int64
@@ -203,7 +205,20 @@ func New(opts Options) (*App, error) {
 
 	chatStateSync := make(chan struct{}, 1)
 	chatStateSync <- struct{}{}
-	return &App{opts: opts, db: db, chatStateSync: chatStateSync}, nil
+	a := &App{opts: opts, db: db, chatStateSync: chatStateSync}
+	if !opts.ReadOnly {
+		fields, through, err := db.PendingChatArchiveFields()
+		if err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("load pending archive writes: %w", err)
+		}
+		a.archiveWrites.through = through
+		a.archiveWrites.missing = make(map[archiveKey]store.ChatArchiveField)
+		for _, field := range fields {
+			a.archiveWrites.require(field)
+		}
+	}
+	return a, nil
 }
 
 func (a *App) OpenWA() error {
@@ -225,22 +240,27 @@ func (a *App) OpenWA() error {
 		}
 		a.wa = cli
 	}
+	a.ensureSessionHandlerLocked()
+	return nil
+}
+
+func (a *App) ensureSessionHandlerLocked() {
 	if a.sessionState == nil {
 		state := newSessionObservation(a.opts.StoreDir)
 		a.sessionState = state
 		a.sessionHandler = a.wa.AddEventHandlerWithSuccessStatus(func(evt any) bool {
 			a.observeSessionState(state, evt)
-			return a.ingestion.dispatch(evt)
+			return a.dispatchSessionEvent(evt)
 		})
 		a.connectGate = make(chan struct{}, 1)
 		a.connectGate <- struct{}{}
 	}
-	return nil
 }
 
 func (a *App) Close() {
 	a.ingestion.finishBacklog()
 	a.appStateRecoveryMu.Lock()
+	alreadyClosing := a.appStateRecoveryClosing
 	a.appStateRecoveryClosing = true
 	if a.lateRecoveryStop != nil {
 		close(a.lateRecoveryStop)
@@ -260,6 +280,14 @@ func (a *App) Close() {
 	// drainer. Keep SQLite open until that drainer has finished every write.
 	a.appStateRecoveryWorkers.Wait()
 	_ = a.appStatePersist.waitIdle(context.Background())
+	if !alreadyClosing && a.archiveWrites.retry.Load() {
+		if err := a.retryArchiveSnapshot(); err != nil {
+			a.warnAppStateRecovery(string(appstate.WAPatchRegularLow), err)
+		}
+	}
+	if !alreadyClosing {
+		a.drainIncompleteArchiveSnapshot(false)
+	}
 	if sessionResolver != nil {
 		_ = sessionResolver.Close()
 	}
@@ -269,6 +297,10 @@ func (a *App) Close() {
 		if sessionState != nil {
 			waClient.RemoveEventHandler(sessionHandler)
 		}
+	}
+	if !alreadyClosing {
+		// Catch dispatch that was still in flight at Disconnect.
+		a.drainIncompleteArchiveSnapshot(true)
 	}
 	if a.db != nil {
 		_ = a.db.Close()

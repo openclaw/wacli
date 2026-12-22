@@ -56,6 +56,7 @@ var schemaMigrations = []migration{
 	{version: 46, name: "message arrival journal and send provenance", up: migrateArrivals},
 	{version: 47, name: "HD media parent links", up: migrateHDParents},
 	{version: 48, name: "message delivery replay state", up: migrateDeliveryState},
+	{version: 49, name: "separate archive snapshot boundaries", up: migrateChatAutoUnarchive},
 }
 
 func migrateDeliveryState(d *DB) error {

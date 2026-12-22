@@ -375,6 +375,10 @@ func TestFailedAppStateReplayPersistsIntentAndRecoversAtStartup(t *testing.T) {
 		var fullFetches, deltas int
 		client := &appStateContextWA{fakeWA: newFakeWA()}
 		client.fetchEvents = func(_ context.Context, collection string, full, _ bool) ([]any, error) {
+			if collection == name && !full {
+				deltas++
+				return []any{&events.Archive{JID: chat, Action: &waSyncAction.ArchiveChatAction{Archived: proto.Bool(false)}}}, nil
+			}
 			if collection != name || !full {
 				t.Fatalf("recovery fetch = %s, full=%v", collection, full)
 			}
@@ -386,11 +390,7 @@ func TestFailedAppStateReplayPersistsIntentAndRecoversAtStartup(t *testing.T) {
 		}
 		client.fetchAppState = func(_ context.Context, collection string, full, _ bool) error {
 			if collection == name {
-				if full {
-					t.Fatal("incremental startup unexpectedly used full fetch")
-				}
-				deltas++
-				client.emit(&events.Archive{JID: chat, Action: &waSyncAction.ArchiveChatAction{Archived: proto.Bool(false)}})
+				t.Fatal("startup lost the ordered regular_low batch")
 			}
 			return nil
 		}

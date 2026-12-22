@@ -101,6 +101,10 @@ func (a *App) newSyncEventHandler(ctx context.Context, opts SyncOptions, message
 				}
 			}()
 		}
+		if a.handleArchiveSnapshot(evt, limits) {
+			lastEvent.Store(nowUTC().UnixNano())
+			return true
+		}
 		if opts.standalone && !isMessage {
 			// With synchronous acks, primary-device recovery would take the
 			// foreground send lock. Leave the unreadable stanza for sync.
@@ -384,12 +388,17 @@ func syncActivityEvent(evt any) bool {
 // was queued behind startup replay. Sync uses it to track freshness safely.
 func (a *App) handleAppStatePersistenceEvent(ctx context.Context, evt any, onPersisted func(error)) {
 	a.observeArchiveEvent(ctx, evt, false)
+	ticket, sequence := a.appStatePersist.reserveLive()
+	admitted := evt
+	switch evt.(type) {
+	case *events.Archive, *events.Pin, *events.MarkChatAsRead, *events.UnarchiveChatsSetting:
+		admitted = archiveMutation{event: evt, order: archiveOrder{sequence: sequence}, preservePin: a.observedNewerArchive(ctx, evt)}
+	}
 	report := func(err error) {
 		if onPersisted != nil {
 			onPersisted(err)
 		}
 	}
-	ticket := a.appStatePersist.reserveLive()
 	markers, markerErr := a.markLiveAppStateRecovery(evt)
 	if markerErr != nil {
 		a.emitWarning(
@@ -398,7 +407,7 @@ func (a *App) handleAppStatePersistenceEvent(ctx context.Context, evt any, onPer
 			map[string]any{"error": markerErr.Error()},
 		)
 		persistCtx := context.WithoutCancel(ctx)
-		firstErr := a.persistAppStateEvent(persistCtx, evt, nil)
+		firstErr := a.persistAppStateEvent(persistCtx, admitted, nil)
 		retryMarkers, retryErr := a.markLiveAppStateRecovery(evt)
 		if retryErr != nil {
 			a.emitWarning(
@@ -408,7 +417,7 @@ func (a *App) handleAppStatePersistenceEvent(ctx context.Context, evt any, onPer
 			)
 		}
 		a.appStatePersist.completeOne(ticket, func() {
-			orderedErr := a.persistAppStateEvent(persistCtx, evt, nil)
+			orderedErr := a.persistAppStateEvent(persistCtx, admitted, nil)
 			report(errors.Join(markerErr, firstErr, retryErr, orderedErr))
 			if orderedErr == nil {
 				a.clearLiveAppStateRecovery(retryMarkers)
@@ -426,7 +435,7 @@ func (a *App) handleAppStatePersistenceEvent(ctx context.Context, evt any, onPer
 	}
 	persistCtx := context.WithoutCancel(ctx)
 	a.appStatePersist.completeOne(ticket, func() {
-		persistenceErr := a.persistAppStateEvent(persistCtx, evt, nil)
+		persistenceErr := a.persistAppStateEvent(persistCtx, admitted, nil)
 		if persistenceErr == nil {
 			a.clearLiveAppStateRecovery(markers)
 		}
@@ -471,6 +480,34 @@ func (a *App) clearLiveAppStateRecovery(markers []appStateRecoveryMarker) {
 func (a *App) persistAppStateEvent(ctx context.Context, evt any, tracker *appStatePersistenceTracker) error {
 	var err error
 	switch v := evt.(type) {
+	case archiveMutation:
+		err = a.persistArchiveDelta(ctx, v)
+	case *events.Archive, *events.Pin, *events.MarkChatAsRead, *events.UnarchiveChatsSetting:
+		var version uint64
+		if tracker != nil {
+			version = tracker.version
+		}
+		m := a.archiveMutation(evt, version)
+		if tracker == nil {
+			m.preservePin = a.observedNewerArchive(ctx, evt)
+		} else if tracker.sequence != 0 {
+			m.preservePin = tracker.preservePin[tracker.index]
+			m.eligibleAtDispatch = tracker.eligibleUnpin[tracker.index]
+			m.order.sequence, m.order.index = tracker.sequence, tracker.index
+		}
+		err = a.persistArchiveDelta(ctx, m)
+	default:
+		err = a.storeAppStateEvent(ctx, evt)
+	}
+	if tracker != nil {
+		tracker.record(err)
+	}
+	return err
+}
+
+func (a *App) storeAppStateEvent(ctx context.Context, evt any) error {
+	var err error
+	switch v := evt.(type) {
 	case *events.AppState:
 		err = a.handleLiveCallEvent(ctx, v)
 	case *events.Star:
@@ -483,9 +520,6 @@ func (a *App) persistAppStateEvent(ctx context.Context, evt any, tracker *appSta
 		err = a.handleLabelEvent(ctx, v)
 	case *events.Contact:
 		err = a.handleContactEvent(ctx, v)
-	}
-	if tracker != nil {
-		tracker.record(err)
 	}
 	if err == nil {
 		a.observeArchiveEvent(ctx, evt, true)

@@ -15,6 +15,10 @@ import (
 // not carry the originating CLI flags, so preserve an existing marker whenever
 // newer readable rows remain. Timestamp-only events keep their legacy behavior.
 func clearChatUnreadFromEvent(db *store.DB, chat string, through time.Time, ids []string, at time.Time) error {
+	return clearChatUnreadInOrder(db, chat, through, ids, at, time.Time{})
+}
+
+func clearChatUnreadInOrder(db *store.DB, chat string, through time.Time, ids []string, at, received time.Time) error {
 	var latest time.Time
 	named := false
 	for _, id := range ids {
@@ -36,6 +40,9 @@ func clearChatUnreadFromEvent(db *store.DB, chat string, through time.Time, ids 
 	// Phone and local timestamps can differ for the same outgoing message.
 	if !latest.IsZero() {
 		through = latest
+	}
+	if !received.IsZero() {
+		return db.ApplySnapshotRead(chat, through, ids, at, received)
 	}
 	return db.ClearChatUnreadThroughAt(chat, through, ids, named, at)
 }

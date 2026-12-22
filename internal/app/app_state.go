@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
+	"time"
 )
 
 type appStatePersistenceTask struct {
@@ -13,19 +15,23 @@ type appStatePersistenceTask struct {
 }
 
 type appStatePersistenceSequencer struct {
-	mu      sync.Mutex
-	next    uint64
-	serving uint64
-	running bool
-	changed chan struct{}
-	tasks   map[uint64]*appStatePersistenceTask
+	// Give buffered changes and queued writes a common dispatch order.
+	// A batch can wait in the queue long after its mutations arrived.
+	sequence atomic.Uint64
+	mu       sync.Mutex
+	next     uint64
+	serving  uint64
+	running  bool
+	changed  chan struct{}
+	tasks    map[uint64]*appStatePersistenceTask
 }
 
 func (s *appStatePersistenceSequencer) reserve() uint64 {
-	return s.reserveTask(false)
+	ticket, _ := s.reserveTask(false)
+	return ticket
 }
 
-func (s *appStatePersistenceSequencer) reserveLive() uint64 {
+func (s *appStatePersistenceSequencer) reserveLive() (uint64, uint64) {
 	return s.reserveTask(true)
 }
 
@@ -42,14 +48,14 @@ func (s *appStatePersistenceSequencer) reserveAfterPending() (uint64, bool) {
 	return ticket, true
 }
 
-func (s *appStatePersistenceSequencer) reserveTask(blocksEarlier bool) uint64 {
+func (s *appStatePersistenceSequencer) reserveTask(blocksEarlier bool) (uint64, uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.initLocked()
 	ticket := s.next
 	s.next++
 	s.tasks[ticket] = &appStatePersistenceTask{blocksEarlier: blocksEarlier}
-	return ticket
+	return ticket, s.sequence.Add(1)
 }
 
 func (s *appStatePersistenceSequencer) complete(ticket uint64, run func()) uint64 {
@@ -183,9 +189,18 @@ func (s *appStatePersistenceSequencer) initLocked() {
 }
 
 type appStatePersistenceTracker struct {
-	mu     sync.Mutex
-	active bool
-	err    error
+	limits        *syncStorageLimits
+	preservePin   map[int]bool
+	eligibleUnpin map[int]bool
+	admission     int64
+	received      time.Time
+	version       uint64
+	sequence      uint64
+	index         int
+	startup       bool // ordinary sync fetch without a pre-existing replay intent
+	mu            sync.Mutex
+	active        bool
+	err           error
 }
 
 func (t *appStatePersistenceTracker) begin() {

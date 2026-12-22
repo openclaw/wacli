@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -120,26 +121,15 @@ func (a *App) warnAppStateRecovery(name string, err error) {
 		map[string]any{"name": name, "error": err.Error()})
 }
 
-func (a *App) syncAppStateDeltas(ctx context.Context, recoveries *sync.Map) {
-	// Older builds consumed this preference without saving it. Incremental
-	// deltas cannot recover it, so request the existing full-replay path.
-	archiveRecovery, err := a.db.ChatArchiveRecoveryRequired()
-	if err != nil {
-		a.warnAppStateRecovery(string(appstate.WAPatchRegularLow), err)
-		return
-	}
-	if archiveRecovery {
-		if err := a.db.MarkAppStateRecoveryRequired(string(appstate.WAPatchRegularLow)); err != nil {
-			a.warnAppStateRecovery(string(appstate.WAPatchRegularLow), err)
-			return
-		}
-	}
+func (a *App) syncAppStateDeltas(ctx context.Context, recoveries *sync.Map, limits ...*syncStorageLimits) error {
+	var persistErr error
 	pending, err := a.db.AppStateRecoveryCollections()
 	if err != nil {
 		a.emitWarning("app_state_sync_failed", fmt.Sprintf("warning: cannot inspect app state recovery: %v", err),
 			map[string]any{"error": err.Error()})
-		return
+		return err
 	}
+	a.requestChatArchiveRecovery(ctx, pending)
 	for _, name := range pending {
 		if _, loaded := recoveries.LoadOrStore(name, struct{}{}); !loaded {
 			collection := appstate.WAPatchName(name)
@@ -168,8 +158,23 @@ func (a *App) syncAppStateDeltas(ctx context.Context, recoveries *sync.Map) {
 			continue
 		}
 		fullSync := name == appstate.WAPatchRegular
-		if err := a.wa.FetchAppState(ctx, string(name), fullSync, false); err != nil {
-			if errors.Is(err, wa.ErrEmptyAppStateKeyShare) {
+		var fetchErr error
+		if name == appstate.WAPatchRegularLow {
+			// With a zero cursor whatsmeow promotes this ordinary fetch to
+			// a full sync. Keep its completion with exactly its own mutations.
+			tracker := &appStatePersistenceTracker{startup: true}
+			if len(limits) > 0 {
+				tracker.limits = limits[0]
+			}
+			fetchErr, persistErr = a.fetchAndPersistAppState(ctx, name, false, tracker)
+			if persistErr != nil {
+				a.warnAppStateRecovery(string(name), persistErr)
+			}
+		} else {
+			fetchErr = a.wa.FetchAppState(ctx, string(name), fullSync, false)
+		}
+		if err := fetchErr; err != nil {
+			if errors.Is(err, wa.ErrEmptyAppStateKeyShare) || (name == appstate.WAPatchRegularLow && errors.Is(err, appstate.ErrMismatchingLTHash)) {
 				a.handleAppStateSyncError(ctx, &events.AppStateSyncError{Name: name, FullSync: fullSync, Error: err}, recoveries)
 				continue
 			}
@@ -178,6 +183,24 @@ func (a *App) syncAppStateDeltas(ctx context.Context, recoveries *sync.Map) {
 				map[string]any{"name": string(name), "error": err.Error()})
 		}
 	}
+	return persistErr
+}
+
+// Missing archive metadata alone must never force a full replay: the SDK
+// drops saved state before verification. Existing replay debt gets its own
+// snapshot, so only request one when there is no pending regular_low intent.
+func (a *App) requestChatArchiveRecovery(ctx context.Context, pending []string) {
+	required, err := a.db.ChatArchiveRecoveryRequired()
+	if err != nil {
+		a.warnAppStateRecovery(string(appstate.WAPatchRegularLow), err)
+		return
+	}
+	if !required || slices.Contains(pending, string(appstate.WAPatchRegularLow)) {
+		return
+	}
+	// Generation 0 owns no intent: the snapshot clears no replay debt, and
+	// intents recorded while it is pending stay until their own recovery.
+	a.requestBackgroundAppStateRecovery(ctx, appstate.WAPatchRegularLow, 0)
 }
 
 func (a *App) warnEmptyAppStateKey(evt *wa.AppStateKeyUnavailable) {

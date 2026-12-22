@@ -2331,9 +2331,10 @@ func TestArchiveChatWaitsForPrimaryRecoveryAfterFullReplayMismatch(t *testing.T)
 		go func() {
 			<-releaseRecovery
 			f.emit(&events.Archive{
-				JID:       remote,
-				Timestamp: when.Add(time.Minute),
-				Action:    &waSyncAction.ArchiveChatAction{Archived: proto.Bool(true)},
+				FromFullSync: true,
+				JID:          remote,
+				Timestamp:    when.Add(time.Minute),
+				Action:       &waSyncAction.ArchiveChatAction{Archived: proto.Bool(true)},
 			})
 			f.emit(&events.AppStateSyncComplete{
 				Name:     appstate.WAPatchRegularLow,
@@ -2386,8 +2387,8 @@ func TestArchiveChatWaitsForPrimaryRecoveryAfterFullReplayMismatch(t *testing.T)
 	if archiveCalls != 1 {
 		t.Fatalf("archive calls = %d, want 1 after recovery persistence", archiveCalls)
 	}
-	if handlers != 0 {
-		t.Fatalf("event handlers after primary recovery = %d, want 0", handlers)
+	if handlers != 1 || len(a.archiveSnapshots.waiters) != 0 {
+		t.Fatalf("expected only the session handler after primary recovery, got %d handlers", handlers)
 	}
 	stored, err := a.db.GetChat(remote.String())
 	if err != nil {
@@ -2424,8 +2425,8 @@ func TestArchiveChatKeepsRecoveryIntentWhenPrimaryRecoveryRequestFails(t *testin
 	if archiveCalls != 0 {
 		t.Fatalf("archive calls = %d, want 0 after recovery request failure", archiveCalls)
 	}
-	if handlers != 0 {
-		t.Fatalf("event handlers after recovery request failure = %d, want 0", handlers)
+	if handlers != 1 || len(a.archiveSnapshots.waiters) != 0 {
+		t.Fatalf("expected only the session handler after recovery request failure, got %d handlers", handlers)
 	}
 	required, markerErr := a.db.AppStateRecoveryRequired(string(appstate.WAPatchRegularLow))
 	if markerErr != nil {
@@ -2460,9 +2461,7 @@ func TestArchiveChatBoundsPrimaryRecoveryWait(t *testing.T) {
 	if archiveCalls != 0 {
 		t.Fatalf("archive calls = %d, want 0 after recovery timeout", archiveCalls)
 	}
-	// The timed out attempt hands its capture to a background continuation, so
-	// its event handler intentionally stays registered until a late answer,
-	// supersession, or App.Close (see TestLateAppStateRecovery*).
+	// The late waiter uses the existing session handler.
 	if handlers != 1 {
 		t.Fatalf("event handlers after recovery timeout = %d, want 1 (late recovery capture)", handlers)
 	}
@@ -2505,9 +2504,10 @@ func TestArchiveChatKeepsRecoveryIntentWhenPrimaryRecoveryPersistenceFails(t *te
 	f.appStateFetchErrs = []error{mismatch, mismatch}
 	f.onAppStateRecovery = func(name string) {
 		f.emit(&events.Archive{
-			JID:       remote,
-			Timestamp: when.Add(time.Minute),
-			Action:    &waSyncAction.ArchiveChatAction{Archived: proto.Bool(true)},
+			FromFullSync: true,
+			JID:          remote,
+			Timestamp:    when.Add(time.Minute),
+			Action:       &waSyncAction.ArchiveChatAction{Archived: proto.Bool(true)},
 		})
 		f.emit(&events.AppStateSyncComplete{
 			Name:     appstate.WAPatchRegularLow,

@@ -146,15 +146,27 @@ func (d *DB) SetChatUnread(jid string, unread bool) error {
 }
 
 func (d *DB) MarkChatUnreadAt(jid string, at time.Time) error {
+	return d.MarkChatUnreadInOrder(jid, at, time.Now())
+}
+
+// MarkChatUnreadInOrder uses the same dispatch clock as a buffered read.
+func (d *DB) MarkChatUnreadInOrder(jid string, at, received time.Time) error {
 	if at.IsZero() {
-		at = nowUTC()
+		at = received
 	}
 	_, err := d.sql.ExecContext(storeCtx(), `
 		INSERT INTO chats(jid, kind, unread, history_marked_at, history_marked_order)
 		VALUES(?, 'unknown', 1, ?, ?)
 		ON CONFLICT(jid) DO UPDATE SET unread=1, history_marked_at=excluded.history_marked_at, history_marked_order=excluded.history_marked_order
-		WHERE MAX(COALESCE(history_marked_at,0),COALESCE(history_read_at,0),COALESCE(history_unread_ts,0)) <= excluded.history_marked_at
-	`, jid, at.UnixMilli(), time.Now().UnixNano())
+        WHERE read_reply_clear_order<=excluded.history_marked_order
+          AND (COALESCE(history_marked_at,0),COALESCE(history_marked_order,0)) <= (excluded.history_marked_at,excluded.history_marked_order)
+          AND ((COALESCE(history_read_at,0),COALESCE(history_read_order,0)) <= (excluded.history_marked_at,excluded.history_marked_order)
+            -- A partial receipt that overtook this buffered marker would
+            -- have kept it in place if the marker had been stored first.
+            OR (history_read_order>excluded.history_marked_order AND unread_count=0
+              AND read_through_rowid IS NOT NULL AND MAX(read_marker_cleared_ms,COALESCE(history_cleared_at,0))<excluded.history_marked_at))
+          AND (COALESCE(history_unread_ts,0),COALESCE(history_unread_order,0)) <= (excluded.history_marked_at,excluded.history_marked_order)
+	`, jid, at.UnixMilli(), received.UnixNano())
 	return err
 }
 

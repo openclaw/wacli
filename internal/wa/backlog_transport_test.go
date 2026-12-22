@@ -21,6 +21,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/openclaw/wacli/internal/app"
+	"github.com/openclaw/wacli/internal/out"
 	"github.com/openclaw/wacli/internal/sqliteutil"
 	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/libsignal/signalerror"
@@ -41,20 +42,22 @@ import (
 // envelopes on each login until it reads an ack or receipt from the SDK.
 type replayServer struct {
 	*httptest.Server
-	pending []waBinary.Node
-	next    chan *replayAttempt
+	pending      []waBinary.Node
+	archivePatch []byte
+	next         chan *replayAttempt
 }
 
 type replayAttempt struct {
-	dir       string
-	limit     int
-	holdSend  bool
-	done      chan struct{}
-	confirmed chan struct{}
-	receipts  int
-	history   int
-	sends     int
-	early     []string
+	dir            string
+	limit          int
+	holdSend       bool
+	done           chan struct{}
+	confirmed      chan struct{}
+	receipts       int
+	archiveFetches []string
+	history        int
+	sends          int
+	early          []string
 }
 
 var replayRecipient = types.NewJID("777111", types.HiddenUserServer)
@@ -140,7 +143,14 @@ func newReplayServer(t *testing.T) *replayServer {
 			case "iq":
 				reply := waBinary.Node{Tag: "iq", Content: recipientIQ(n), Attrs: waBinary.Attrs{"id": id, "type": "result", "from": types.ServerJID}}
 				if collection, ok := n.GetOptionalChildByTag("sync", "collection"); ok {
-					reply.Content = []waBinary.Node{{Tag: "sync", Content: []waBinary.Node{{Tag: "collection", Attrs: waBinary.Attrs{"name": collection.Attrs["name"], "has_more_patches": "false"}}}}}
+					result := waBinary.Node{Tag: "collection", Attrs: waBinary.Attrs{"name": collection.Attrs["name"], "has_more_patches": "false"}}
+					if collection.Attrs["name"] == "regular_low" && len(s.archivePatch) > 0 {
+						a.archiveFetches = append(a.archiveFetches, fmt.Sprint(collection.Attrs["return_snapshot"]))
+						if collection.Attrs["return_snapshot"] == "true" {
+							result.Content = []waBinary.Node{{Tag: "patches", Content: []waBinary.Node{{Tag: "patch", Content: s.archivePatch}}}}
+						}
+					}
+					reply.Content = []waBinary.Node{{Tag: "sync", Content: []waBinary.Node{result}}}
 				}
 				if err := peer.write(ctx, reply); err != nil {
 					return
@@ -172,7 +182,11 @@ func newReplayServer(t *testing.T) *replayServer {
 				}
 			case "message":
 				a.sends++
-				if _, ok := n.GetOptionalChildByTag("participants", "to", "enc"); !ok || n.Attrs["to"] != replayRecipient {
+				if len(s.archivePatch) > 0 {
+					if _, ok := n.GetOptionalChildByTag("enc"); !ok || n.Attrs["category"] != "peer" {
+						t.Error("expected an encrypted recovery request to the synthetic primary")
+					}
+				} else if _, ok := n.GetOptionalChildByTag("participants", "to", "enc"); !ok || n.Attrs["to"] != replayRecipient {
 					t.Error("expected an encrypted DM to the synthetic recipient")
 				}
 				if !a.holdSend {
@@ -252,7 +266,12 @@ func (s *replayServer) queue(t *testing.T, dir string, count int) {
 
 func (s *replayServer) client(t *testing.T, dir string) (*app.App, *whatsmeow.Client) {
 	t.Helper()
-	a, err := app.New(app.Options{StoreDir: dir})
+	return s.clientWithEvents(t, dir, nil)
+}
+
+func (s *replayServer) clientWithEvents(t *testing.T, dir string, writer *out.EventWriter) (*app.App, *whatsmeow.Client) {
+	t.Helper()
+	a, err := app.New(app.Options{StoreDir: dir, Events: writer})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -681,6 +700,11 @@ func testBacklogHistory(t *testing.T, peer bool) {
 		}
 		t.Log(first.early[0])
 		return
+	}
+	// The history sender also supplies a session with the synthetic primary.
+	// Seed its preference so replay tests only history acknowledgements.
+	if err := a.DB().SetChatArchiveSetting(false, time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
 	}
 	a.Close()
 	first.check(t, 0)

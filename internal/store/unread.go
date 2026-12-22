@@ -8,6 +8,36 @@ import (
 	"time"
 )
 
+// ReadCoversArchiveField compares the saved prefix with an older failed
+// read. A missing named anchor cannot be inferred from its timestamp.
+func (d *DB) ReadCoversArchiveField(field ChatArchiveField) (bool, error) {
+	ids, err := json.Marshal(field.ReadIDs)
+	if err != nil {
+		return false, err
+	}
+	var covered bool
+	err = d.sql.QueryRow(`WITH anchors AS (
+        SELECT ts,COALESCE(original_rowid,rowid) AS pos FROM messages
+        WHERE chat_jid=? AND msg_id IN (SELECT value FROM json_each(?)) AND `+resolvedReadAnchor+`
+    ) SELECT EXISTS(SELECT 1 FROM chats WHERE jid=? AND history_read_at>=?
+        AND (SELECT count(*) FROM anchors)=?
+        AND (read_through_ts,COALESCE(read_through_rowid,0)) >= (
+          COALESCE((SELECT MAX(ts) FROM anchors),?),
+          COALESCE((SELECT MAX(pos) FROM anchors WHERE ts=(SELECT MAX(ts) FROM anchors)),0))
+        AND (read_marker_cleared_ms>=? OR history_marked_at IS NULL OR history_marked_at>?))`,
+		field.Chat, string(ids), field.Chat, field.ActionMS, len(field.ReadIDs), field.ReadThrough, field.ActionMS, field.ActionMS).Scan(&covered)
+	return covered, err
+}
+
+// A subsequent delivery can increment the unread count without reversing
+// the stored action that cleared a manual unread marker.
+func (d *DB) ReadClearedMarkerAfter(jid string, actionMS int64) (bool, error) {
+	var cleared bool
+	err := d.sql.QueryRow(`SELECT EXISTS(SELECT 1 FROM chats
+    WHERE jid=? AND read_marker_cleared_ms>?)`, jid, actionMS).Scan(&cleared)
+	return cleared, err
+}
+
 // ClearChatUnreadThrough reduces the count without resurrecting messages that
 // a later read already cleared. The update and recount share one SQLite snapshot.
 func (d *DB) ClearChatUnreadThrough(jid string, through time.Time, ids []string) error {
@@ -24,8 +54,18 @@ func (d *DB) ClearChatUnreadThroughPreservingMarker(jid string, through time.Tim
 // ClearChatUnreadThroughAt separates the last read message from the time
 // the phone performed the read, which can precede offline delivery.
 func (d *DB) ClearChatUnreadThroughAt(jid string, through time.Time, ids []string, preserveMarker bool, at time.Time) error {
+	return d.clearChatUnreadThroughAt(jid, through, ids, preserveMarker, at, time.Now())
+}
+
+// ApplySnapshotRead keeps dispatch order against same-millisecond actions.
+// Timestamp-only reads clear older markers even when later messages exist.
+func (d *DB) ApplySnapshotRead(jid string, through time.Time, ids []string, at, received time.Time) error {
+	return d.clearChatUnreadThroughAt(jid, through, ids, true, at, received)
+}
+
+func (d *DB) clearChatUnreadThroughAt(jid string, through time.Time, ids []string, preserveMarker bool, at, received time.Time) error {
 	if at.IsZero() {
-		at = nowUTC()
+		at = received
 	}
 	jid = strings.TrimSpace(jid)
 	if jid == "" {
@@ -40,7 +80,7 @@ func (d *DB) ClearChatUnreadThroughAt(jid string, through time.Time, ids []strin
 	}
 	defer tx.Rollback()
 	ids = uniqueNonEmptyStrings(ids)
-	order := time.Now().UnixNano()
+	order := received.UnixNano()
 	if len(ids) > 0 {
 		if err := savePendingReadAnchors(tx, jid, ids, at, order); err != nil {
 			return err
@@ -123,9 +163,9 @@ func clearChatUnreadThrough(db *sql.Tx, jid string, through time.Time, ids []str
 	}
 	// Phone actions have millisecond precision even for the same message.
 	positionArgs := args
-	args = append(args, jid, at.UnixMilli(), order, jid, pendingID, jid, len(ids) == 0, at.UnixMilli(), order,
-		sql.Named("keepNewer", preserveMarker && !newReply), sql.Named("preserve", preserveMarker),
-		sql.Named("unnamed", len(ids) == 0))
+	args = append(args, jid, at.UnixMilli(), order, jid, pendingID, jid, len(ids) == 0, at.UnixMilli(), order, at.UnixMilli(),
+		sql.Named("keepNewer", preserveMarker && !newReply), sql.Named("preserve", preserveMarker && len(ids) > 0),
+		sql.Named("unnamed", len(ids) == 0), sql.Named("reply", newReply))
 	result, err := db.ExecContext(storeCtx(), `
   WITH position AS (SELECT ? AS ts, `+boundary+` AS row_id),
   remaining AS (
@@ -140,10 +180,18 @@ func clearChatUnreadThrough(db *sql.Tx, jid string, through time.Time, ids []str
     AND (COALESCE(display_text, '') != '(message)' OR TRIM(COALESCE(text, '')) != '')
     AND (messages.ts > position.ts OR (messages.ts = position.ts AND COALESCE(original_rowid,messages.rowid) > COALESCE(position.row_id,0)))
   )
-  INSERT INTO chats(jid, kind, unread, unread_count, read_through_ts, history_read_at, history_read_order, read_through_rowid)
+  INSERT INTO chats(jid, kind, unread, unread_count, read_through_ts, history_read_at, history_read_order, read_through_rowid,read_marker_cleared_ms)
   VALUES(?, 'unknown', 0, 0, (SELECT CASE WHEN row_id IS NOT NULL OR ? THEN ts ELSE 0 END FROM position), ?, ?,
-    (SELECT row_id FROM position))
+    (SELECT row_id FROM position),?)
   ON CONFLICT(jid) DO UPDATE SET
+   -- Keep the time of a read that actually covers a marker. The furthest
+   -- stored anchor may come from a different, earlier read.
+   -- A newly stored reply clears a marker by arrival order, even when
+   -- its second-precision phone timestamp precedes the marker.
+   read_reply_clear_order=CASE WHEN :reply AND (SELECT count FROM remaining)=0
+     THEN MAX(read_reply_clear_order,excluded.history_read_order) ELSE read_reply_clear_order END,
+   read_marker_cleared_ms=CASE WHEN :preserve AND (SELECT count FROM remaining)>0 THEN read_marker_cleared_ms
+     ELSE MAX(read_marker_cleared_ms,excluded.history_read_at) END,
    unread_count = MIN(unread_count, (SELECT count FROM remaining)),
    read_through_rowid = CASE
     WHEN read_through_ts IS NULL OR excluded.read_through_ts > read_through_ts THEN excluded.read_through_rowid
@@ -172,6 +220,12 @@ func clearChatUnreadThrough(db *sql.Tx, jid string, through time.Time, ids []str
    AND (
     NOT :keepNewer OR ((COALESCE(history_unread_ts,0),COALESCE(history_unread_order,0)) <= (excluded.history_read_at,excluded.history_read_order)
       AND (COALESCE(history_read_at,0),COALESCE(history_read_order,0)) <= (excluded.history_read_at,excluded.history_read_order))
+    -- A newer partial receipt can overtake a buffered read. Let the
+    -- original read clear an older marker if its own range covers it.
+    OR (unread_count=0 AND history_read_order>excluded.history_read_order
+      AND (COALESCE(history_marked_at,0),COALESCE(history_marked_order,0)) <= (excluded.history_read_at,excluded.history_read_order)
+      AND (COALESCE(history_unread_ts,0),COALESCE(history_unread_order,0)) <= (excluded.history_read_at,excluded.history_read_order)
+      AND (NOT :preserve OR (SELECT count FROM remaining)=0))
     OR (unread_count>0 AND (excluded.read_through_ts,COALESCE(excluded.read_through_rowid,0))
       > (COALESCE(read_through_ts,0),COALESCE(read_through_rowid,0))
       AND ((COALESCE(history_count_ts,0),COALESCE(history_count_order,0)) <= (excluded.history_read_at,excluded.history_read_order)
@@ -181,7 +235,7 @@ func clearChatUnreadThrough(db *sql.Tx, jid string, through time.Time, ids []str
         AND EXISTS(SELECT 1 FROM messages m WHERE m.chat_jid=chats.jid AND m.ts=history_covered_ts
           AND COALESCE(m.original_rowid,m.rowid)=excluded.read_through_rowid AND m.counted_live!=0
           AND m.msg_id NOT IN (SELECT value FROM json_each(history_covered_ids)))))))`, args...)
-	if err != nil || len(ids) == 0 {
+	if err != nil {
 		return err
 	}
 	if n, err := result.RowsAffected(); err != nil || n != 0 {
@@ -189,6 +243,10 @@ func clearChatUnreadThrough(db *sql.Tx, jid string, through time.Time, ids []str
 	}
 	// A delayed receipt can extend coverage without changing the current
 	// count or marker, even in a chat that already appears read.
+	if len(ids) == 0 {
+		_, err = db.Exec("UPDATE chats SET read_through_ts=?,read_through_rowid=NULL WHERE jid=? AND COALESCE(read_through_ts,0)<?", unix(through), jid, unix(through))
+		return err
+	}
 	_, err = db.Exec(`WITH position AS (SELECT ? AS ts, `+boundary+` AS row_id)
 		UPDATE chats SET read_through_ts=ts, read_through_rowid=row_id FROM position
 		WHERE jid=? AND row_id IS NOT NULL AND (ts,row_id)>(COALESCE(read_through_ts,0),COALESCE(read_through_rowid,0))`,

@@ -31,7 +31,9 @@ type eventPolicy struct {
 	lastDelivery time.Time
 }
 
-func (o *ingestionOwner) dispatch(evt any) bool {
+func (a *App) dispatchSessionEvent(evt any) bool {
+	a.retryArchiveOnEvent(evt)
+	o := &a.ingestion
 	o.mu.Lock()
 	current := o.current
 	if current != nil {
@@ -55,6 +57,9 @@ func (o *ingestionOwner) dispatch(evt any) bool {
 	}
 	o.mu.Unlock()
 	if current == nil {
+		// The session can still dispatch cursor-advanced mutations while
+		// disconnecting, after the command has stopped accepting messages.
+		a.handleArchiveSnapshot(evt, nil)
 		switch evt.(type) {
 		case *events.Message, *events.UndecryptableMessage:
 			return false
