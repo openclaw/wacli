@@ -376,7 +376,7 @@ func archiveSettlementState(t *testing.T, a *App, jid string) (preferenceRows in
 	if err := raw.QueryRow(`SELECT COUNT(*) FROM chat_archive_setting WHERE id=1`).Scan(&preferenceRows); err != nil {
 		t.Fatal(err)
 	}
-	if err := raw.QueryRow(`SELECT archive_action_ms FROM chats WHERE jid=?`, jid).Scan(&actionMS); err != nil {
+	if err := raw.QueryRow(`SELECT MAX(archive_action_ms, archive_snapshot_ms) FROM chats WHERE jid=?`, jid).Scan(&actionMS); err != nil {
 		t.Fatal(err)
 	}
 	return preferenceRows, actionMS
@@ -445,7 +445,7 @@ func TestAutoUnarchiveBrokenCollectionWaitsForSnapshot(t *testing.T) {
 					t.Fatalf("%s: replay debt=%v, want %v; %v", stage, required, tc.replayDebt, err)
 				}
 				if rows, boundary := archiveSettlementState(t, a, chat.String()); rows != 0 || boundary != 0 {
-					t.Fatalf("%s: settled without a snapshot: preference rows=%d archive_action_ms=%d", stage, rows, boundary)
+					t.Fatalf("%s: settled without a snapshot: preference rows=%d archive boundary=%d", stage, rows, boundary)
 				}
 				if got, err := a.db.GetChat(chat.String()); err != nil || !got.Archived {
 					t.Fatalf("%s: legacy archive changed without a snapshot: %+v, %v", stage, got, err)
@@ -514,13 +514,7 @@ func failArchiveWrites(t *testing.T, a *App) (drop func()) {
 }
 
 // A snapshot settles only when every mutation it carried reached the store.
-// A legacy archived chat has no boundary; its snapshot unarchive at 12:00
-// fails once with a transient write error while the completion sentinel runs
-// at 12:10. Settling there would stamp a 12:10 boundary that rejects the
-// 12:00 unarchive on the retried replay, leaving the chat archived forever.
-// The full replay subtest owes its replay to debt the store already carries;
-// the phone subtest is the archive metadata's own request, which records no
-// intent.
+// A persistent failure leaves all gaps open until a new snapshot arrives.
 func TestAutoUnarchiveFailedSnapshotMutationDefersSettlement(t *testing.T) {
 	base := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
 	settled := base.Add(10 * time.Minute)
@@ -555,7 +549,7 @@ func TestAutoUnarchiveFailedSnapshotMutationDefersSettlement(t *testing.T) {
 		}
 		rows, actionMS := archiveSettlementState(t, a, chat.String())
 		if rows != 0 || actionMS != 0 {
-			t.Fatalf("%s: failed snapshot settled anyway: preference rows=%d archive_action_ms=%d", stage, rows, actionMS)
+			t.Fatalf("%s: failed snapshot settled anyway: preference rows=%d archive boundary=%d", stage, rows, actionMS)
 		}
 	}
 	assertApplied := func(t *testing.T, a *App, stage string) {
@@ -566,7 +560,7 @@ func TestAutoUnarchiveFailedSnapshotMutationDefersSettlement(t *testing.T) {
 		}
 		rows, actionMS := archiveSettlementState(t, a, chat.String())
 		if rows != 1 || actionMS != base.UnixMilli() {
-			t.Fatalf("%s: settlement after the retried snapshot: preference rows=%d archive_action_ms=%d, want 1 and %d", stage, rows, actionMS, base.UnixMilli())
+			t.Fatalf("%s: settlement after the retried snapshot: preference rows=%d archive boundary=%d, want 1 and %d", stage, rows, actionMS, base.UnixMilli())
 		}
 		if required, err := a.db.ChatArchiveRecoveryRequired(); err != nil || required {
 			t.Fatalf("%s: archive recovery still required after the retried snapshot: %v, %v", stage, required, err)
@@ -631,9 +625,9 @@ func TestAutoUnarchiveFailedSnapshotMutationDefersSettlement(t *testing.T) {
 			}
 			return nil, nil
 		}
-		answer := func() {
+		answer := func(version uint64) {
 			f.emit(unarchive)
-			f.emit(&events.AppStateSyncComplete{Name: appstate.WAPatchRegularLow, Version: 9, Recovery: true})
+			f.emit(&events.AppStateSyncComplete{Name: appstate.WAPatchRegularLow, Version: version, Recovery: true})
 			if err := a.appStatePersist.waitIdle(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -650,7 +644,7 @@ func TestAutoUnarchiveFailedSnapshotMutationDefersSettlement(t *testing.T) {
 		if requests != 1 {
 			t.Fatalf("snapshot requests after the first start=%d, want 1", requests)
 		}
-		answer()
+		answer(9)
 		assertUnsettled(t, a, "failed recovery answer", false)
 		if got, err := a.db.GetChat(chat.String()); err != nil || !got.Archived {
 			t.Fatalf("failed write changed the archived state: %+v, %v", got, err)
@@ -661,7 +655,7 @@ func TestAutoUnarchiveFailedSnapshotMutationDefersSettlement(t *testing.T) {
 		if requests != 2 {
 			t.Fatalf("kept debt did not request the snapshot again: requests=%d, want 2", requests)
 		}
-		answer()
+		answer(10)
 		assertApplied(t, a, "retried recovery answer")
 		var third sync.Map
 		start(&third)
@@ -758,7 +752,7 @@ func TestAutoUnarchiveUpgradeRecoveryPrefersPhoneSnapshot(t *testing.T) {
 		}
 		rows, actionMS := archiveSettlementState(t, a, chat.String())
 		if rows != 0 || actionMS != 0 {
-			t.Fatalf("%s: settled without a snapshot: preference rows=%d archive_action_ms=%d", stage, rows, actionMS)
+			t.Fatalf("%s: settled without a snapshot: preference rows=%d archive boundary=%d", stage, rows, actionMS)
 		}
 		if got, err := a.db.GetChat(chat.String()); err != nil || !got.Archived {
 			t.Fatalf("%s: legacy archive changed without a snapshot: %+v, %v", stage, got, err)
@@ -795,7 +789,7 @@ func TestAutoUnarchiveUpgradeRecoveryPrefersPhoneSnapshot(t *testing.T) {
 	})
 	rows, actionMS := archiveSettlementState(t, a, chat.String())
 	if rows != 1 || actionMS != base.Add(time.Second).UnixMilli() {
-		t.Fatalf("settlement after the newer snapshot: preference rows=%d archive_action_ms=%d, want 1 and %d", rows, actionMS, base.Add(time.Second).UnixMilli())
+		t.Fatalf("settlement after the newer snapshot: preference rows=%d archive boundary=%d, want 1 and %d", rows, actionMS, base.Add(time.Second).UnixMilli())
 	}
 	if got, err := a.db.GetChat(chat.String()); err != nil || !got.Archived {
 		t.Fatalf("snapshot archive after settlement=%+v, %v; want archived", got, err)
@@ -873,5 +867,38 @@ func TestAutoUnarchivePhoneSnapshotLeavesLaterReplayDebt(t *testing.T) {
 	}
 	if codes.has("app_state_recovery_failed") {
 		t.Fatalf("settled snapshot reported as a failed recovery: %v", codes.codes)
+	}
+}
+
+func TestAutoUnarchiveRetriesAcceptedPhoneSnapshotInOrder(t *testing.T) {
+	a := newTestApp(t)
+	raw, err := sql.Open("sqlite3", filepath.Join(a.opts.StoreDir, "wacli.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`CREATE TRIGGER fail_settlement BEFORE INSERT ON chat_archive_setting
+ BEGIN SELECT RAISE(FAIL, 'transient settlement failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	original := nowUTC
+	defer func() { nowUTC = original }()
+	attempts := 0
+	nowUTC = func() time.Time {
+		attempts++
+		if attempts == 2 {
+			if _, err := raw.Exec("DROP TRIGGER fail_settlement"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return original()
+	}
+	// Stock whatsmeow will not deliver version 9 a second time.
+	batch := []any{&events.AppStateSyncComplete{Name: appstate.WAPatchRegularLow, Version: 9, Recovery: true}}
+	if err := a.persistFetchedAppStateEvents(context.Background(), batch, &appStatePersistenceTracker{}); err != nil {
+		t.Fatal(err)
+	}
+	if required, err := a.db.ChatArchiveRecoveryRequired(); err != nil || required || attempts != 2 {
+		t.Fatalf("attempts=%d, recovery still required=%v, err=%v", attempts, required, err)
 	}
 }

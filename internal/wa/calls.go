@@ -49,10 +49,10 @@ func extractCallLog(m *waProto.Message, pm *ParsedMessage) {
 		CallID:       pm.ID,
 		MsgID:        pm.ID,
 		EventType:    "call_log",
-		Direction:    directionFromFromMe(pm.FromMe),
+		Direction:    directionFromIncoming(!pm.FromMe),
 		Media:        audioVideo(call.GetIsVideo()),
-		Outcome:      callLogMessageOutcome(call.GetCallOutcome()),
-		CallType:     callLogMessageType(call.GetCallType()),
+		Outcome:      cleanCallValue(call.GetCallOutcome().String()),
+		CallType:     cleanCallValue(call.GetCallType().String()),
 		DurationSecs: call.GetDurationSecs(),
 		Timestamp:    pm.Timestamp,
 		Participants: callLogMessageParticipants(call.GetParticipants()),
@@ -62,23 +62,27 @@ func extractCallLog(m *waProto.Message, pm *ParsedMessage) {
 func ParseLiveCallEvent(evt any, self types.JID, alternateSelf ...types.JID) (ParsedCallEvent, bool) {
 	switch v := evt.(type) {
 	case *events.CallOffer:
-		return callEventFromMeta(v.BasicCallMeta, self, "offer", "", "", mediaFromCallNode(v.Data), ""), true
+		return callEventFromMeta(v.BasicCallMeta, self, "offer", mediaFromCallNode(v.Data)), true
 	case *events.CallAccept:
-		return callEventFromMeta(v.BasicCallMeta, self, "accept", "", "", mediaFromCallNode(v.Data), ""), true
+		return callEventFromMeta(v.BasicCallMeta, self, "accept", mediaFromCallNode(v.Data)), true
 	case *events.CallPreAccept:
-		return callEventFromMeta(v.BasicCallMeta, self, "pre_accept", "", "", mediaFromCallNode(v.Data), ""), true
+		return callEventFromMeta(v.BasicCallMeta, self, "pre_accept", mediaFromCallNode(v.Data)), true
 	case *events.CallTransport:
-		return callEventFromMeta(v.BasicCallMeta, self, "transport", "", "", mediaFromCallNode(v.Data), ""), true
+		return callEventFromMeta(v.BasicCallMeta, self, "transport", mediaFromCallNode(v.Data)), true
 	case *events.CallOfferNotice:
-		return callEventFromMeta(v.BasicCallMeta, self, "offer_notice", "", "", cleanCallValue(v.Media), cleanCallValue(v.Type)), true
+		event := callEventFromMeta(v.BasicCallMeta, self, "offer_notice", cleanCallValue(v.Media))
+		event.CallType = cleanCallValue(v.Type)
+		return event, true
 	case *events.CallRelayLatency:
-		return callEventFromMeta(v.BasicCallMeta, self, "relay_latency", "", "", mediaFromCallNode(v.Data), ""), true
+		return callEventFromMeta(v.BasicCallMeta, self, "relay_latency", mediaFromCallNode(v.Data)), true
 	case *events.CallTerminate:
-		return callEventFromMeta(v.BasicCallMeta, self, "terminate", "", cleanCallValue(v.Reason), mediaFromCallNode(v.Data), ""), true
+		event := callEventFromMeta(v.BasicCallMeta, self, "terminate", mediaFromCallNode(v.Data))
+		event.Reason = cleanCallValue(v.Reason)
+		return event, true
 	case *events.CallReject:
-		return callEventFromMeta(v.BasicCallMeta, self, "reject", "", "", mediaFromCallNode(v.Data), ""), true
+		return callEventFromMeta(v.BasicCallMeta, self, "reject", mediaFromCallNode(v.Data)), true
 	case *events.AppState:
-		return parseCallLogAppState(v, selfIdentities(self, alternateSelf...))
+		return parseCallLogAppState(v, append([]types.JID{self}, alternateSelf...))
 	default:
 		return ParsedCallEvent{}, false
 	}
@@ -104,7 +108,7 @@ func ParseCallLogDeleteEvent(evt any) (ParsedCallDelete, bool) {
 	}, true
 }
 
-func callEventFromMeta(meta types.BasicCallMeta, self types.JID, eventType, outcome, reason, media, callType string) ParsedCallEvent {
+func callEventFromMeta(meta types.BasicCallMeta, self types.JID, eventType, media string) ParsedCallEvent {
 	chat := meta.From
 	if !meta.GroupJID.IsEmpty() {
 		chat = meta.GroupJID
@@ -119,10 +123,7 @@ func callEventFromMeta(meta types.BasicCallMeta, self types.JID, eventType, outc
 		CallID:    strings.TrimSpace(meta.CallID),
 		EventType: eventType,
 		Direction: directionFromCallCreator(meta.CallCreator, self, eventType),
-		Media:     cleanCallValue(media),
-		Outcome:   cleanCallValue(outcome),
-		Reason:    cleanCallValue(reason),
-		CallType:  cleanCallValue(callType),
+		Media:     media,
 		Timestamp: meta.Timestamp,
 	}
 }
@@ -139,7 +140,7 @@ func parseCallLogAppState(evt *events.AppState, self []types.JID) (ParsedCallEve
 }
 
 func ParseCallLogRecord(record *waSyncAction.CallLogRecord, self types.JID, alternateSelf ...types.JID) (ParsedCallEvent, bool) {
-	return parseCallLogRecord(record, selfIdentities(self, alternateSelf...), time.Time{})
+	return parseCallLogRecord(record, append([]types.JID{self}, alternateSelf...), time.Time{})
 }
 
 func parseCallLogRecord(record *waSyncAction.CallLogRecord, self []types.JID, fallback time.Time) (ParsedCallEvent, bool) {
@@ -160,7 +161,7 @@ func parseCallLogRecord(record *waSyncAction.CallLogRecord, self []types.JID, fa
 		Media:        audioVideo(record.GetIsVideo()),
 		Outcome:      callLogRecordResult(record.GetCallResult()),
 		Reason:       callLogRecordReason(record),
-		CallType:     callLogRecordType(record.GetCallType()),
+		CallType:     cleanCallValue(record.GetCallType().String()),
 		DurationSecs: record.GetDuration(),
 		Timestamp:    ts,
 		Participants: callLogRecordParticipants(record.GetParticipants()),
@@ -217,26 +218,6 @@ func callLogRecordChatAndSender(record *waSyncAction.CallLogRecord, self []types
 	return types.JID{}, ""
 }
 
-func selfIdentities(primary types.JID, alternates ...types.JID) []types.JID {
-	ids := make([]types.JID, 0, 1+len(alternates))
-	for _, jid := range append([]types.JID{primary}, alternates...) {
-		if jid.IsEmpty() {
-			continue
-		}
-		seen := false
-		for _, existing := range ids {
-			if existing.ToNonAD() == jid.ToNonAD() {
-				seen = true
-				break
-			}
-		}
-		if !seen {
-			ids = append(ids, jid)
-		}
-	}
-	return ids
-}
-
 func isSelfJID(jid types.JID, self []types.JID) bool {
 	if jid.IsEmpty() {
 		return false
@@ -262,13 +243,6 @@ func directionFromCallCreator(creator, self types.JID, eventType string) string 
 	default:
 		return "unknown"
 	}
-}
-
-func directionFromFromMe(fromMe bool) string {
-	if fromMe {
-		return "outbound"
-	}
-	return "inbound"
 }
 
 func directionFromIncoming(incoming bool) string {
@@ -314,24 +288,12 @@ func cleanCallValue(s string) string {
 	return s
 }
 
-func callLogMessageOutcome(v waProto.CallLogMessage_CallOutcome) string {
-	return cleanCallValue(v.String())
-}
-
-func callLogMessageType(v waProto.CallLogMessage_CallType) string {
-	return cleanCallValue(v.String())
-}
-
 func callLogRecordResult(v waSyncAction.CallLogRecord_CallResult) string {
 	value := cleanCallValue(v.String())
 	if value == "acceptedelsewhere" {
 		return "accepted_elsewhere"
 	}
 	return value
-}
-
-func callLogRecordType(v waSyncAction.CallLogRecord_CallType) string {
-	return cleanCallValue(v.String())
 }
 
 func callLogRecordReason(record *waSyncAction.CallLogRecord) string {
@@ -350,12 +312,13 @@ func callLogRecordReason(record *waSyncAction.CallLogRecord) string {
 func callLogMessageParticipants(participants []*waProto.CallLogMessage_CallParticipant) []ParsedCallParticipant {
 	out := make([]ParsedCallParticipant, 0, len(participants))
 	for _, p := range participants {
-		if p == nil || strings.TrimSpace(p.GetJID()) == "" {
+		jid := strings.TrimSpace(p.GetJID())
+		if jid == "" {
 			continue
 		}
 		out = append(out, ParsedCallParticipant{
-			JID:     strings.TrimSpace(p.GetJID()),
-			Outcome: callLogMessageOutcome(p.GetCallOutcome()),
+			JID:     jid,
+			Outcome: cleanCallValue(p.GetCallOutcome().String()),
 		})
 	}
 	return out
@@ -364,11 +327,12 @@ func callLogMessageParticipants(participants []*waProto.CallLogMessage_CallParti
 func callLogRecordParticipants(participants []*waSyncAction.CallLogRecord_ParticipantInfo) []ParsedCallParticipant {
 	out := make([]ParsedCallParticipant, 0, len(participants))
 	for _, p := range participants {
-		if p == nil || strings.TrimSpace(p.GetUserJID()) == "" {
+		jid := strings.TrimSpace(p.GetUserJID())
+		if jid == "" {
 			continue
 		}
 		out = append(out, ParsedCallParticipant{
-			JID:     strings.TrimSpace(p.GetUserJID()),
+			JID:     jid,
 			Outcome: callLogRecordResult(p.GetCallResult()),
 		})
 	}

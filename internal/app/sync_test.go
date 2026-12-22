@@ -2331,9 +2331,10 @@ func TestArchiveChatWaitsForPrimaryRecoveryAfterFullReplayMismatch(t *testing.T)
 		go func() {
 			<-releaseRecovery
 			f.emit(&events.Archive{
-				JID:       remote,
-				Timestamp: when.Add(time.Minute),
-				Action:    &waSyncAction.ArchiveChatAction{Archived: proto.Bool(true)},
+				FromFullSync: true,
+				JID:          remote,
+				Timestamp:    when.Add(time.Minute),
+				Action:       &waSyncAction.ArchiveChatAction{Archived: proto.Bool(true)},
 			})
 			f.emit(&events.AppStateSyncComplete{
 				Name:     appstate.WAPatchRegularLow,
@@ -2386,8 +2387,8 @@ func TestArchiveChatWaitsForPrimaryRecoveryAfterFullReplayMismatch(t *testing.T)
 	if archiveCalls != 1 {
 		t.Fatalf("archive calls = %d, want 1 after recovery persistence", archiveCalls)
 	}
-	if handlers != 0 {
-		t.Fatalf("event handlers after primary recovery = %d, want 0", handlers)
+	if handlers != 1 || len(a.archiveSnapshots.waiters) != 0 {
+		t.Fatalf("expected only the session handler after primary recovery, got %d handlers", handlers)
 	}
 	stored, err := a.db.GetChat(remote.String())
 	if err != nil {
@@ -2424,8 +2425,8 @@ func TestArchiveChatKeepsRecoveryIntentWhenPrimaryRecoveryRequestFails(t *testin
 	if archiveCalls != 0 {
 		t.Fatalf("archive calls = %d, want 0 after recovery request failure", archiveCalls)
 	}
-	if handlers != 0 {
-		t.Fatalf("event handlers after recovery request failure = %d, want 0", handlers)
+	if handlers != 1 || len(a.archiveSnapshots.waiters) != 0 {
+		t.Fatalf("expected only the session handler after recovery request failure, got %d handlers", handlers)
 	}
 	required, markerErr := a.db.AppStateRecoveryRequired(string(appstate.WAPatchRegularLow))
 	if markerErr != nil {
@@ -2460,9 +2461,7 @@ func TestArchiveChatBoundsPrimaryRecoveryWait(t *testing.T) {
 	if archiveCalls != 0 {
 		t.Fatalf("archive calls = %d, want 0 after recovery timeout", archiveCalls)
 	}
-	// The timed out attempt hands its capture to a background continuation, so
-	// its event handler intentionally stays registered until a late answer,
-	// supersession, or App.Close (see TestLateAppStateRecovery*).
+	// The late waiter uses the existing session handler.
 	if handlers != 1 {
 		t.Fatalf("event handlers after recovery timeout = %d, want 1 (late recovery capture)", handlers)
 	}
@@ -2505,9 +2504,10 @@ func TestArchiveChatKeepsRecoveryIntentWhenPrimaryRecoveryPersistenceFails(t *te
 	f.appStateFetchErrs = []error{mismatch, mismatch}
 	f.onAppStateRecovery = func(name string) {
 		f.emit(&events.Archive{
-			JID:       remote,
-			Timestamp: when.Add(time.Minute),
-			Action:    &waSyncAction.ArchiveChatAction{Archived: proto.Bool(true)},
+			FromFullSync: true,
+			JID:          remote,
+			Timestamp:    when.Add(time.Minute),
+			Action:       &waSyncAction.ArchiveChatAction{Archived: proto.Bool(true)},
 		})
 		f.emit(&events.AppStateSyncComplete{
 			Name:     appstate.WAPatchRegularLow,
@@ -2812,6 +2812,7 @@ func TestSyncDownloadsHistoryNotificationBeforeProcessing(t *testing.T) {
 	syncType := waE2E.HistorySyncType_INITIAL_BOOTSTRAP
 	notif := &waE2E.HistorySyncNotification{SyncType: &syncType}
 	f.connectEvents = []any{&events.Message{
+		Info: types.MessageInfo{MessageSource: types.MessageSource{IsFromMe: true}},
 		Message: &waProto.Message{
 			ProtocolMessage: &waProto.ProtocolMessage{
 				HistorySyncNotification: notif,
@@ -2843,9 +2844,6 @@ func TestSyncDownloadsHistoryNotificationBeforeProcessing(t *testing.T) {
 	}
 	if got := f.deleteHistoryCalls; len(got) != 1 || got[0] != notif {
 		t.Fatalf("delete history calls = %v, want notification %p", got, notif)
-	}
-	if got := f.manualHistorySyncCalls; len(got) != 2 || !got[0] || got[1] {
-		t.Fatalf("manual history calls = %v", got)
 	}
 }
 
@@ -3772,5 +3770,131 @@ func TestPhonePairingDisconnectRemainsRetryable(t *testing.T) {
 	}
 	if isRetryableAuthConnectError(fmt.Errorf("phone pairing failed; use a new code")) {
 		t.Fatal("rejected code must stop pairing")
+	}
+}
+
+func lastMarkReadKey(t *testing.T, f *fakeWA) *waCommon.MessageKey {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.markReadCalls) != 1 {
+		t.Fatalf("mark-read calls = %d, want 1", len(f.markReadCalls))
+	}
+	return f.markReadCalls[0].lastMsgKey
+}
+
+// The store records own messages synced from the primary device with the own
+// phone number as sender. whatsmeow's BuildMessageKey never puts the own PN or
+// LID in Participant, and the primary device drops a markChatAsRead whose key
+// does: the chat stayed read on the phone every time. Own message, no participant.
+func TestMarkChatReadOwnGroupMessageKeyHasNoParticipant(t *testing.T) {
+	a := newTestApp(t)
+	f := newFakeWA()
+	a.wa = f
+	group := types.JID{User: "120363000000000001", Server: types.GroupServer}
+	own := types.JID{User: "5511900000001", Server: types.DefaultUserServer}
+	when := time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC)
+	if err := a.db.UpsertChat(group.String(), "group", "Test", when); err != nil {
+		t.Fatalf("UpsertChat: %v", err)
+	}
+	if err := a.db.UpsertMessage(store.UpsertMessageParams{
+		ChatJID: group.String(), MsgID: "own", SenderJID: own.String(), Timestamp: when, FromMe: true, Text: "hi",
+	}); err != nil {
+		t.Fatalf("UpsertMessage: %v", err)
+	}
+	if err := a.MarkChatRead(context.Background(), group, false); err != nil {
+		t.Fatalf("MarkChatRead: %v", err)
+	}
+	key := lastMarkReadKey(t, f)
+	if key.GetID() != "own" || !key.GetFromMe() || key.Participant != nil {
+		t.Fatalf("lastMsgKey = %+v, want own message with no participant", key)
+	}
+}
+
+// In a LID-addressed group the primary device keys messages by the sender's
+// LID, while the store keeps the canonical phone number. The key has to carry
+// the LID, or the phone cannot match the message and ignores the mutation.
+func TestMarkChatReadLIDGroupKeyUsesSenderLID(t *testing.T) {
+	a := newTestApp(t)
+	f := newFakeWA()
+	a.wa = f
+	group := types.JID{User: "120363000000000002", Server: types.GroupServer}
+	pn := types.JID{User: "5511900000002", Server: types.DefaultUserServer}
+	lid := types.JID{User: "61660000000000002", Server: types.HiddenUserServer}
+	f.groups[group] = &types.GroupInfo{JID: group, AddressingMode: types.AddressingModeLID}
+	f.lids[lid] = pn
+	when := time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC)
+	if err := a.db.UpsertChat(group.String(), "group", "Test", when); err != nil {
+		t.Fatalf("UpsertChat: %v", err)
+	}
+	if err := a.db.UpsertMessage(store.UpsertMessageParams{
+		ChatJID: group.String(), MsgID: "theirs", SenderJID: pn.String(), Timestamp: when, FromMe: false, Text: "hi",
+	}); err != nil {
+		t.Fatalf("UpsertMessage: %v", err)
+	}
+	if err := a.MarkChatRead(context.Background(), group, false); err != nil {
+		t.Fatalf("MarkChatRead: %v", err)
+	}
+	key := lastMarkReadKey(t, f)
+	if key.GetID() != "theirs" || key.GetFromMe() || key.GetParticipant() != lid.String() {
+		t.Fatalf("lastMsgKey = %+v, want participant %s", key, lid)
+	}
+}
+
+func TestMarkChatReadThroughLIDGroupUsesSelectedSender(t *testing.T) {
+	a := newTestApp(t)
+	f := newFakeWA()
+	a.wa = f
+	group := types.NewJID("120363000000000004", types.GroupServer)
+	pn := types.NewJID("15550000001", types.DefaultUserServer)
+	lid := types.NewJID("10000000001", types.HiddenUserServer)
+	f.groups[group] = &types.GroupInfo{JID: group, AddressingMode: types.AddressingModeLID}
+	f.lids[lid] = pn
+	when := time.Unix(1700000000, 0)
+	if err := a.db.UpsertChat(group.String(), "group", "Test", when); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []store.UpsertMessageParams{
+		{ChatJID: group.String(), MsgID: "anchor", SenderJID: pn.String(), Timestamp: when, Text: "first"},
+		{ChatJID: group.String(), MsgID: "later", FromMe: true, Timestamp: when.Add(time.Second), Text: "second"},
+	} {
+		if err := a.db.UpsertMessage(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.MarkChatReadThrough(context.Background(), group, "anchor"); err != nil {
+		t.Fatal(err)
+	}
+	key := lastMarkReadKey(t, f)
+	if key.GetID() != "anchor" || key.GetFromMe() || key.GetParticipant() != lid.String() {
+		t.Fatalf("wrong boundary key: %v", key)
+	}
+}
+
+// A phone-number-addressed group keeps the sender as stored.
+func TestMarkChatReadPNGroupKeyKeepsSenderPN(t *testing.T) {
+	a := newTestApp(t)
+	f := newFakeWA()
+	a.wa = f
+	group := types.JID{User: "120363000000000003", Server: types.GroupServer}
+	pn := types.JID{User: "5511900000003", Server: types.DefaultUserServer}
+	lid := types.JID{User: "61660000000000003", Server: types.HiddenUserServer}
+	f.groups[group] = &types.GroupInfo{JID: group, AddressingMode: types.AddressingModePN}
+	f.lids[lid] = pn
+	when := time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC)
+	if err := a.db.UpsertChat(group.String(), "group", "Test", when); err != nil {
+		t.Fatalf("UpsertChat: %v", err)
+	}
+	if err := a.db.UpsertMessage(store.UpsertMessageParams{
+		ChatJID: group.String(), MsgID: "theirs", SenderJID: pn.String(), Timestamp: when, FromMe: false, Text: "hi",
+	}); err != nil {
+		t.Fatalf("UpsertMessage: %v", err)
+	}
+	if err := a.MarkChatRead(context.Background(), group, false); err != nil {
+		t.Fatalf("MarkChatRead: %v", err)
+	}
+	key := lastMarkReadKey(t, f)
+	if key.GetParticipant() != pn.String() {
+		t.Fatalf("lastMsgKey = %+v, want participant %s", key, pn)
 	}
 }

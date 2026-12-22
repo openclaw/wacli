@@ -1,13 +1,15 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestSyncCommandExposesWebhookFlags(t *testing.T) {
 	cmd := newSyncCmd(&rootFlags{})
-	for _, name := range []string{"webhook", "webhook-secret", "webhook-allow-private", "webhook-events"} {
+	for _, name := range []string{"webhook", "webhook-secret", "webhook-secret-file", "webhook-allow-private", "webhook-events"} {
 		if cmd.Flags().Lookup(name) == nil {
 			t.Fatalf("missing --%s flag", name)
 		}
@@ -72,5 +74,36 @@ func TestSyncCommandRejectsInvalidPresenceMode(t *testing.T) {
 	err := cmd.Execute()
 	if err == nil || !strings.Contains(err.Error(), "--presence-mode must be one of: normal, quiet") {
 		t.Fatalf("expected presence-mode validation error, got %v", err)
+	}
+}
+
+func TestSyncWebhookSecretFile(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "synthetic")
+	for _, tt := range []struct{ data, want string }{{" value ", " value "}, {"value\n", "value"}, {"value\r\n", "value"}, {"value\n\n", "value\n"}, {"", ""}, {" \n", ""}, {strings.Repeat("s", 65537), ""}} {
+		if err := os.WriteFile(file, []byte(tt.data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := readWebhookSecret(file)
+		if (err != nil) != (tt.want == "") || got != tt.want {
+			t.Errorf("wrong result for %d input bytes, error %v", len(tt.data), err)
+		}
+	}
+	for _, path := range []string{t.TempDir(), filepath.Join(t.TempDir(), "missing")} {
+		if _, err := readWebhookSecret(path); err == nil {
+			t.Fatal("expected a regular file")
+		}
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--webhook-secret-file", file}, "requires --webhook"},
+		{[]string{"--webhook", "https://example.com", "--webhook-secret-file", file, "--webhook-secret="}, "mutually exclusive"},
+	} {
+		cmd := newSyncCmd(&rootFlags{})
+		cmd.SetArgs(tc.args)
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("got %v, want %s", err, tc.want)
+		}
 	}
 }

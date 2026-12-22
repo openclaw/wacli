@@ -2,6 +2,7 @@ package syscontacts
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,41 +22,40 @@ type Contact struct {
 }
 
 func (c Contact) Name() string {
-	if strings.TrimSpace(c.FullName) != "" {
-		return strings.TrimSpace(c.FullName)
+	if name := strings.TrimSpace(c.FullName); name != "" {
+		return name
 	}
-	return strings.TrimSpace(strings.Join([]string{c.FirstName, c.LastName}, " "))
+	return strings.TrimSpace(c.FirstName + " " + c.LastName)
 }
 
 func Decode(r io.Reader) ([]Contact, error) {
-	raw, err := io.ReadAll(io.LimitReader(r, int64(MaxContactsDecodeBytes)+1))
+	raw, err := io.ReadAll(io.LimitReader(r, MaxContactsDecodeBytes+1))
 	if err != nil {
 		return nil, err
 	}
 	if len(raw) > MaxContactsDecodeBytes {
 		return nil, errContactsExportTooLarge
 	}
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
 		return nil, nil
 	}
-	if strings.HasPrefix(trimmed, "[") {
-		var contacts []Contact
-		if err := json.Unmarshal([]byte(trimmed), &contacts); err != nil {
+	var contacts []Contact
+	if trimmed[0] == '[' {
+		if err := json.Unmarshal(trimmed, &contacts); err != nil {
 			return nil, err
 		}
 		return contacts, nil
 	}
 
-	var contacts []Contact
-	scanner := bufio.NewScanner(strings.NewReader(trimmed))
+	scanner := bufio.NewScanner(bytes.NewReader(trimmed))
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
 			continue
 		}
 		var c Contact
-		if err := json.Unmarshal([]byte(line), &c); err != nil {
+		if err := json.Unmarshal(line, &c); err != nil {
 			return nil, err
 		}
 		contacts = append(contacts, c)
@@ -90,9 +90,5 @@ func NormalizePhone(phone string) string {
 			b.WriteRune(r)
 		}
 	}
-	out := b.String()
-	if strings.HasPrefix(out, "00") {
-		out = strings.TrimPrefix(out, "00")
-	}
-	return out
+	return strings.TrimPrefix(b.String(), "00")
 }

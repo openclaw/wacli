@@ -16,10 +16,8 @@ import (
 // maximum number of options a voter may pick (1 = single-select). The poll
 // can optionally be wrapped in an EphemeralMessage for disappearing chats.
 func (c *Client) SendPoll(ctx context.Context, to types.JID, name string, options []string, selectable int, ephemeral bool) (types.MessageID, error) {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return "", fmt.Errorf("not connected")
 	}
 	var groupInfo *types.GroupInfo
@@ -91,18 +89,15 @@ func wrapEphemeralPollMessage(msg *waE2E.Message) *waE2E.Message {
 // DMs so the PollCreationMessageKey embedded by BuildPollVote matches the
 // chat/sender on the wire.
 func (c *Client) SendPollVote(ctx context.Context, pollInfo *types.MessageInfo, options []string) (types.MessageID, error) {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return "", fmt.Errorf("not connected")
 	}
 	if pollInfo == nil {
 		return "", fmt.Errorf("poll info is required")
 	}
 
-	info := *pollInfo
-	info = rewritePollVoteInfoForLID(ctx, cli, info, resolvePNToLID)
+	info := rewritePollVoteInfoForLID(ctx, cli, *pollInfo, resolvePNToLID)
 
 	msg, err := cli.BuildPollVote(ctx, &info, options)
 	if err != nil {
@@ -121,16 +116,14 @@ func rewritePollVoteInfoForLID(ctx context.Context, cli *whatsmeow.Client, info 
 	if cli == nil || cli.Store == nil || cli.Store.LIDMigrationTimestamp <= 0 || resolve == nil {
 		return info
 	}
-	switch info.Chat.Server {
-	case types.DefaultUserServer:
+	if info.Chat.Server != types.DefaultUserServer && info.Chat.Server != types.HiddenUserServer {
+		return info
+	}
+	if info.Chat.Server == types.DefaultUserServer {
 		info.Chat = resolve(ctx, cli, info.Chat)
-		if info.Sender.Server == types.DefaultUserServer {
-			info.Sender = resolve(ctx, cli, info.Sender)
-		}
-	case types.HiddenUserServer:
-		if info.Sender.Server == types.DefaultUserServer {
-			info.Sender = resolve(ctx, cli, info.Sender)
-		}
+	}
+	if info.Sender.Server == types.DefaultUserServer {
+		info.Sender = resolve(ctx, cli, info.Sender)
 	}
 	return info
 }

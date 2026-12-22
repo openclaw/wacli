@@ -54,15 +54,74 @@ var schemaMigrations = []migration{
 	{version: 44, name: "ordered message mentions", up: migrateMentions},
 	{version: 45, name: "bounded message edit history", up: migrateEditHistory},
 	{version: 46, name: "message arrival journal and send provenance", up: migrateArrivals},
+	{version: 47, name: "HD media parent links", up: migrateHDParents},
+	{version: 48, name: "message delivery replay state", up: migrateDeliveryState},
+	{version: 49, name: "separate archive snapshot boundaries", up: migrateChatAutoUnarchive},
+}
+
+func migrateDeliveryState(d *DB) error {
+	messages, err := d.tableExists("messages")
+	if err != nil {
+		return err
+	}
+	if messages {
+		if err := d.addMissingColumns("messages",
+			schemaColumn{"poll_retries", `ALTER TABLE messages ADD COLUMN poll_retries INTEGER NOT NULL DEFAULT 0`},
+			schemaColumn{"awaiting_original", `ALTER TABLE messages ADD COLUMN awaiting_original INTEGER NOT NULL DEFAULT 0`},
+			schemaColumn{"original_rowid", `ALTER TABLE messages ADD COLUMN original_rowid INTEGER`},
+			schemaColumn{"counted_live", `ALTER TABLE messages ADD COLUMN counted_live INTEGER NOT NULL DEFAULT 0`},
+		); err != nil {
+			return err
+		}
+	}
+	if exists, err := d.tableExists("chats"); err != nil || !exists {
+		return err
+	}
+	if err := d.addMissingColumns("chats",
+		schemaColumn{"pending_read_ids", `ALTER TABLE chats ADD COLUMN pending_read_ids TEXT`},
+		schemaColumn{"read_through_ts", `ALTER TABLE chats ADD COLUMN read_through_ts INTEGER`},
+		schemaColumn{"read_through_rowid", `ALTER TABLE chats ADD COLUMN read_through_rowid INTEGER`},
+		schemaColumn{"history_read_at", `ALTER TABLE chats ADD COLUMN history_read_at INTEGER`},
+		schemaColumn{"history_cleared_at", `ALTER TABLE chats ADD COLUMN history_cleared_at INTEGER`},
+		schemaColumn{"history_read_order", `ALTER TABLE chats ADD COLUMN history_read_order INTEGER`},
+		schemaColumn{"history_marked_at", `ALTER TABLE chats ADD COLUMN history_marked_at INTEGER`},
+		schemaColumn{"history_marked_order", `ALTER TABLE chats ADD COLUMN history_marked_order INTEGER`},
+		schemaColumn{"history_covered_ts", `ALTER TABLE chats ADD COLUMN history_covered_ts INTEGER`},
+		schemaColumn{"history_covered_ids", `ALTER TABLE chats ADD COLUMN history_covered_ids TEXT`},
+		schemaColumn{"history_seen_before", `ALTER TABLE chats ADD COLUMN history_seen_before INTEGER`},
+		schemaColumn{"history_count_ts", `ALTER TABLE chats ADD COLUMN history_count_ts INTEGER`},
+		schemaColumn{"history_reported_count", `ALTER TABLE chats ADD COLUMN history_reported_count INTEGER`},
+		schemaColumn{"history_count_order", `ALTER TABLE chats ADD COLUMN history_count_order INTEGER`},
+		schemaColumn{"history_unread_order", `ALTER TABLE chats ADD COLUMN history_unread_order INTEGER`},
+		schemaColumn{"history_unread_ts", `ALTER TABLE chats ADD COLUMN history_unread_ts INTEGER`},
+		schemaColumn{"history_unread_ids", `ALTER TABLE chats ADD COLUMN history_unread_ids TEXT`},
+	); err != nil || !messages {
+		return err
+	}
+	// Legacy stores identify unread messages by the same eligible suffix
+	// used for read receipts. Preserve it across the first deferred sync.
+	_, err = d.sql.Exec(`
+		CREATE TABLE IF NOT EXISTS history_delivery_order (
+			notification_id TEXT PRIMARY KEY, first_seen INTEGER NOT NULL
+		);
+		WITH ranked AS (
+			SELECT m.rowid AS id, c.unread_count AS n,
+				ROW_NUMBER() OVER (PARTITION BY chat_jid ORDER BY ts DESC, m.rowid DESC) AS pos
+			FROM chats c JOIN messages m ON m.chat_jid=c.jid
+			WHERE c.unread_count>0 AND ` + receiptContent + `
+		)
+		UPDATE messages SET counted_live=1 WHERE rowid IN (SELECT id FROM ranked WHERE pos<=n)`)
+	return err
 }
 
 // Zero leaves legacy rows' existing timestamp as their freshness watermark.
 func migrateMessageContentTimestamp(d *DB) error {
-	exists, err := d.tableExists("messages")
-	if err != nil || !exists {
+	if exists, err := d.tableExists("messages"); err != nil || !exists {
 		return err
 	}
-	return addMessageColumnIfMissing(d, "content_ts", `ALTER TABLE messages ADD COLUMN content_ts INTEGER NOT NULL DEFAULT 0`)
+	return d.addMissingColumns("messages",
+		schemaColumn{"content_ts", `ALTER TABLE messages ADD COLUMN content_ts INTEGER NOT NULL DEFAULT 0`},
+	)
 }
 
 func migratePlaceholderChatActivity(d *DB) error {
@@ -243,7 +302,7 @@ func migrateAppStateRecoveryIntents(d *DB) error {
 	if err != nil {
 		return fmt.Errorf("begin app state recovery marker handoff: %w", err)
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer tx.Rollback()
 	if _, err := tx.Exec(`
 		INSERT INTO app_state_recovery_intents(collection)
 		SELECT legacy.collection
@@ -323,11 +382,8 @@ func ensureAppStateRecoveryIntents(d *DB) error {
 
 func migrateMessageTombstoneMetadata(d *DB) error {
 	hasTable, err := d.tableExists("messages")
-	if err != nil {
+	if err != nil || !hasTable {
 		return err
-	}
-	if !hasTable {
-		return nil
 	}
 	if err := ensureMessageTombstoneColumns(d); err != nil {
 		return err
@@ -362,17 +418,14 @@ func migrateMessageTombstoneMetadata(d *DB) error {
 }
 
 func ensureMessageTombstoneColumns(d *DB) error {
-	hasTable, err := d.tableExists("messages")
-	if err != nil || !hasTable {
+	if exists, err := d.tableExists("messages"); err != nil || !exists {
 		return err
 	}
-	if err := addMessageColumnIfMissing(d, "deleted_at", `ALTER TABLE messages ADD COLUMN deleted_at INTEGER`); err != nil {
-		return err
-	}
-	if err := addMessageColumnIfMissing(d, "deletion_reason", `ALTER TABLE messages ADD COLUMN deletion_reason TEXT`); err != nil {
-		return err
-	}
-	return addMessageColumnIfMissing(d, "payload_purged_at", `ALTER TABLE messages ADD COLUMN payload_purged_at INTEGER`)
+	return d.addMissingColumns("messages",
+		schemaColumn{"deleted_at", `ALTER TABLE messages ADD COLUMN deleted_at INTEGER`},
+		schemaColumn{"deletion_reason", `ALTER TABLE messages ADD COLUMN deletion_reason TEXT`},
+		schemaColumn{"payload_purged_at", `ALTER TABLE messages ADD COLUMN payload_purged_at INTEGER`},
+	)
 }
 
 func ensureMessagePayloadPurgesTable(d *DB) error {
@@ -391,38 +444,33 @@ func ensureMessagePayloadPurgesTable(d *DB) error {
 	return nil
 }
 
-func addMessageColumnIfMissing(d *DB, column, ddl string) error {
-	has, err := d.tableHasColumn("messages", column)
-	if err != nil {
-		return err
-	}
-	if has {
-		return nil
-	}
-	if _, err := d.sql.Exec(ddl); err != nil {
-		return fmt.Errorf("add messages.%s column: %w", column, err)
+type schemaColumn struct {
+	name string
+	ddl  string
+}
+
+func (d *DB) addMissingColumns(table string, columns ...schemaColumn) error {
+	for _, col := range columns {
+		has, err := d.tableHasColumn(table, col.name)
+		if err != nil {
+			return err
+		}
+		if !has {
+			if _, err := d.sql.Exec(col.ddl); err != nil {
+				return fmt.Errorf("add %s.%s column: %w", table, col.name, err)
+			}
+		}
 	}
 	return nil
 }
 
 func migrateMessagesMediaUnavailableColumn(d *DB) error {
-	hasTable, err := d.tableExists("messages")
-	if err != nil {
+	if exists, err := d.tableExists("messages"); err != nil || !exists {
 		return err
 	}
-	if !hasTable {
-		return nil
-	}
-	has, err := d.tableHasColumn("messages", "media_unavailable_at")
-	if err != nil {
-		return err
-	}
-	if !has {
-		if _, err := d.sql.Exec(`ALTER TABLE messages ADD COLUMN media_unavailable_at INTEGER`); err != nil {
-			return fmt.Errorf("add messages.media_unavailable_at column: %w", err)
-		}
-	}
-	return nil
+	return d.addMissingColumns("messages",
+		schemaColumn{"media_unavailable_at", `ALTER TABLE messages ADD COLUMN media_unavailable_at INTEGER`},
+	)
 }
 
 func (d *DB) ensureSchema() error {
@@ -482,69 +530,38 @@ func (d *DB) ensureCurrentSchema() error {
 	if err := migrateMessageContentTimestamp(d); err != nil {
 		return err
 	}
-	// Keep idempotent DDL guards here, not in query/write paths. This catches
-	// local stores from interrupted or pre-release migrations where a version
-	// row exists but the expected object does not.
-	if err := migratePolls(d); err != nil {
-		return fmt.Errorf("ensure current polls schema: %w", err)
-	}
-	if err := migrateCallEvents(d); err != nil {
-		return fmt.Errorf("ensure current call events schema: %w", err)
-	}
-	if err := migrateMessagesEditedColumns(d); err != nil {
-		return fmt.Errorf("ensure current messages edited columns: %w", err)
-	}
-	if err := migrateStatusMessages(d); err != nil {
-		return fmt.Errorf("ensure current status messages schema: %w", err)
-	}
-	if err := migrateChatUnreadCountColumn(d); err != nil {
-		return fmt.Errorf("ensure current chat unread count column: %w", err)
-	}
-	if err := migrateMessagesQuotedColumns(d); err != nil {
-		return fmt.Errorf("ensure current messages quoted columns: %w", err)
-	}
-	if err := migrateMessagesMediaUnavailableColumn(d); err != nil {
-		return fmt.Errorf("ensure current messages media unavailable column: %w", err)
-	}
-	if err := ensureMessageTombstoneColumns(d); err != nil {
-		return fmt.Errorf("ensure current message tombstone columns: %w", err)
-	}
-	if err := ensureMessagePayloadPurgesTable(d); err != nil {
-		return fmt.Errorf("ensure current message payload purge ledger: %w", err)
-	}
-	if err := ensureMessageLocalMediaAliasesTable(d); err != nil {
-		return fmt.Errorf("ensure current message local media aliases: %w", err)
-	}
-	if err := ensureAppStateRecoveryIntents(d); err != nil {
-		return fmt.Errorf("ensure current app state recovery intents: %w", err)
-	}
-	if err := ensureAppStateFullSyncBroken(d); err != nil {
-		return fmt.Errorf("ensure current app state full sync verification flags: %w", err)
-	}
-	if err := migrateMessageLocations(d); err != nil {
-		return fmt.Errorf("ensure current message locations schema: %w", err)
-	}
-	if err := migrateUnavailableAppStateKeys(d); err != nil {
-		return fmt.Errorf("ensure unavailable app state keys: %w", err)
-	}
-	if err := migrateChatAutoUnarchive(d); err != nil {
-		return fmt.Errorf("ensure chat auto-unarchive state: %w", err)
+	// An interrupted or prerelease migration can leave a version marker without its schema.
+	for _, check := range []struct {
+		name  string
+		apply func(*DB) error
+	}{
+		{"current polls schema", migratePolls},
+		{"current call events schema", migrateCallEvents},
+		{"current messages edited columns", migrateMessagesEditedColumns},
+		{"current status messages schema", migrateStatusMessages},
+		{"current chat unread count column", migrateChatUnreadCountColumn},
+		{"current messages quoted columns", migrateMessagesQuotedColumns},
+		{"current messages media unavailable column", migrateMessagesMediaUnavailableColumn},
+		{"current message tombstone columns", ensureMessageTombstoneColumns},
+		{"current message payload purge ledger", ensureMessagePayloadPurgesTable},
+		{"current message local media aliases", ensureMessageLocalMediaAliasesTable},
+		{"current app state recovery intents", ensureAppStateRecoveryIntents},
+		{"current app state full sync verification flags", ensureAppStateFullSyncBroken},
+		{"current message locations schema", migrateMessageLocations},
+		{"unavailable app state keys", migrateUnavailableAppStateKeys},
+		{"chat auto-unarchive state", migrateChatAutoUnarchive},
+	} {
+		if err := check.apply(d); err != nil {
+			return fmt.Errorf("ensure %s: %w", check.name, err)
+		}
 	}
 	return nil
 }
 
 func migrateGroupsLeftAt(d *DB) error {
-	hasLeftAt, err := d.tableHasColumn("groups", "left_at")
-	if err != nil {
-		return err
-	}
-	if hasLeftAt {
-		return nil
-	}
-	if _, err := d.sql.Exec(`ALTER TABLE groups ADD COLUMN left_at INTEGER`); err != nil {
-		return fmt.Errorf("add groups.left_at column: %w", err)
-	}
-	return nil
+	return d.addMissingColumns("groups",
+		schemaColumn{"left_at", `ALTER TABLE groups ADD COLUMN left_at INTEGER`},
+	)
 }
 
 func migrateMessagesDisplayText(d *DB) error {
@@ -562,67 +579,27 @@ func migrateMessagesDisplayText(d *DB) error {
 }
 
 func migrateMessagesForwardedColumns(d *DB) error {
-	hasForwarded, err := d.tableHasColumn("messages", "is_forwarded")
-	if err != nil {
-		return err
-	}
-	if !hasForwarded {
-		if _, err := d.sql.Exec(`ALTER TABLE messages ADD COLUMN is_forwarded INTEGER NOT NULL DEFAULT 0`); err != nil {
-			return fmt.Errorf("add messages.is_forwarded column: %w", err)
-		}
-	}
-
-	hasScore, err := d.tableHasColumn("messages", "forwarding_score")
-	if err != nil {
-		return err
-	}
-	if !hasScore {
-		if _, err := d.sql.Exec(`ALTER TABLE messages ADD COLUMN forwarding_score INTEGER NOT NULL DEFAULT 0`); err != nil {
-			return fmt.Errorf("add messages.forwarding_score column: %w", err)
-		}
-	}
-	return nil
+	return d.addMissingColumns("messages",
+		schemaColumn{"is_forwarded", `ALTER TABLE messages ADD COLUMN is_forwarded INTEGER NOT NULL DEFAULT 0`},
+		schemaColumn{"forwarding_score", `ALTER TABLE messages ADD COLUMN forwarding_score INTEGER NOT NULL DEFAULT 0`},
+	)
 }
 
 func migrateMessagesReactionColumns(d *DB) error {
-	if err := addTextColumnIfMissing(d, "reaction_to_id", `ALTER TABLE messages ADD COLUMN reaction_to_id TEXT`); err != nil {
-		return err
-	}
-	if err := addTextColumnIfMissing(d, "reaction_emoji", `ALTER TABLE messages ADD COLUMN reaction_emoji TEXT`); err != nil {
-		return err
-	}
-	return nil
-}
-
-func addTextColumnIfMissing(d *DB, col, stmt string) error {
-	has, err := d.tableHasColumn("messages", col)
-	if err != nil {
-		return err
-	}
-	if has {
-		return nil
-	}
-	if _, err := d.sql.Exec(stmt); err != nil {
-		return fmt.Errorf("add messages.%s column: %w", col, err)
-	}
-	return nil
+	return d.addMissingColumns("messages",
+		schemaColumn{"reaction_to_id", `ALTER TABLE messages ADD COLUMN reaction_to_id TEXT`},
+		schemaColumn{"reaction_emoji", `ALTER TABLE messages ADD COLUMN reaction_emoji TEXT`},
+	)
 }
 
 func migrateMessagesQuotedColumns(d *DB) error {
-	hasTable, err := d.tableExists("messages")
-	if err != nil {
+	if exists, err := d.tableExists("messages"); err != nil || !exists {
 		return err
 	}
-	if !hasTable {
-		return nil
-	}
-	if err := addTextColumnIfMissing(d, "quoted_msg_id", `ALTER TABLE messages ADD COLUMN quoted_msg_id TEXT`); err != nil {
-		return err
-	}
-	if err := addTextColumnIfMissing(d, "quoted_sender_jid", `ALTER TABLE messages ADD COLUMN quoted_sender_jid TEXT`); err != nil {
-		return err
-	}
-	return nil
+	return d.addMissingColumns("messages",
+		schemaColumn{"quoted_msg_id", `ALTER TABLE messages ADD COLUMN quoted_msg_id TEXT`},
+		schemaColumn{"quoted_sender_jid", `ALTER TABLE messages ADD COLUMN quoted_sender_jid TEXT`},
+	)
 }
 
 func migrateStarredMessages(d *DB) error {
@@ -643,63 +620,36 @@ func migrateStarredMessages(d *DB) error {
 }
 
 func migrateMessagesRevokedColumn(d *DB) error {
-	hasRevoked, err := d.tableHasColumn("messages", "revoked")
-	if err != nil {
+	if err := d.addMissingColumns("messages",
+		schemaColumn{"revoked", `ALTER TABLE messages ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0`},
+	); err != nil {
 		return err
-	}
-	if !hasRevoked {
-		if _, err := d.sql.Exec(`ALTER TABLE messages ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0`); err != nil {
-			return fmt.Errorf("add messages.revoked column: %w", err)
-		}
 	}
 	return migrateMessagesFTS(d)
 }
 
 func migrateMessagesDeletedForMeColumn(d *DB) error {
-	hasDeletedForMe, err := d.tableHasColumn("messages", "deleted_for_me")
-	if err != nil {
+	if err := d.addMissingColumns("messages",
+		schemaColumn{"deleted_for_me", `ALTER TABLE messages ADD COLUMN deleted_for_me INTEGER NOT NULL DEFAULT 0`},
+	); err != nil {
 		return err
-	}
-	if !hasDeletedForMe {
-		if _, err := d.sql.Exec(`ALTER TABLE messages ADD COLUMN deleted_for_me INTEGER NOT NULL DEFAULT 0`); err != nil {
-			return fmt.Errorf("add messages.deleted_for_me column: %w", err)
-		}
 	}
 	return migrateMessagesFTS(d)
 }
 
 func migrateChatStateColumns(d *DB) error {
-	cols := []struct {
-		name string
-		ddl  string
-	}{
-		{"archived", "ALTER TABLE chats ADD COLUMN archived INTEGER NOT NULL DEFAULT 0"},
-		{"pinned", "ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0"},
-		{"muted_until", "ALTER TABLE chats ADD COLUMN muted_until INTEGER NOT NULL DEFAULT 0"},
-		{"unread", "ALTER TABLE chats ADD COLUMN unread INTEGER NOT NULL DEFAULT 0"},
-	}
-	for _, col := range cols {
-		has, err := d.tableHasColumn("chats", col.name)
-		if err != nil {
-			return err
-		}
-		if has {
-			continue
-		}
-		if _, err := d.sql.Exec(col.ddl); err != nil {
-			return fmt.Errorf("add chats.%s column: %w", col.name, err)
-		}
-	}
-	return nil
+	return d.addMissingColumns("chats",
+		schemaColumn{"archived", `ALTER TABLE chats ADD COLUMN archived INTEGER NOT NULL DEFAULT 0`},
+		schemaColumn{"pinned", `ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`},
+		schemaColumn{"muted_until", `ALTER TABLE chats ADD COLUMN muted_until INTEGER NOT NULL DEFAULT 0`},
+		schemaColumn{"unread", `ALTER TABLE chats ADD COLUMN unread INTEGER NOT NULL DEFAULT 0`},
+	)
 }
 
 func migrateChatUnreadCountColumn(d *DB) error {
 	hasChats, err := d.tableExists("chats")
-	if err != nil {
+	if err != nil || !hasChats {
 		return err
-	}
-	if !hasChats {
-		return nil
 	}
 	hasUnreadCount, err := d.tableHasColumn("chats", "unread_count")
 	if err != nil {
@@ -712,11 +662,8 @@ func migrateChatUnreadCountColumn(d *DB) error {
 		return fmt.Errorf("add chats.unread_count column: %w", err)
 	}
 	hasUnread, err := d.tableHasColumn("chats", "unread")
-	if err != nil {
+	if err != nil || !hasUnread {
 		return err
-	}
-	if !hasUnread {
-		return nil
 	}
 	if _, err := d.sql.Exec(`
 		UPDATE chats
@@ -737,24 +684,11 @@ func migrateChatUnreadCountColumn(d *DB) error {
 }
 
 func migrateGroupHierarchyColumns(d *DB) error {
-	cols := []struct {
-		name string
-		ddl  string
-	}{
-		{"is_parent", "ALTER TABLE groups ADD COLUMN is_parent INTEGER NOT NULL DEFAULT 0"},
-		{"linked_parent_jid", "ALTER TABLE groups ADD COLUMN linked_parent_jid TEXT"},
-	}
-	for _, col := range cols {
-		has, err := d.tableHasColumn("groups", col.name)
-		if err != nil {
-			return err
-		}
-		if has {
-			continue
-		}
-		if _, err := d.sql.Exec(col.ddl); err != nil {
-			return fmt.Errorf("add groups.%s column: %w", col.name, err)
-		}
+	if err := d.addMissingColumns("groups",
+		schemaColumn{"is_parent", `ALTER TABLE groups ADD COLUMN is_parent INTEGER NOT NULL DEFAULT 0`},
+		schemaColumn{"linked_parent_jid", `ALTER TABLE groups ADD COLUMN linked_parent_jid TEXT`},
+	); err != nil {
+		return err
 	}
 	if _, err := d.sql.Exec(`CREATE INDEX IF NOT EXISTS idx_groups_linked_parent_jid ON groups(linked_parent_jid)`); err != nil {
 		return fmt.Errorf("create groups linked-parent index: %w", err)
@@ -763,53 +697,22 @@ func migrateGroupHierarchyColumns(d *DB) error {
 }
 
 func migrateMessagesButtonsColumn(d *DB) error {
-	hasTable, err := d.tableExists("messages")
-	if err != nil {
+	if exists, err := d.tableExists("messages"); err != nil || !exists {
 		return err
 	}
-	if !hasTable {
-		return nil
-	}
-	has, err := d.tableHasColumn("messages", "buttons")
-	if err != nil {
-		return err
-	}
-	if has {
-		return nil
-	}
-	if _, err := d.sql.Exec(`ALTER TABLE messages ADD COLUMN buttons TEXT`); err != nil {
-		return fmt.Errorf("add messages.buttons column: %w", err)
-	}
-	return nil
+	return d.addMissingColumns("messages",
+		schemaColumn{"buttons", `ALTER TABLE messages ADD COLUMN buttons TEXT`},
+	)
 }
 
 func migrateMessagesEditedColumns(d *DB) error {
-	hasTable, err := d.tableExists("messages")
-	if err != nil {
+	if exists, err := d.tableExists("messages"); err != nil || !exists {
 		return err
 	}
-	if !hasTable {
-		return nil
-	}
-	has, err := d.tableHasColumn("messages", "edited")
-	if err != nil {
-		return err
-	}
-	if !has {
-		if _, err := d.sql.Exec(`ALTER TABLE messages ADD COLUMN edited INTEGER NOT NULL DEFAULT 0`); err != nil {
-			return fmt.Errorf("add messages.edited column: %w", err)
-		}
-	}
-	has, err = d.tableHasColumn("messages", "edited_ts")
-	if err != nil {
-		return err
-	}
-	if !has {
-		if _, err := d.sql.Exec(`ALTER TABLE messages ADD COLUMN edited_ts INTEGER NOT NULL DEFAULT 0`); err != nil {
-			return fmt.Errorf("add messages.edited_ts column: %w", err)
-		}
-	}
-	return nil
+	return d.addMissingColumns("messages",
+		schemaColumn{"edited", `ALTER TABLE messages ADD COLUMN edited INTEGER NOT NULL DEFAULT 0`},
+		schemaColumn{"edited_ts", `ALTER TABLE messages ADD COLUMN edited_ts INTEGER NOT NULL DEFAULT 0`},
+	)
 }
 
 func migratePolls(d *DB) error {
@@ -902,24 +805,12 @@ func migrateStatusMessages(d *DB) error {
 }
 
 func migrateContactsSystemNameColumn(d *DB) error {
-	hasContacts, err := d.tableExists("contacts")
-	if err != nil {
+	if exists, err := d.tableExists("contacts"); err != nil || !exists {
 		return err
 	}
-	if !hasContacts {
-		return nil
-	}
-	hasSystemName, err := d.tableHasColumn("contacts", "system_name")
-	if err != nil {
-		return err
-	}
-	if hasSystemName {
-		return nil
-	}
-	if _, err := d.sql.Exec(`ALTER TABLE contacts ADD COLUMN system_name TEXT`); err != nil {
-		return fmt.Errorf("add contacts.system_name column: %w", err)
-	}
-	return nil
+	return d.addMissingColumns("contacts",
+		schemaColumn{"system_name", `ALTER TABLE contacts ADD COLUMN system_name TEXT`},
+	)
 }
 
 func migrateMessagesFTS(d *DB) error {
@@ -949,7 +840,6 @@ func migrateMessagesFTS(d *DB) error {
 		}
 	}
 
-	created := false
 	if !ftsExists {
 		if _, err := d.sql.Exec(`
 			CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
@@ -965,10 +855,8 @@ func migrateMessagesFTS(d *DB) error {
 			d.ftsEnabled = false
 			return nil
 		}
-		created = true
 	}
 
-	// Ensure triggers match expected semantics.
 	if _, err := d.sql.Exec(`
 		DROP TRIGGER IF EXISTS messages_ai;
 		DROP TRIGGER IF EXISTS messages_ad;
@@ -1003,7 +891,7 @@ func migrateMessagesFTS(d *DB) error {
 		return nil
 	}
 
-	if created {
+	if !ftsExists {
 		if _, err := d.sql.Exec(`
 			INSERT INTO messages_fts(rowid, text, media_caption, filename, chat_name, sender_name, display_text)
 			SELECT rowid,

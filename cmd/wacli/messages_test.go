@@ -764,3 +764,92 @@ func messageIDs(msgs []store.Message) string {
 	}
 	return strings.Join(ids, ",")
 }
+
+func TestResolveRevokeSender(t *testing.T) {
+	ctx := context.Background()
+	resolver := fakeIdentityResolver{lidToPN: map[types.JID]types.JID{
+		types.NewJID("999", types.HiddenUserServer): types.NewJID("4917", types.DefaultUserServer),
+	}}
+	group := types.JID{User: "123", Server: types.GroupServer}
+	dm := types.JID{User: "4915", Server: types.DefaultUserServer}
+
+	own := store.Message{MsgID: "mid", FromMe: true}
+	if s, err := resolveRevokeSender(ctx, resolver, own, true, group, ""); err != nil || !s.IsEmpty() {
+		t.Fatalf("own group message = %v, %v", s, err)
+	}
+	other := store.Message{MsgID: "mid", SenderJID: "4917@s.whatsapp.net"}
+	if _, err := resolveRevokeSender(ctx, resolver, other, true, dm, ""); err == nil || !strings.Contains(err.Error(), "not sent by me") {
+		t.Fatalf("dm from-them error = %v", err)
+	}
+	if s, err := resolveRevokeSender(ctx, resolver, other, true, group, ""); err != nil || s.String() != "4917@s.whatsapp.net" {
+		t.Fatalf("group stored sender = %v, %v", s, err)
+	}
+	if s, err := resolveRevokeSender(ctx, resolver, other, true, group, "999@lid"); err != nil || s.String() != other.SenderJID {
+		t.Fatalf("group override sender = %v, %v", s, err)
+	}
+	lidMessage := store.Message{MsgID: "mid", SenderJID: "999@lid"}
+	if s, err := resolveRevokeSender(ctx, resolver, lidMessage, true, group, other.SenderJID); err != nil || s.String() != lidMessage.SenderJID {
+		t.Fatalf("group LID sender changed to alias: %v, %v", s, err)
+	}
+	if _, err := resolveRevokeSender(ctx, resolver, store.Message{MsgID: "mid"}, true, group, ""); err == nil || !strings.Contains(err.Error(), "--sender") {
+		t.Fatalf("missing sender error = %v", err)
+	}
+	if s, err := resolveRevokeSender(ctx, resolver, store.Message{}, false, group, "+49 170 1234567"); err != nil || s.String() != "491701234567@s.whatsapp.net" {
+		t.Fatalf("not-found override = %v, %v", s, err)
+	}
+	if s, err := resolveRevokeSender(ctx, resolver, store.Message{}, false, group, ""); err != nil || !s.IsEmpty() {
+		t.Fatalf("not-found own = %v, %v", s, err)
+	}
+	if _, err := resolveRevokeSender(ctx, resolver, store.Message{}, false, dm, "491701234567"); err == nil {
+		t.Fatal("expected --sender to be rejected for non-group chat")
+	}
+	if _, err := resolveRevokeSender(ctx, resolver, own, true, group, "4917@s.whatsapp.net"); err == nil {
+		t.Fatal("unexpected override of own message")
+	}
+	if sender, err := resolveRevokeSender(ctx, resolver, store.Message{MsgID: "mid"}, true, group, "4917@s.whatsapp.net"); err != nil || sender.String() != other.SenderJID {
+		t.Fatalf("missing stored sender override = %v, %v", sender, err)
+	}
+	for _, bad := range []string{"4918@s.whatsapp.net", "888@lid", "123-456@g.us", "status@broadcast", "@s.whatsapp.net", "abc", "abc@lid", "12@lid@lid"} {
+		if _, err := resolveRevokeSender(ctx, resolver, other, true, group, bad); err == nil {
+			t.Fatalf("expected invalid sender %q to be rejected", bad)
+		}
+	}
+	if s, err := resolveRevokeSender(ctx, resolver, other, true, group, "4917:3@s.whatsapp.net"); err != nil || s.String() != "4917@s.whatsapp.net" {
+		t.Fatalf("device sender = %v, %v", s, err)
+	}
+	other.Revoked = true
+	if _, err := resolveRevokeSender(ctx, resolver, other, true, group, ""); err == nil || !strings.Contains(err.Error(), "already deleted") {
+		t.Fatalf("revoked error = %v", err)
+	}
+}
+
+func TestDeleteRejectsUnusableSender(t *testing.T) {
+	for _, args := range [][]string{{"--sender", " "}, {"--sender", "123", "--for-me"}} {
+		cmd := newMessagesDeleteCmd(&rootFlags{})
+		cmd.SetArgs(append([]string{"--chat", "123@g.us", "--id", "mid"}, args...))
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "--sender") {
+			t.Fatalf("args %v: %v", args, err)
+		}
+	}
+}
+
+func TestRecordRevokeDoesNotHideUnverifiedGroupTarget(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "wacli.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	const chat = "123@g.us"
+	if err := db.UpsertChat(chat, "group", "Synthetic", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertMessage(store.UpsertMessageParams{ChatJID: chat, MsgID: "mid", Text: "test", Timestamp: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordRevoke(db, store.Message{ChatJID: chat, MsgID: "mid"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := db.GetMessage(chat, "mid"); err != nil || got.Revoked || got.DeletedAt != nil {
+		t.Fatalf("unverified target was hidden: %+v, %v", got, err)
+	}
+}

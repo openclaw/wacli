@@ -332,10 +332,7 @@ func TestReceiptModePreservesMessagesArrivingDuringDispatch(t *testing.T) {
 	seedReceiptChat(t, a, chat, "dm", []store.UpsertMessageParams{{MsgID: "old", SenderJID: chat.String()}}, 1)
 	f.appStateFetchErr = errors.New("recovery unavailable")
 	f.onReadReceipt = func(int) (types.ReceiptType, error) {
-		if err := a.db.UpsertMessage(store.UpsertMessageParams{ChatJID: chat.String(), MsgID: "new", SenderJID: chat.String(), Text: "new", Timestamp: time.Date(2024, 3, 1, 12, 0, 0, 0, time.UTC)}); err != nil {
-			return "", err
-		}
-		return wa.ReadReceiptUnknown, a.db.IncrementChatUnread(chat.String())
+		return wa.ReadReceiptUnknown, a.db.UpsertMessage(store.UpsertMessageParams{ChatJID: chat.String(), MsgID: "new", SenderJID: chat.String(), Text: "new", Timestamp: time.Date(2024, 3, 1, 12, 0, 0, 0, time.UTC), IncrementUnread: true})
 	}
 	if _, _, err := a.MarkChatReadWithReceipts(context.Background(), chat); err != nil {
 		t.Fatal(err)

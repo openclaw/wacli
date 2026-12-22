@@ -29,13 +29,19 @@ Store selection and the supported legacy Linux directory fallback are documented
 
 Commands that write local state or access the live WhatsApp session acquire the per-store lock. `--lock-wait` controls bounded waiting. `--read-only` and `WACLI_READONLY=1` reject intentional writes; local readers can inspect the mirror while sync owns the lock.
 
-After `sync --follow` completes startup, its local delegate socket accepts supported send, chat-state, contact registration check, contact save, group creation, and group invite-link operations. The follow process retains ownership of the session and store lock. The invoking command still validates writable mode and preserves its normal result format. See [send](send.md), [chats](chats.md), [contacts](contacts.md), and [groups](groups.md) for supported operations and upgrade constraints.
+After startup, `sync --follow` keeps ownership of the session and lock. Its local socket or Windows named pipe accepts supported requests from other commands. Callers still enforce the command's read-only policy and format the result.
+
+- [Sends](send.md), poll votes, [message edits, pins and deletes for everyone](messages.md), [chat state and read receipts](chats.md)
+- [Contact checks and saves](contacts.md), [group creation, info and invite links](groups.md)
+- [Presence](presence.md), [profile picture info](profile.md), [media downloads](media.md) and [transport health](sync.md)
 
 ## Authentication and synchronization
 
 `auth` handles explicit QR or phone-number pairing and then bootstrap sync. `sync` requires an existing session and never displays a QR code. Pairing states that cannot be completed safely, including passkey verification, return an actionable error; see [auth](auth.md).
 
 `internal/app` routes live and history events through the message parser and persistence layer. Message upserts use `(chat_jid, msg_id)` identities so replay does not create duplicate messages. Status broadcasts have their own table. Location, poll, star, and call metadata have separate records where their query and update semantics require them.
+
+A single success-status handler is registered before connecting. Sync attaches its reporting, media and webhook policy to that handler. Standalone operations use the same storage path without those workers. Shutdown detaches the policy and waits for active callbacks. A late message reaching dispatch after detachment is refused. The SDK persists decrypted plaintext in `session.db` until successful handling, so redelivery can reuse it after the Signal session advances. This buffer can contain readable message data. Protect both databases.
 
 Follow mode handles connection loss and bounded reconnection. One-shot sync waits for idle and drains queued media on successful completion. Context cancellation bounds network operations; follow-mode shutdown can send final unavailable presence before closing its detached socket.
 

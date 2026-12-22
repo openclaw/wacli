@@ -85,7 +85,7 @@ func newSendTextCmd(flags *rootFlags) *cobra.Command {
 
 			a, lk, err := newApp(ctx, flags, true, false)
 			if err != nil {
-				resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{
+				return delegateSendAndPrint(ctx, flags, err, sendDelegateRequest{
 					Kind:                 "text",
 					To:                   to,
 					Pick:                 pick,
@@ -100,13 +100,6 @@ func newSendTextCmd(flags *rootFlags) *cobra.Command {
 					EphemeralDurationSet: ephemeralOpts.DurationSet,
 					PostSendWaitMS:       durationMillis(postSendWait),
 				})
-				if delegated {
-					if delegateErr != nil {
-						return delegateErr
-					}
-					return writeDelegatedSendOutput(flags, "text", resp)
-				}
-				return err
 			}
 			defer closeApp(a, lk)
 
@@ -127,16 +120,13 @@ func newSendTextCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := a.Connect(ctx, false, nil); err != nil {
-				return err
-			}
-			toJID = warmupRecipient(ctx, a.WA(), toJID, os.Stderr)
-			if err := warnRapidSendIfNeeded(a.StoreDir(), time.Now().UTC(), os.Stderr); err != nil {
+			toJID, err = connectForSend(ctx, a, toJID)
+			if err != nil {
 				return err
 			}
 
 			preview, previewWarning := fetchLinkPreview(ctx, message, noPreview)
-			msgID, storeErr, err := sendTextWithHistory(ctx, a, reconnectForSend(a), toJID, message, replyTo, replyToSender, preview, mentionedJIDs, ephemeralOpts, textSendOptions{allowSelf: allowSelf, warn: func(msg string) { warnLinkPreviewThumbnail(os.Stderr, msg) }})
+			msgID, storeErr, err := sendTextWithHistory(ctx, a, reconnectForSend(a), toJID, message, replyTo, replyToSender, preview, mentionedJIDs, ephemeralOpts, textSendOptions{allowSelf: allowSelf, warn: func(msg string) { warnSend(os.Stderr, msg) }})
 			if err != nil {
 				return err
 			}
@@ -248,14 +238,18 @@ func persistOutboundTextWith(ctx context.Context, db *store.DB, resolver outboun
 	return storeErr
 }
 
-type sendTextApp interface {
+type sendApp interface {
 	WA() app.WAClient
 	DB() *store.DB
 }
 
-type textMessageSender interface {
-	SendText(ctx context.Context, to types.JID, text string) (types.MessageID, error)
+type protoMessageSender interface {
 	SendProtoMessage(ctx context.Context, to types.JID, msg *waProto.Message) (types.MessageID, error)
+}
+
+type textMessageSender interface {
+	protoMessageSender
+	SendText(ctx context.Context, to types.JID, text string) (types.MessageID, error)
 	GetGroupInfo(ctx context.Context, jid types.JID) (*types.GroupInfo, error)
 	ResolvePNToLID(ctx context.Context, jid types.JID) types.JID
 	ResolveLIDToPN(ctx context.Context, jid types.JID) types.JID
@@ -290,7 +284,7 @@ const defaultEphemeralExpiration uint32 = 7 * 24 * 60 * 60
 
 var errSelfTextRecipient = errors.New("send text to the linked account itself is not supported: WhatsApp can acknowledge self-messages without delivering them; use the official Message Yourself chat")
 
-func sendTextMessage(ctx context.Context, a sendTextApp, to types.JID, text, replyTo, replyToSender string, preview *linkpreview.Preview, mentionedJIDs []string, ephemeral textEphemeralOptions, options textSendOptions) (types.MessageID, error) {
+func sendTextMessage(ctx context.Context, a sendApp, to types.JID, text, replyTo, replyToSender string, preview *linkpreview.Preview, mentionedJIDs []string, ephemeral textEphemeralOptions, options textSendOptions) (types.MessageID, error) {
 	return sendTextMessageWithSender(ctx, a.WA(), a.DB(), to, text, replyTo, replyToSender, preview, mentionedJIDs, ephemeral, options)
 }
 
@@ -512,9 +506,7 @@ func warnLinkPreviewSkipped(w io.Writer, msg string) {
 	fmt.Fprintf(w, "warning: %s (%s)\n", out.SanitizeHuman(msg), linkPreviewSkippedHint)
 }
 
-// warnVoiceNoteMetadata reports on the human channel what a sent voice note
-// went without.
-func warnVoiceNoteMetadata(w io.Writer, msg string) {
+func warnSend(w io.Writer, msg string) {
 	if msg == "" {
 		return
 	}
@@ -536,7 +528,7 @@ func warnDelegatedVoiceNoteMetadata(events *out.EventWriter, w io.Writer, msg st
 		_ = events.Emit("warning", map[string]any{"code": voiceNoteMetadataWarningCode, "message": msg})
 		return
 	}
-	warnVoiceNoteMetadata(w, msg)
+	warnSend(w, msg)
 }
 
 func decodeMessageEscapes(s string) (string, error) {

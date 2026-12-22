@@ -2,9 +2,7 @@ package app
 
 import (
 	"bytes"
-	"context"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/openclaw/wacli/internal/out"
@@ -85,22 +83,7 @@ func TestSyncEventHandlerWarnsOnUndecryptableMessage(t *testing.T) {
 			var eventsOut bytes.Buffer
 			a.opts.Events = out.NewEventWriter(&eventsOut, true)
 
-			var messagesStored, lastEvent atomic.Int64
-			handlerID, _ := a.addSyncEventHandler(
-				context.Background(),
-				SyncOptions{Mode: SyncModeFollow},
-				&messagesStored,
-				&lastEvent,
-				make(chan struct{}, 1),
-				make(chan struct{}, 1),
-				make(chan staleReconnectRequest, 1),
-				func(string, string) {},
-				nil,
-				nil,
-				&syncPresence{},
-				nil,
-			)
-			defer f.RemoveEventHandler(handlerID)
+			signals := attachTestSyncHandler(t, a, SyncOptions{Mode: SyncModeFollow})
 
 			wantChat := chat
 			if !tc.chat.IsEmpty() {
@@ -140,7 +123,7 @@ func TestSyncEventHandlerWarnsOnUndecryptableMessage(t *testing.T) {
 			if tc.notInMessage != "" && strings.Contains(message, tc.notInMessage) {
 				t.Fatalf("message = %q, want it not to contain %q", message, tc.notInMessage)
 			}
-			if lastEvent.Load() == 0 {
+			if signals.lastEvent.Load() == 0 {
 				t.Fatal("a message that could not be read must still count as activity")
 			}
 		})

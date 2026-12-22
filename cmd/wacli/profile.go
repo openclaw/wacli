@@ -7,14 +7,12 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	stdraw "image/draw"
+	"image/draw"
 	"image/jpeg"
 	_ "image/png"
 	"os"
 	"strings"
 
-	"github.com/openclaw/wacli/internal/app"
-	"github.com/openclaw/wacli/internal/lock"
 	"github.com/openclaw/wacli/internal/out"
 	"github.com/openclaw/wacli/internal/wa"
 	"github.com/spf13/cobra"
@@ -51,7 +49,7 @@ func newProfileSetPictureCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			imgBytes, err := readAsJPEG(args[0])
+			imgBytes, err := readPictureJPEG(args[0], false)
 			if err != nil {
 				return fmt.Errorf("read image: %w", err)
 			}
@@ -59,18 +57,11 @@ func newProfileSetPictureCmd(flags *rootFlags) *cobra.Command {
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
 
-			a, lk, err := newApp(ctx, flags, true, false)
+			a, lk, err := openLiveApp(ctx, flags)
 			if err != nil {
 				return err
 			}
 			defer closeApp(a, lk)
-
-			if err := a.EnsureAuthed(ctx); err != nil {
-				return err
-			}
-			if err := a.Connect(ctx, false, nil); err != nil {
-				return err
-			}
 
 			pictureID, err := a.WA().SetProfilePicture(ctx, imgBytes)
 			if err != nil {
@@ -98,7 +89,7 @@ func newProfileRemovePictureCmd(flags *rootFlags) *cobra.Command {
 			}
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
-			a, lk, err := openLiveProfileApp(ctx, flags, true)
+			a, lk, err := openLiveApp(ctx, flags)
 			if err != nil {
 				return err
 			}
@@ -132,7 +123,7 @@ func newProfileSetAboutCmd(flags *rootFlags) *cobra.Command {
 			}
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
-			a, lk, err := openLiveProfileApp(ctx, flags, true)
+			a, lk, err := openLiveApp(ctx, flags)
 			if err != nil {
 				return err
 			}
@@ -165,7 +156,7 @@ func newProfileSetNameCmd(flags *rootFlags) *cobra.Command {
 			}
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
-			a, lk, err := openLiveProfileApp(ctx, flags, true)
+			a, lk, err := openLiveApp(ctx, flags)
 			if err != nil {
 				return err
 			}
@@ -200,7 +191,7 @@ func newProfilePictureInfoCmd(flags *rootFlags) *cobra.Command {
 			}
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
-			a, lk, err := openLiveProfileApp(ctx, flags, true)
+			a, lk, err := openLiveApp(ctx, flags)
 			if err != nil {
 				// A running `sync --follow` holds the store lock: ask it, on
 				// its live connection, instead of failing.
@@ -236,7 +227,7 @@ func newProfileGetAboutCmd(flags *rootFlags) *cobra.Command {
 			}
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
-			a, lk, err := openLiveProfileApp(ctx, flags, true)
+			a, lk, err := openLiveApp(ctx, flags)
 			if err != nil {
 				return err
 			}
@@ -272,7 +263,7 @@ func newProfileBusinessCmd(flags *rootFlags) *cobra.Command {
 			}
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
-			a, lk, err := openLiveProfileApp(ctx, flags, true)
+			a, lk, err := openLiveApp(ctx, flags)
 			if err != nil {
 				return err
 			}
@@ -291,22 +282,6 @@ func newProfileBusinessCmd(flags *rootFlags) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&targetRaw, "jid", "", "target JID or phone number")
 	return cmd
-}
-
-func openLiveProfileApp(ctx context.Context, flags *rootFlags, needLock bool) (*app.App, *lock.Lock, error) {
-	a, lk, err := newApp(ctx, flags, needLock, false)
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := a.EnsureAuthed(ctx); err != nil {
-		closeApp(a, lk)
-		return nil, nil, err
-	}
-	if err := a.Connect(ctx, false, nil); err != nil {
-		closeApp(a, lk)
-		return nil, nil, err
-	}
-	return a, lk, nil
 }
 
 func parseProfileTarget(raw string) (types.JID, error) {
@@ -394,11 +369,7 @@ type profileAboutOutput struct {
 	About string `json:"about"`
 }
 
-type profileUserInfoGetter interface {
-	GetUserInfo(ctx context.Context, jids []types.JID) (map[types.JID]types.UserInfo, error)
-}
-
-func fetchProfileAbout(ctx context.Context, client profileUserInfoGetter, target types.JID) (profileAboutOutput, error) {
+func fetchProfileAbout(ctx context.Context, client userInfoResolver, target types.JID) (profileAboutOutput, error) {
 	infos, err := client.GetUserInfo(ctx, []types.JID{target})
 	if err != nil {
 		return profileAboutOutput{}, err
@@ -435,9 +406,7 @@ func formatBusinessProfile(profile *types.BusinessProfile) businessProfileOutput
 	}
 }
 
-// readAsJPEG reads the file at path, decodes it, resizes to <=profileMaxPx if
-// needed, and returns JPEG-encoded bytes suitable for WhatsApp.
-func readAsJPEG(path string) ([]byte, error) {
+func readPictureJPEG(path string, square bool) ([]byte, error) {
 	data, err := readRegularFileLimited(path, profileMaxInputBytes)
 	if err != nil {
 		return nil, err
@@ -455,13 +424,17 @@ func readAsJPEG(path string) ([]byte, error) {
 		return nil, fmt.Errorf("unsupported image format: %w", err)
 	}
 
+	// Crop group pictures before resizing so a wide image keeps its full short side.
+	if square {
+		img = cropSquare(img)
+	}
 	img = resizeIfNeeded(img, profileMaxPx)
 
 	// Composite onto white background to flatten any alpha channel.
 	bounds := img.Bounds()
 	rgba := image.NewRGBA(bounds)
-	stdraw.Draw(rgba, bounds, &image.Uniform{color.White}, image.Point{}, stdraw.Src)
-	stdraw.Draw(rgba, bounds, img, bounds.Min, stdraw.Over)
+	draw.Draw(rgba, bounds, &image.Uniform{color.White}, image.Point{}, draw.Src)
+	draw.Draw(rgba, bounds, img, bounds.Min, draw.Over)
 
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, rgba, &jpeg.Options{Quality: 85}); err != nil {
@@ -478,18 +451,9 @@ func resizeIfNeeded(src image.Image, maxPx int) image.Image {
 	if w <= maxPx && h <= maxPx {
 		return src
 	}
-	larger := w
-	if h > larger {
-		larger = h
-	}
-	nw := w * maxPx / larger
-	nh := h * maxPx / larger
-	if nw < 1 {
-		nw = 1
-	}
-	if nh < 1 {
-		nh = 1
-	}
+	larger := max(w, h)
+	nw := max(1, w*maxPx/larger)
+	nh := max(1, h*maxPx/larger)
 
 	dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
 	scaleX := float64(w) / float64(nw)

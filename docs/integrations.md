@@ -2,7 +2,7 @@
 
 Read when: building a local analytics, search, CRM, or agent-side companion tool on top of synced `wacli` data.
 
-`wacli` is intentionally useful from scripts without becoming a plugin host. Companion tools should prefer stable CLI output first, then use read-only SQLite access when they need low-latency local queries or their own derived database.
+Prefer CLI output or webhooks. Use read-only SQLite for joins or incremental scans and expect the schema to evolve between releases.
 
 ## Integration surfaces
 
@@ -10,8 +10,6 @@ Read when: building a local analytics, search, CRM, or agent-side companion tool
 - Use `--events` for line-delimited lifecycle events from long-running `auth`, `sync`, and `history backfill` commands.
 - Use `sync --webhook` for live-message delivery to another process or service.
 - Use a read-only SQLite connection to `<store>/wacli.db` for local analytics that need joins, cursors, or incremental scans.
-
-Prefer the CLI or webhook when possible. Direct SQLite reads are powerful, but the schema can evolve between releases.
 
 ## Model Context Protocol (MCP)
 
@@ -32,16 +30,11 @@ Read commands work alongside the store lock held by `sync --follow`. Keep `--rea
 
 `media download` is a special case: `--read-only` requires an explicit `--output` and still writes that file. If exposed, choose a wrapper-owned download directory and filename rather than accepting an arbitrary output path from the model; see [media downloads](media.md#download).
 
-Without `--connect`, `doctor` reports local state, not the daemon's live connection. `connected: false` alongside `connection_state: "locked_by_other_process"` can be expected while sync owns the store; it does not prove sync is offline. The heartbeat's `last_activity_at` is observed activity, not a liveness guarantee. See [doctor](doctor.md) before designing health checks.
+A local `doctor` report can show `connected: false` and `connection_state: "locked_by_other_process"` while sync is healthy. The heartbeat tracks activity. To verify a live round trip, run `wacli --read-only --json sync health` against the running follow process. Use [Doctor](doctor.md) to check when sync last completed.
 
 ## Store paths
 
-The default store is:
-
-- Linux: `~/.local/state/wacli`, with legacy `~/.wacli` reused when present.
-- macOS and other platforms: `~/.wacli`.
-
-Override with `--store DIR` or `WACLI_STORE_DIR`. Named accounts live in `config.yaml` and resolve with `--account NAME`; each account points at a normal isolated store directory.
+Use `wacli --read-only --json doctor` to find `data.store_dir` for the selected account. See [Accounts](accounts.md) for Linux path precedence, named stores and overrides.
 
 The store contains two SQLite databases:
 
@@ -54,10 +47,11 @@ For multi-account tools, iterate configured accounts explicitly and annotate der
 
 ## Read-only SQLite
 
-Open the database in SQLite read-only mode:
+Use `jq` to select the directory reported by `doctor`. Both examples read the same store.
 
 ```bash
-sqlite3 "file:$HOME/.wacli/wacli.db?mode=ro" \
+STORE="$(wacli --read-only --json doctor | jq -er '.data.store_dir')" && export STORE
+sqlite3 -readonly "${STORE:?Select a store first}/wacli.db" \
   "SELECT chat_jid, msg_id, datetime(ts, 'unixepoch') AS at, display_text
    FROM messages
    WHERE deleted_at IS NULL
@@ -69,10 +63,11 @@ In Python:
 
 ```python
 from pathlib import Path
+import os
 import sqlite3
 
-db = Path.home() / ".wacli" / "wacli.db"
-conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+db = Path(os.environ["STORE"]) / "wacli.db"
+conn = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)
 conn.row_factory = sqlite3.Row
 
 rows = conn.execute("""
@@ -180,8 +175,6 @@ ORDER BY name;
 
 ## Speaker-tracking pattern
 
-A speaker tracker can stay small and non-invasive:
-
 1. Run `wacli sync --follow` separately to keep the store warm.
 2. Keep a cursor using the largest processed `messages.rowid`.
 3. Read only new rows from `messages` in read-only mode.
@@ -189,4 +182,6 @@ A speaker tracker can stay small and non-invasive:
 5. Hash `sender_jid` before writing to the tool database.
 6. Store counts, first/last seen timestamps, and opt-out state in the tool database.
 
-This pattern keeps `wacli` responsible for WhatsApp sync and keeps the companion tool responsible only for its derived local state.
+## GNOME Files
+
+The independently maintained [nautilus-wacli-send](https://github.com/mjq2027/nautilus-wacli-send) adds **Send via WhatsApp** to the GNOME Files context menu. It lists accounts and chats through wacli and uses `send file` for delivery. Folders are zipped first.

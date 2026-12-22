@@ -9,11 +9,8 @@ import (
 	"github.com/openclaw/wacli/internal/wa"
 )
 
-// loggedOutPending does a non-blocking receive on the terminal logout signal.
-// A revocation delivers Disconnected and LoggedOut back to back, and with both
-// buffered channels ready select picks a branch at random — so every reconnect
-// path must check this first. The terminal signal wins; never dial a dead
-// session.
+// A revocation can queue both Disconnected and LoggedOut. Even if select
+// chooses Disconnected first, a queued logout must prevent another dial.
 func loggedOutPending(loggedOut <-chan struct{}) bool {
 	select {
 	case <-loggedOut:
@@ -23,8 +20,6 @@ func loggedOutPending(loggedOut <-chan struct{}) bool {
 	}
 }
 
-// stopLoggedOut emits the terminal stop for a revoked session and returns the
-// final result.
 func (a *App) stopLoggedOut(messagesStored *atomic.Int64) (SyncResult, error) {
 	a.emitOrPrint("stopping", map[string]any{
 		"messages_synced": messagesStored.Load(),
@@ -55,31 +50,21 @@ func (a *App) runSyncFollow(ctx context.Context, maxReconnect time.Duration, pre
 			// Force-close before reconnecting, matching StreamReplaced. Without this,
 			// Client.Connect can see the existing socket as still live and return nil.
 			a.wa.Disconnect()
-			connectionEpoch.Store(nowUTC().UnixNano())
-			loggedOutDuringReconnect, err := a.reconnectWhileWatchingLogout(ctx, maxReconnect, presenceMode, loggedOut)
-			if loggedOutDuringReconnect {
-				return a.stopLoggedOut(messagesStored)
-			}
-			if err != nil {
-				return SyncResult{MessagesStored: messagesStored.Load()}, err
-			}
 		case <-disconnected:
 			if loggedOutPending(loggedOut) {
 				return a.stopLoggedOut(messagesStored)
 			}
 			a.emitOrPrint("reconnecting", nil, "Reconnecting...\n")
-			connectionEpoch.Store(nowUTC().UnixNano())
-			loggedOutDuringReconnect, err := a.reconnectWhileWatchingLogout(ctx, maxReconnect, presenceMode, loggedOut)
-			if loggedOutDuringReconnect {
-				return a.stopLoggedOut(messagesStored)
-			}
-			if err != nil {
-				return SyncResult{MessagesStored: messagesStored.Load()}, err
-			}
 		case <-loggedOut:
-			// Session revoked (see the LoggedOut handler). Stop cleanly instead
-			// of reconnecting forever against a dead session.
 			return a.stopLoggedOut(messagesStored)
+		}
+		connectionEpoch.Store(nowUTC().UnixNano())
+		loggedOutDuringReconnect, err := a.reconnectWhileWatchingLogout(ctx, maxReconnect, presenceMode, loggedOut)
+		if loggedOutDuringReconnect {
+			return a.stopLoggedOut(messagesStored)
+		}
+		if err != nil {
+			return SyncResult{MessagesStored: messagesStored.Load()}, err
 		}
 	}
 }
@@ -109,10 +94,11 @@ func (a *App) runSyncUntilIdle(ctx context.Context, idleExit, maxReconnect time.
 				return SyncResult{MessagesStored: messagesStored.Load()}, err
 			}
 		case <-loggedOut:
-			// Session revoked (see the LoggedOut handler). Stop cleanly instead
-			// of reconnecting forever against a dead session.
 			return a.stopLoggedOut(messagesStored)
 		case <-ticker.C:
+			if a.wa.PhoneRecoveryPending() {
+				continue
+			}
 			last := time.Unix(0, lastEvent.Load())
 			if time.Since(last) >= idleExit {
 				a.emitOrPrint("idle_exit", map[string]any{

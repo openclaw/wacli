@@ -43,138 +43,28 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// Real App.Sync -> whatsmeow -> Noise XX/WebSocket -> in-process peer. Unlike
-// handler injection, both incoming and own-device messages cross the socket and
-// Signal decryption before the runtime persists them and the SDK sends its
-// delivery/sender receipt (acknowledged by the peer).
-// Pairing/login and the remote service's read policy are outside this proof.
 func TestOwnReplyRealTransport(t *testing.T) {
-	// The exported SDK trust root is process-wide: never run this in parallel.
-	root := keys.NewKeyPair()
-	previous := whatsmeow.WACertPubKey
-	whatsmeow.WACertPubKey = *root.Pub
-	t.Cleanup(func() { whatsmeow.WACertPubKey = previous })
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	t.Cleanup(cancel)
+	fixture := newTransportFixture(t)
 	dir := t.TempDir()
 	wa.PairedSessionStoreAt(t, filepath.Join(dir, "session.db"))
-	a, err := app.New(app.Options{StoreDir: dir})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(a.Close)
-	if err := a.OpenWA(); err != nil {
-		t.Fatal(err)
-	}
-	cli := wa.RawClient(a.WA().(*wa.Client))
-	cli.EnableAutoReconnect = false
-	static := keys.NewKeyPair()
-	cert := ownTransportCertificate(t, root, static)
-	peers := make(chan *ownTransportNoise, 1)
-	receipts := make(chan string, 32)
-	disconnected := make(chan struct{}, 1)
-	handler := cli.AddEventHandler(func(evt any) {
-		if _, ok := evt.(*events.Disconnected); ok {
-			disconnected <- struct{}{}
-		}
-	})
-	t.Cleanup(func() { cli.RemoveEventHandler(handler) })
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		defer conn.CloseNow()
-		peer, err := ownTransportHandshake(ctx, conn, static, cert)
-		if err != nil {
-			t.Errorf("Noise handshake: %v", err)
-			return
-		}
-		t.Log("NOISE XX: ConnectContext verified test-CA certificate; synthetic paired device")
-		peers <- peer
-		for {
-			node, err := peer.read(ctx)
-			if err != nil {
-				return
-			}
-			t.Logf("PEER received tag=%s id=%v type=%v", node.Tag, node.Attrs["id"], node.Attrs["type"])
-			if node.Tag == "receipt" {
-				kind := fmt.Sprint(node.Attrs["type"])
-				if kind != "inactive" && kind != "sender" {
-					t.Errorf("unexpected receipt type %s: automatic acknowledgement must stay local", kind)
-				}
-				if err := peer.write(ctx, waBinary.Node{Tag: "ack", Attrs: waBinary.Attrs{"id": node.Attrs["id"], "class": "receipt", "type": node.Attrs["type"], "from": node.Attrs["to"]}}); err != nil {
-					return
-				}
-				receipts <- fmt.Sprint(node.Attrs["id"])
-			}
-			if node.Tag == "iq" {
-				// Empty collections keep bootstrap offline. This peer does not
-				// claim to emulate the production app-state service.
-				response := waBinary.Node{Tag: "iq", Attrs: waBinary.Attrs{"id": node.Attrs["id"], "type": "result", "from": types.ServerJID}}
-				if collection, ok := node.GetOptionalChildByTag("sync", "collection"); ok {
-					response.Content = []waBinary.Node{{Tag: "sync", Content: []waBinary.Node{{Tag: "collection", Attrs: waBinary.Attrs{"name": collection.Attrs["name"], "has_more_patches": "false"}}}}}
-				}
-				if err := peer.write(ctx, response); err != nil {
-					return
-				}
-			}
-		}
-	}))
-	t.Cleanup(server.Close)
-	cli.MessengerConfig = &whatsmeow.MessengerConfig{WebsocketURL: "ws" + strings.TrimPrefix(server.URL, "http"), BaseURL: server.URL}
-	cli.SetWebsocketHTTPClient(server.Client())
-	if err := cli.ConnectContext(ctx); err != nil {
-		t.Fatal(err)
-	}
-	peer := <-peers
-	t.Cleanup(func() {
-		_ = peer.conn.Close(websocket.StatusNormalClosure, "proof complete")
-		select {
-		case <-disconnected:
-		case <-time.After(5 * time.Second):
-			t.Error("SDK did not drain disconnect")
-		}
-	})
-	chat := types.NewJID("5551230000", types.DefaultUserServer)
-	incoming := ownTransportSender(t, ctx, cli.Store, chat)
-	otherDevice := *cli.Store.ID
-	otherDevice.Device = 1
-	own := ownTransportSender(t, ctx, cli.Store, otherDevice)
-	base := time.Unix(1700000000, 0)
-
-	_, err = a.Sync(ctx, app.SyncOptions{Mode: app.SyncModeOnce, IdleExit: 20 * time.Millisecond, PresenceMode: app.SyncPresenceModeQuiet, AfterConnect: func(ctx context.Context) error {
-		seen := make(chan string, 16)
-		observer := cli.AddEventHandler(func(evt any) {
-			if msg, ok := evt.(*events.Message); ok {
-				seen <- msg.Info.ID
-			}
-		})
-		defer cli.RemoveEventHandler(observer)
+	fixture.sync(t, dir, func(ctx context.Context, s transportSync) error {
+		chat := types.NewJID("5551230000", types.DefaultUserServer)
+		incoming := newTransportSender(t, ctx, s.device, chat)
+		otherDevice := *s.device.ID
+		otherDevice.Device = 1
+		own := newTransportSender(t, ctx, s.device, otherDevice)
+		base := time.Unix(1700000000, 0)
 		send := func(id string, fromMe bool, at time.Time) {
 			t.Helper()
 			makeNode := incoming
 			if fromMe {
 				makeNode = own
 			}
-			if err := peer.write(ctx, makeNode(id, chat, at)); err != nil {
-				t.Fatal(err)
-			}
-			for _, ch := range []<-chan string{seen, receipts} {
-				select {
-				case got := <-ch:
-					if got != id {
-						t.Fatalf("runtime/receipt ID = %s, want %s", got, id)
-					}
-				case <-ctx.Done():
-					t.Fatal("runtime did not persist/receipt message")
-				}
-			}
+			s.deliver(t, ctx, id, makeNode(id, chat, at, "", "synthetic transport proof"))
 		}
 		state := func(label string, unread bool, count int) {
 			t.Helper()
-			c, err := a.DB().GetChat(chat.String())
+			c, err := s.app.DB().GetChat(chat.String())
 			if err != nil || c.Unread != unread || c.UnreadCount != count {
 				t.Fatalf("%s: unread=(%v,%d), error=%v; want (%v,%d)", label, c.Unread, c.UnreadCount, err, unread, count)
 			}
@@ -184,7 +74,7 @@ func TestOwnReplyRealTransport(t *testing.T) {
 		state("before own reply", true, 1)
 		send("own", true, base.Add(time.Second))
 		state("after own reply", false, 0)
-		if err := a.DB().SetChatUnread(chat.String(), true); err != nil {
+		if err := s.app.DB().SetChatUnread(chat.String(), true); err != nil {
 			return err
 		}
 		send("own", true, base.Add(time.Second))
@@ -198,13 +88,189 @@ func TestOwnReplyRealTransport(t *testing.T) {
 		send("own-fresh", true, base.Add(2*time.Second))
 		state("replay retains later same-second arrival", true, 1)
 		return nil
-	}})
+	})
+}
+
+func TestHousekeepingReceiptRealTransport(t *testing.T) {
+	fixture := newTransportFixture(t)
+	dir := t.TempDir()
+	wa.PairedSessionStoreAt(t, filepath.Join(dir, "session.db"))
+	fixture.sync(t, dir, func(ctx context.Context, s transportSync) error {
+		chat := s.device.ID.ToNonAD()
+		send := newTransportPayloadSender(t, ctx, s.device, chat)
+		control := &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
+			Type:                   waE2E.ProtocolMessage_APP_STATE_SYNC_KEY_REQUEST.Enum(),
+			AppStateSyncKeyRequest: &waE2E.AppStateSyncKeyRequest{},
+		}}
+		// deliver waits for both SDK dispatch and the actual sender receipt.
+		s.deliver(t, ctx, "keys", send("keys", chat, time.Now(), "", control))
+		if n, err := s.app.DB().CountMessages(); err != nil || n != 0 {
+			t.Fatalf("after control receipt: messages=%d err=%v", n, err)
+		}
+		control.Conversation = proto.String("visible")
+		s.deliver(t, ctx, "mixed", send("mixed", chat, time.Now(), "", control))
+		if m, err := s.app.DB().GetMessage(chat.String(), "mixed"); err != nil || m.Text != "visible" {
+			t.Fatalf("after mixed receipt: text=%q err=%v", m.Text, err)
+		}
+		return nil
+	})
+}
+
+type transportFixture struct {
+	static *keys.KeyPair
+	cert   []byte
+}
+
+func newTransportFixture(t *testing.T) transportFixture {
+	t.Helper()
+	// The SDK trust root is process-wide. These tests cannot run in parallel.
+	root := keys.NewKeyPair()
+	previous := whatsmeow.WACertPubKey
+	whatsmeow.WACertPubKey = *root.Pub
+	t.Cleanup(func() { whatsmeow.WACertPubKey = previous })
+	static := keys.NewKeyPair()
+	return transportFixture{static, ownTransportCertificate(t, root, static)}
+}
+
+type transportSender func(id string, chat types.JID, at time.Time, notify, text string) waBinary.Node
+
+type transportSync struct {
+	app            *app.App
+	device         *waStore.Device
+	peer           *ownTransportNoise
+	seen, receipts <-chan string
+}
+
+func (s transportSync) deliver(t *testing.T, ctx context.Context, id string, node waBinary.Node) {
+	t.Helper()
+	if err := s.peer.write(ctx, node); err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range []<-chan string{s.seen, s.receipts} {
+		select {
+		case got := <-ch:
+			if got != id {
+				t.Fatalf("runtime/receipt ID = %s, want %s", got, id)
+			}
+		case <-ctx.Done():
+			t.Fatalf("waiting for message and receipt %s: %v", id, ctx.Err())
+		}
+	}
+}
+
+func (fixture transportFixture) sync(t *testing.T, dir string, run func(context.Context, transportSync) error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	a, err := app.New(app.Options{StoreDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if err := a.OpenWA(); err != nil {
+		t.Fatal(err)
+	}
+	cli := wa.RawClient(a.WA().(*wa.Client))
+	cli.EnableAutoReconnect = false
+	peers := make(chan *ownTransportNoise, 1)
+	receipts := make(chan string, 32)
+	disconnected := make(chan struct{}, 1)
+	handler := cli.AddEventHandler(func(evt any) {
+		if _, ok := evt.(*events.Disconnected); ok {
+			disconnected <- struct{}{}
+		}
+	})
+	defer cli.RemoveEventHandler(handler)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.CloseNow()
+		peer, err := ownTransportHandshake(ctx, conn, fixture.static, fixture.cert)
+		if err != nil {
+			t.Errorf("Noise handshake: %v", err)
+			return
+		}
+		peers <- peer
+		for {
+			node, err := peer.read(ctx)
+			if err != nil {
+				return
+			}
+			if node.Tag == "receipt" {
+				if kind := fmt.Sprint(node.Attrs["type"]); kind != "inactive" && kind != "sender" {
+					t.Errorf("unexpected receipt type %s: automatic acknowledgement must stay local", kind)
+				}
+				if err := peer.write(ctx, waBinary.Node{Tag: "ack", Attrs: waBinary.Attrs{"id": node.Attrs["id"], "class": "receipt", "type": node.Attrs["type"], "from": node.Attrs["to"]}}); err != nil {
+					return
+				}
+				receipts <- fmt.Sprint(node.Attrs["id"])
+			}
+			if node.Tag == "iq" {
+				response := waBinary.Node{Tag: "iq", Attrs: waBinary.Attrs{"id": node.Attrs["id"], "type": "result", "from": types.ServerJID}}
+				if collection, ok := node.GetOptionalChildByTag("sync", "collection"); ok {
+					response.Content = []waBinary.Node{{Tag: "sync", Content: []waBinary.Node{{Tag: "collection", Attrs: waBinary.Attrs{"name": collection.Attrs["name"], "has_more_patches": "false"}}}}}
+				}
+				if err := peer.write(ctx, response); err != nil {
+					return
+				}
+			}
+		}
+	}))
+	defer server.Close()
+	cli.MessengerConfig = &whatsmeow.MessengerConfig{WebsocketURL: "ws" + strings.TrimPrefix(server.URL, "http"), BaseURL: server.URL}
+	cli.SetWebsocketHTTPClient(server.Client())
+	if err := cli.ConnectContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var peer *ownTransportNoise
+	select {
+	case peer = <-peers:
+	case <-ctx.Done():
+		t.Fatalf("wait for synthetic peer: %v", ctx.Err())
+	}
+	defer func() {
+		_ = peer.conn.Close(websocket.StatusNormalClosure, "proof complete")
+		select {
+		case <-disconnected:
+		case <-time.After(5 * time.Second):
+			t.Error("SDK did not drain disconnect")
+		}
+	}()
+	_, err = a.Sync(ctx, app.SyncOptions{
+		Mode:         app.SyncModeOnce,
+		IdleExit:     20 * time.Millisecond,
+		PresenceMode: app.SyncPresenceModeQuiet,
+		AfterConnect: func(ctx context.Context) error {
+			seen := make(chan string, 16)
+			observer := cli.AddEventHandler(func(evt any) {
+				if msg, ok := evt.(*events.Message); ok {
+					seen <- msg.Info.ID
+				}
+			})
+			defer cli.RemoveEventHandler(observer)
+			return run(ctx, transportSync{a, cli.Store, peer, seen, receipts})
+		},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 }
 
-func ownTransportSender(t *testing.T, ctx context.Context, receiver *waStore.Device, from types.JID) func(string, types.JID, time.Time) waBinary.Node {
+func newTransportSender(t *testing.T, ctx context.Context, receiver *waStore.Device, from types.JID) transportSender {
+	t.Helper()
+	send := newTransportPayloadSender(t, ctx, receiver, from)
+	return func(id string, chat types.JID, at time.Time, notify, text string) waBinary.Node {
+		t.Helper()
+		return send(id, chat, at, notify, &waE2E.Message{Conversation: proto.String(text)})
+	}
+}
+
+type transportPayloadSender func(id string, chat types.JID, at time.Time, notify string, message *waE2E.Message) waBinary.Node
+
+func newTransportPayloadSender(t *testing.T, ctx context.Context, receiver *waStore.Device, from types.JID) transportPayloadSender {
 	t.Helper()
 	container, err := sqlstore.New(ctx, "sqlite3", sqliteutil.FileURI(filepath.Join(t.TempDir(), "peer.db"), "_foreign_keys=on"), nil)
 	if err != nil {
@@ -224,9 +290,9 @@ func ownTransportSender(t *testing.T, ctx context.Context, receiver *waStore.Dev
 		t.Fatal(err)
 	}
 	cipher := session.NewCipher(builder, receiver.ID.SignalAddress())
-	return func(id string, chat types.JID, at time.Time) waBinary.Node {
+	return func(id string, chat types.JID, at time.Time, notify string, message *waE2E.Message) waBinary.Node {
 		t.Helper()
-		plain, err := proto.Marshal(&waE2E.Message{Conversation: proto.String("synthetic transport proof")})
+		plain, err := proto.Marshal(message)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -239,7 +305,11 @@ func ownTransportSender(t *testing.T, ctx context.Context, receiver *waStore.Dev
 		if encrypted.Type() == protocol.PREKEY_TYPE {
 			kind = "pkmsg"
 		}
-		return waBinary.Node{Tag: "message", Attrs: waBinary.Attrs{"id": id, "from": from, "recipient": chat, "type": "text", "t": at.Unix()}, Content: []waBinary.Node{
+		attrs := waBinary.Attrs{"id": id, "from": from, "recipient": chat, "type": "text", "t": at.Unix()}
+		if notify != "" {
+			attrs["notify"] = notify
+		}
+		return waBinary.Node{Tag: "message", Attrs: attrs, Content: []waBinary.Node{
 			{Tag: "enc", Attrs: waBinary.Attrs{"v": "2", "type": kind}, Content: encrypted.Serialize()},
 		}}
 	}

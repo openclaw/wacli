@@ -3,7 +3,9 @@ package wa
 import (
 	"strings"
 
+	"go.mau.fi/whatsmeow"
 	waProto "go.mau.fi/whatsmeow/binary/proto"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 type businessMediaHeader interface {
@@ -38,21 +40,37 @@ func extractBusinessHeaderMedia(m *waProto.Message, pm *ParsedMessage) {
 	}
 }
 
+type mediaSource interface {
+	whatsmeow.DownloadableMessage
+	GetMimetype() string
+}
+
+func messageMedia(source mediaSource, kind, caption string, length uint64) *Media {
+	return &Media{
+		Type:          kind,
+		Caption:       caption,
+		MimeType:      source.GetMimetype(),
+		DirectPath:    source.GetDirectPath(),
+		MediaKey:      clone(source.GetMediaKey()),
+		FileSHA256:    clone(source.GetFileSHA256()),
+		FileEncSHA256: clone(source.GetFileEncSHA256()),
+		FileLength:    length,
+	}
+}
+
 func extractMedia(m *waProto.Message, pm *ParsedMessage) {
+	// A group history share carries a downloadable bundle and a separate notice.
+	if b := m.GetMessageHistoryBundle(); b != nil {
+		pm.Media = messageMedia(b, "group-history", "", 0)
+	}
+	if m.GetMessageHistoryNotice() != nil && pm.Text == "" {
+		pm.Text = "[Group history notice]"
+	}
 	if img := m.GetImageMessage(); img != nil {
 		if pm.Text == "" {
 			pm.Text = img.GetCaption()
 		}
-		pm.Media = &Media{
-			Type:          "image",
-			Caption:       img.GetCaption(),
-			MimeType:      img.GetMimetype(),
-			DirectPath:    img.GetDirectPath(),
-			MediaKey:      clone(img.GetMediaKey()),
-			FileSHA256:    clone(img.GetFileSHA256()),
-			FileEncSHA256: clone(img.GetFileEncSHA256()),
-			FileLength:    img.GetFileLength(),
-		}
+		pm.Media = messageMedia(img, "image", img.GetCaption(), img.GetFileLength())
 	}
 
 	if vid := m.GetVideoMessage(); vid != nil {
@@ -69,45 +87,19 @@ func extractMedia(m *waProto.Message, pm *ParsedMessage) {
 		if pm.Text == "" {
 			pm.Text = "[Audio]"
 		}
-		pm.Media = &Media{
-			Type:          "audio",
-			Caption:       caption,
-			MimeType:      aud.GetMimetype(),
-			DirectPath:    aud.GetDirectPath(),
-			MediaKey:      clone(aud.GetMediaKey()),
-			FileSHA256:    clone(aud.GetFileSHA256()),
-			FileEncSHA256: clone(aud.GetFileEncSHA256()),
-			FileLength:    aud.GetFileLength(),
-		}
+		pm.Media = messageMedia(aud, "audio", caption, aud.GetFileLength())
 	}
 
 	if doc := m.GetDocumentMessage(); doc != nil {
 		if pm.Text == "" {
 			pm.Text = doc.GetCaption()
 		}
-		pm.Media = &Media{
-			Type:          "document",
-			Caption:       doc.GetCaption(),
-			Filename:      doc.GetFileName(),
-			MimeType:      doc.GetMimetype(),
-			DirectPath:    doc.GetDirectPath(),
-			MediaKey:      clone(doc.GetMediaKey()),
-			FileSHA256:    clone(doc.GetFileSHA256()),
-			FileEncSHA256: clone(doc.GetFileEncSHA256()),
-			FileLength:    doc.GetFileLength(),
-		}
+		pm.Media = messageMedia(doc, "document", doc.GetCaption(), doc.GetFileLength())
+		pm.Media.Filename = doc.GetFileName()
 	}
 
 	if sticker := m.GetStickerMessage(); sticker != nil {
-		pm.Media = &Media{
-			Type:          "sticker",
-			MimeType:      sticker.GetMimetype(),
-			DirectPath:    sticker.GetDirectPath(),
-			MediaKey:      clone(sticker.GetMediaKey()),
-			FileSHA256:    clone(sticker.GetFileSHA256()),
-			FileEncSHA256: clone(sticker.GetFileEncSHA256()),
-			FileLength:    sticker.GetFileLength(),
-		}
+		pm.Media = messageMedia(sticker, "sticker", "", sticker.GetFileLength())
 	}
 }
 
@@ -119,16 +111,7 @@ func extractVideo(vid *waProto.VideoMessage, pm *ParsedMessage) {
 	if vid.GetGifPlayback() {
 		mediaType = "gif"
 	}
-	pm.Media = &Media{
-		Type:          mediaType,
-		Caption:       vid.GetCaption(),
-		MimeType:      vid.GetMimetype(),
-		DirectPath:    vid.GetDirectPath(),
-		MediaKey:      clone(vid.GetMediaKey()),
-		FileSHA256:    clone(vid.GetFileSHA256()),
-		FileEncSHA256: clone(vid.GetFileEncSHA256()),
-		FileLength:    vid.GetFileLength(),
-	}
+	pm.Media = messageMedia(vid, mediaType, vid.GetCaption(), vid.GetFileLength())
 }
 
 func extractLocation(m *waProto.Message, pm *ParsedMessage) {
@@ -139,7 +122,7 @@ func extractLocation(m *waProto.Message, pm *ParsedMessage) {
 			Name:      strings.TrimSpace(loc.GetName()),
 			Address:   strings.TrimSpace(loc.GetAddress()),
 		}
-		pm.Media = &Media{Type: "location", Caption: strings.TrimSpace(loc.GetName())}
+		pm.Media = &Media{Type: "location", Caption: pm.Location.Name}
 		return
 	}
 	if live := m.GetLiveLocationMessage(); live != nil {
@@ -149,6 +132,33 @@ func extractLocation(m *waProto.Message, pm *ParsedMessage) {
 			Name:      strings.TrimSpace(live.GetCaption()),
 			IsLive:    true,
 		}
-		pm.Media = &Media{Type: "live_location", Caption: strings.TrimSpace(live.GetCaption())}
+		pm.Media = &Media{Type: "live_location", Caption: pm.Location.Name}
 	}
+}
+
+func extractHDParent(m *waProto.Message, pm *ParsedMessage) {
+	a := m.GetMessageContextInfo().GetMessageAssociation()
+	if a == nil || pm.Media == nil {
+		return
+	}
+	parent := a.GetParentMessageKey()
+	id := strings.TrimSpace(parent.GetID())
+	if id == "" || id == pm.ID {
+		return
+	}
+	switch a.GetAssociationType() {
+	case waE2E.MessageAssociation_HD_IMAGE_DUAL_UPLOAD:
+		if pm.Media.Type != "image" {
+			return
+		}
+	case waE2E.MessageAssociation_HD_VIDEO_DUAL_UPLOAD:
+		if pm.Media.Type != "video" && pm.Media.Type != "gif" {
+			return
+		}
+	default:
+		return
+	}
+	pm.HDParentKey = parent
+	pm.ParentMsgID = id
+	pm.AssociationType = a.GetAssociationType().String()
 }

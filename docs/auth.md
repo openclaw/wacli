@@ -15,6 +15,8 @@ wacli --account work auth status
 
 ## Notes
 
+- If the phone refuses a scan, run `wacli auth status --read-only` against the same store. It reports whether pairing completed. An explicit client-version, multi-device or passkey error identifies the failed step. A generic timeout or disconnect cannot distinguish a phone rejection from an expired QR or a lost connection.
+- For a pairing report, compare with official WhatsApp Web on the same account. Include the iOS or Android version, WhatsApp version, time from QR display to scan, and only the final redacted error. Keep QR payloads, pairing codes, and raw event streams private.
 - Default pairing prints a terminal QR code.
 - `--qr-format text` prints the raw QR payload for external renderers.
 - `--phone PHONE` uses WhatsApp phone-number pairing instead of QR pairing. If the phone rejects a code, auth exits with an error; run it again for a new code or use QR pairing. Phone-code expiry is reported separately from QR expiry.

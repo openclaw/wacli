@@ -17,7 +17,6 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 )
 
-// MediaRetryOutcome is the per-message result of a media-retry attempt.
 type MediaRetryOutcome struct {
 	ChatJID string `json:"chat_jid"`
 	MsgID   string `json:"msg_id"`
@@ -27,7 +26,6 @@ type MediaRetryOutcome struct {
 	Detail  string `json:"detail,omitempty"`
 }
 
-// MediaRetryResult summarises a media-retry run.
 type MediaRetryResult struct {
 	Requested  int                 `json:"requested"`
 	Recovered  int                 `json:"recovered"`
@@ -37,7 +35,6 @@ type MediaRetryResult struct {
 	Outcomes   []MediaRetryOutcome `json:"outcomes"`
 }
 
-// RetryMediaOptions controls a media-retry run.
 type RetryMediaOptions struct {
 	ChatJID    string        // scope to a single chat (optional)
 	MediaType  string        // scope to one stored media type, e.g. "audio" (optional)
@@ -55,17 +52,8 @@ type retryNotif struct {
 	err        error
 }
 
-type mediaRetryKey struct {
-	chatJID string
-	msgID   string
-}
-
-// RetryMedia recovers media that expired off WhatsApp's CDN by asking the phone
-// to re-upload it. It sends media-retry receipts in batches, waits for the
-// phone's notifications (with one second attempt for non-responders), downloads
-// whatever the phone re-served, and marks genuinely-gone media so future runs
-// skip it. Recovery only works while the phone is online and still holds the
-// media. Requires an authenticated, connected client.
+// RetryMedia asks the phone to re-upload expired media. A missing response
+// gets one retry and leaves the message eligible for a later run.
 func (a *App) RetryMedia(ctx context.Context, opts RetryMediaOptions) (MediaRetryResult, error) {
 	return a.retryMedia(ctx, opts, nil)
 }
@@ -102,7 +90,7 @@ func (a *App) RetryMediaMessage(ctx context.Context, chatJID, msgID string, wait
 		}
 		a.emitEvent("media_recovery", map[string]any{"phase": phase, "chat_jid": chatJID, "msg_id": msgID, "status": outcome.Status})
 	}()
-	key := mediaRetryKey{chatJID: chatJID, msgID: msgID}
+	key := mediaJob{chatJID: chatJID, msgID: msgID}
 	result, err := a.retryMedia(bounded, RetryMediaOptions{ChatJID: chatJID, Wait: wait, BatchSize: 1, MaxSize: maxSize}, &key)
 	if len(result.Outcomes) == 1 {
 		// Our own notification ceiling is a silent phone, whereas a caller
@@ -121,7 +109,7 @@ func (a *App) RetryMediaMessage(ctx context.Context, chatJID, msgID string, wait
 
 // A non-nil exact selector bypasses pending/date queries and disables the
 // batch command's second receipt. Preparation and integrity checks stay shared.
-func (a *App) retryMedia(ctx context.Context, opts RetryMediaOptions, exact *mediaRetryKey) (MediaRetryResult, error) {
+func (a *App) retryMedia(ctx context.Context, opts RetryMediaOptions, exact *mediaJob) (MediaRetryResult, error) {
 	if err := ctx.Err(); err != nil {
 		return MediaRetryResult{}, err
 	}
@@ -136,10 +124,10 @@ func (a *App) retryMedia(ctx context.Context, opts RetryMediaOptions, exact *med
 	}
 	opts.ChatJID = strings.TrimSpace(opts.ChatJID)
 	opts.MediaType = strings.TrimSpace(opts.MediaType)
-	if opts.BatchSize <= 0 {
+	if opts.BatchSize == 0 {
 		opts.BatchSize = 32
 	}
-	if opts.Wait <= 0 {
+	if opts.Wait == 0 {
 		opts.Wait = 30 * time.Second
 	}
 
@@ -157,75 +145,68 @@ func (a *App) retryMedia(ctx context.Context, opts RetryMediaOptions, exact *med
 	}
 	result := MediaRetryResult{Requested: len(pending)}
 	if len(pending) == 0 {
-		if err := ctx.Err(); err != nil {
-			return result, err
-		}
-		return result, nil
+		return result, ctx.Err()
 	}
 
-	// Shared notification map, keyed by chat and message ID as echoed by the
-	// phone. Message IDs are only unique within a chat.
-	// Guarded by mu because the event handler runs on whatsmeow's dispatch
-	// goroutine.
+	// A notification can arrive during preparation. Protect both maps and
+	// scope each message ID to its chat.
 	var mu sync.Mutex
-	infos := make(map[mediaRetryKey]store.MediaDownloadInfo, len(pending))
-	notifs := make(map[mediaRetryKey]retryNotif, len(pending))
+	type ready struct {
+		info store.MediaDownloadInfo
+		mi   *types.MessageInfo
+	}
+	prepared := make(map[mediaJob]ready, len(pending))
+	notifs := make(map[mediaJob]retryNotif, len(pending))
 
 	handlerID := a.wa.AddEventHandler(func(evt any) {
 		mr, ok := evt.(*events.MediaRetry)
 		if !ok {
 			return
 		}
-		key := mediaRetryKey{chatJID: canonicalJIDString(a.canonicalStoreJID(ctx, mr.ChatID)), msgID: string(mr.MessageID)}
+		key := mediaJob{chatJID: canonicalJIDString(a.canonicalStoreJID(ctx, mr.ChatID)), msgID: string(mr.MessageID)}
 		mu.Lock()
 		defer mu.Unlock()
-		info, tracked := infos[key]
+		r, tracked := prepared[key]
 		if !tracked {
 			return
 		}
 		if _, seen := notifs[key]; seen {
 			return
 		}
-		dp, code, derr := wa.DecryptMediaRetry(mr, info.MediaKey)
+		dp, code, derr := wa.DecryptMediaRetry(mr, r.info.MediaKey)
 		notifs[key] = retryNotif{directPath: dp, code: code, err: derr}
 	})
 	defer a.wa.RemoveEventHandler(handlerID)
 
-	// Load message info + build retry receipts, dropping rows we cannot address.
-	type ready struct {
-		info store.MediaDownloadInfo
-		mi   *types.MessageInfo
-	}
-	prepared := make(map[mediaRetryKey]ready, len(pending))
-	orderedKeys := make([]mediaRetryKey, 0, len(pending))
+	orderedKeys := make([]mediaJob, 0, len(pending))
 	groupAddressingModes := make(map[types.JID]types.AddressingMode)
 	for _, p := range pending {
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
+		fail := func(detail string) {
+			result.Failed++
+			result.Outcomes = append(result.Outcomes, MediaRetryOutcome{ChatJID: p.ChatJID, MsgID: p.MsgID, Status: "error", Detail: detail})
+		}
 		info, err := a.db.GetMediaDownloadInfo(p.ChatJID, p.MsgID)
 		if err != nil {
-			result.Failed++
-			result.Outcomes = append(result.Outcomes, MediaRetryOutcome{ChatJID: p.ChatJID, MsgID: p.MsgID, Status: "error", Detail: fmt.Sprintf("load info: %v", err)})
+			fail(fmt.Sprintf("load info: %v", err))
 			continue
 		}
 		// Pending batch queries enforce this metadata requirement themselves.
 		// An exact lookup also sees text-only or incomplete media rows.
-		if exact != nil && (strings.TrimSpace(info.MediaType) == "" || len(info.MediaKey) == 0 || strings.TrimSpace(info.DirectPath) == "") {
-			result.Failed++
-			result.Outcomes = append(result.Outcomes, MediaRetryOutcome{ChatJID: p.ChatJID, MsgID: p.MsgID, Status: "error", Detail: "message has no downloadable media metadata"})
+		if exact != nil && !hasDownloadMetadata(info) {
+			fail("message has no downloadable media metadata")
 			continue
 		}
 		msg, err := a.db.GetMessage(p.ChatJID, p.MsgID)
 		if err != nil {
-			result.Failed++
-			result.Outcomes = append(result.Outcomes, MediaRetryOutcome{ChatJID: p.ChatJID, MsgID: p.MsgID, Status: "error", Detail: fmt.Sprintf("load message: %v", err)})
+			fail(fmt.Sprintf("load message: %v", err))
 			continue
 		}
 		chat, err := types.ParseJID(p.ChatJID)
 		if err != nil {
-			result.Failed++
-			result.Outcomes = append(result.Outcomes, MediaRetryOutcome{ChatJID: p.ChatJID, MsgID: p.MsgID, Status: "error", Detail: fmt.Sprintf("parse chat jid: %v", err)})
+			fail(fmt.Sprintf("parse chat jid: %v", err))
 			continue
 		}
 		sender, senderErr := types.ParseJID(msg.SenderJID)
@@ -234,8 +215,7 @@ func (a *App) retryMedia(ctx context.Context, opts RetryMediaOptions, exact *med
 			sender, senderErr = types.ParseJID(a.wa.LinkedJID())
 		}
 		if isGroupLike && (senderErr != nil || sender.IsEmpty()) {
-			result.Failed++
-			result.Outcomes = append(result.Outcomes, MediaRetryOutcome{ChatJID: p.ChatJID, MsgID: p.MsgID, Status: "error", Detail: "group or broadcast media is missing its sender JID"})
+			fail("group or broadcast media is missing its sender JID")
 			continue
 		}
 		addressingMode := types.AddressingModePN
@@ -245,13 +225,11 @@ func (a *App) retryMedia(ctx context.Context, opts RetryMediaOptions, exact *med
 			if !ok {
 				groupInfo, groupErr := a.wa.GetGroupInfo(ctx, chat)
 				if groupErr != nil {
-					result.Failed++
-					result.Outcomes = append(result.Outcomes, MediaRetryOutcome{ChatJID: p.ChatJID, MsgID: p.MsgID, Status: "error", Detail: fmt.Sprintf("load group addressing mode: %v", groupErr)})
+					fail(fmt.Sprintf("load group addressing mode: %v", groupErr))
 					continue
 				}
 				if groupInfo == nil {
-					result.Failed++
-					result.Outcomes = append(result.Outcomes, MediaRetryOutcome{ChatJID: p.ChatJID, MsgID: p.MsgID, Status: "error", Detail: "load group addressing mode: no group info returned"})
+					fail("load group addressing mode: no group info returned")
 					continue
 				}
 				addressingMode = groupInfo.AddressingMode
@@ -261,7 +239,8 @@ func (a *App) retryMedia(ctx context.Context, opts RetryMediaOptions, exact *med
 				groupAddressingModes[chat] = addressingMode
 			}
 		}
-		key := mediaRetryKey{chatJID: chat.String(), msgID: p.MsgID}
+		key := mediaJob{chatJID: chat.String(), msgID: p.MsgID}
+		mu.Lock()
 		prepared[key] = ready{info: info, mi: &types.MessageInfo{
 			ID: p.MsgID,
 			MessageSource: types.MessageSource{
@@ -272,34 +251,27 @@ func (a *App) retryMedia(ctx context.Context, opts RetryMediaOptions, exact *med
 				AddressingMode: addressingMode,
 			},
 		}}
-		mu.Lock()
-		infos[key] = info
 		mu.Unlock()
 		orderedKeys = append(orderedKeys, key)
 	}
 
-	sendReceipt := func(key mediaRetryKey) bool {
+	sendReceipt := func(key mediaJob) {
 		r := prepared[key]
-		// Even if a queued caller disconnects just before dispatch, do not ask
-		// the phone after cancellation. No second exact attempt is scheduled.
-		if err := ctx.Err(); err != nil {
-			mu.Lock()
-			notifs[key] = retryNotif{err: err}
-			mu.Unlock()
-			return false
+		err := ctx.Err()
+		if err == nil {
+			err = a.wa.SendMediaRetryReceipt(ctx, r.mi, r.info.MediaKey)
 		}
-		if err := a.wa.SendMediaRetryReceipt(ctx, r.mi, r.info.MediaKey); err != nil {
+		if err != nil {
 			mu.Lock()
 			notifs[key] = retryNotif{err: err}
 			mu.Unlock()
-			return false
+			return
 		}
 		if exact != nil {
 			a.emitEvent("media_recovery", map[string]any{"phase": "receipt_sent", "chat_jid": key.chatJID, "msg_id": key.msgID})
 		}
-		return true
 	}
-	responded := func(keys []mediaRetryKey) bool {
+	responded := func(keys []mediaJob) bool {
 		mu.Lock()
 		defer mu.Unlock()
 		for _, key := range keys {
@@ -309,7 +281,7 @@ func (a *App) retryMedia(ctx context.Context, opts RetryMediaOptions, exact *med
 		}
 		return true
 	}
-	waitForBatch := func(keys []mediaRetryKey) {
+	waitForBatch := func(keys []mediaJob) {
 		timer := time.NewTimer(opts.Wait)
 		defer timer.Stop()
 		tick := time.NewTicker(250 * time.Millisecond)
@@ -327,10 +299,10 @@ func (a *App) retryMedia(ctx context.Context, opts RetryMediaOptions, exact *med
 			}
 		}
 	}
-	missing := func(keys []mediaRetryKey) []mediaRetryKey {
+	missing := func(keys []mediaJob) []mediaJob {
 		mu.Lock()
 		defer mu.Unlock()
-		var out []mediaRetryKey
+		var out []mediaJob
 		for _, key := range keys {
 			if _, ok := notifs[key]; !ok {
 				out = append(out, key)
@@ -351,7 +323,7 @@ func (a *App) retryMedia(ctx context.Context, opts RetryMediaOptions, exact *med
 			sendReceipt(key)
 		}
 		waitForBatch(batch)
-		// One second attempt for non-responders (often just timing).
+		// Exact requests send a single receipt.
 		if retryIDs := missing(batch); exact == nil && len(retryIDs) > 0 && ctx.Err() == nil {
 			for _, key := range retryIDs {
 				sendReceipt(key)
@@ -365,7 +337,7 @@ func (a *App) retryMedia(ctx context.Context, opts RetryMediaOptions, exact *med
 			}
 			mu.Lock()
 			n, got := notifs[key]
-			info := infos[key]
+			info := prepared[key].info
 			mu.Unlock()
 			result.Outcomes = append(result.Outcomes, a.classifyRetry(ctx, info, key.msgID, n, got, &result, opts.MaxSize))
 		}
@@ -404,7 +376,7 @@ func (a *App) classifyRetry(ctx context.Context, info store.MediaDownloadInfo, i
 			out.Path = path
 			out.Bytes = bytes
 			result.Recovered++
-		case !isExpiredMediaDownload(directErr):
+		case !IsExpiredMediaDownload(directErr):
 			out.Status = "error"
 			out.Detail = fmt.Sprintf("phone has no copy; direct download: %v", directErr)
 			result.Failed++
@@ -436,10 +408,6 @@ func (a *App) classifyRetry(ctx context.Context, info store.MediaDownloadInfo, i
 		}
 	}
 	return out
-}
-
-func isExpiredMediaDownload(err error) bool {
-	return IsExpiredMediaDownload(err)
 }
 
 // IsExpiredMediaDownload identifies only WhatsApp's explicit 403, 404 and 410

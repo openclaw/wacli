@@ -13,8 +13,7 @@ import (
 )
 
 type Lock struct {
-	path string
-	f    *os.File
+	f *os.File
 }
 
 var ErrLocked = errors.New("store locked")
@@ -30,13 +29,11 @@ func Acquire(storeDir string) (*Lock, error) {
 	}
 
 	if err := lockFile(f); err != nil {
-		_, _ = f.Seek(0, 0)
-		b, _ := os.ReadFile(path)
+		info := ownerInfo(path)
 		_ = f.Close()
 		if !isLockContention(err) {
 			return nil, fmt.Errorf("lock file: %w", err)
 		}
-		info := strings.TrimSpace(string(b))
 		if info != "" {
 			return nil, fmt.Errorf("store is locked (another wacli is running?): %w: %w (%s)", ErrLocked, err, info)
 		}
@@ -44,11 +41,16 @@ func Acquire(storeDir string) (*Lock, error) {
 	}
 
 	_ = f.Truncate(0)
-	_, _ = f.Seek(0, 0)
 	_, _ = fmt.Fprintf(f, "pid=%d\nacquired_at=%s\n", os.Getpid(), time.Now().Format(time.RFC3339Nano))
 	_ = f.Sync()
 
-	return &Lock{path: path, f: f}, nil
+	return &Lock{f: f}, nil
+}
+
+// Lock ownership comes from the OS. The file contents are best-effort diagnostics.
+func ownerInfo(path string) string {
+	b, _ := os.ReadFile(path)
+	return strings.TrimSpace(string(b))
 }
 
 func AcquireWithTimeout(ctx context.Context, storeDir string, wait time.Duration) (*Lock, error) {
@@ -63,7 +65,6 @@ func AcquireWithTimeout(ctx context.Context, storeDir string, wait time.Duration
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 
-	var lastErr error
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -75,12 +76,11 @@ func AcquireWithTimeout(ctx context.Context, storeDir string, wait time.Duration
 		if !IsLocked(err) {
 			return nil, err
 		}
-		lastErr = err
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-deadline.C:
-			return nil, fmt.Errorf("timed out waiting for store lock after %s: %w", wait, lastErr)
+			return nil, fmt.Errorf("timed out waiting for store lock after %s: %w", wait, err)
 		case <-ticker.C:
 		}
 	}
@@ -111,8 +111,7 @@ func Probe(storeDir string) (bool, string, error) {
 		if !isLockContention(err) {
 			return false, "", fmt.Errorf("lock file: %w", err)
 		}
-		b, _ := os.ReadFile(path)
-		return true, strings.TrimSpace(string(b)), nil
+		return true, ownerInfo(path), nil
 	}
 	_ = unlockFile(f)
 	return false, "", nil

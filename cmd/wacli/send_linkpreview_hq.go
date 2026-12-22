@@ -11,11 +11,9 @@ import (
 	_ "image/gif"
 	"image/jpeg"
 	_ "image/png"
-	"io"
 	"time"
 
 	"github.com/openclaw/wacli/internal/linkpreview"
-	"github.com/openclaw/wacli/internal/out"
 	"go.mau.fi/whatsmeow"
 	waProto "go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
@@ -144,13 +142,4 @@ func applyLinkPreviewImage(ctx context.Context, up linkPreviewUploader, ext *waP
 	ext.ThumbnailWidth = proto.Uint32(uint32(w))
 	ext.ThumbnailHeight = proto.Uint32(uint32(h))
 	return ""
-}
-
-// warnLinkPreviewThumbnail prints an applyLinkPreviewImage warning, sanitized
-// because it carries upload error detail.
-func warnLinkPreviewThumbnail(w io.Writer, msg string) {
-	if msg == "" {
-		return
-	}
-	fmt.Fprintf(w, "warning: %s\n", out.SanitizeHuman(msg))
 }

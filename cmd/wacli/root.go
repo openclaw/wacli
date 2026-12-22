@@ -16,7 +16,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const sourceVersion = "0.28.0"
+const sourceVersion = "0.30.0"
 
 var version string
 
@@ -150,6 +150,26 @@ func newApp(ctx context.Context, flags *rootFlags, needLock bool, allowUnauthed 
 	return a, lk, nil
 }
 
+func openLiveApp(ctx context.Context, flags *rootFlags) (*app.App, *lock.Lock, error) {
+	a, lk, err := newApp(ctx, flags, true, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := connectAuthenticated(ctx, a); err != nil {
+		closeApp(a, lk)
+		return nil, nil, err
+	}
+	return a, lk, nil
+}
+
+// Commands that delegate on lock contention must handle newApp errors before connecting.
+func connectAuthenticated(ctx context.Context, a *app.App) error {
+	if err := a.EnsureAuthed(ctx); err != nil {
+		return err
+	}
+	return a.Connect(ctx, false, nil)
+}
+
 func resolveStoreDir(flags *rootFlags) (string, error) {
 	storeDir := ""
 	account := ""
@@ -171,16 +191,13 @@ func resolveStoreDir(flags *rootFlags) (string, error) {
 	case os.Getenv(config.EnvStoreDir) != "":
 		storeDir = config.DefaultStoreDir()
 	default:
-		cfg, found, err := config.LoadAccountsConfigIfExists(config.DefaultConfigPath())
+		path := config.DefaultConfigPath()
+		cfg, _, err := config.LoadAccountsConfigIfExists(path)
 		if err != nil {
 			return "", err
 		}
-		if found && strings.TrimSpace(cfg.DefaultAccount) != "" {
-			resolved, _, err := config.ResolveAccountStore(config.DefaultConfigPath(), cfg.DefaultAccount)
-			if err != nil {
-				return "", err
-			}
-			storeDir = resolved
+		if account, ok := cfg.Account(path, cfg.DefaultAccount); ok {
+			storeDir = account.StoreDir
 		} else {
 			storeDir = config.DefaultStoreDir()
 		}

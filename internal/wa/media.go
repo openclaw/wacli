@@ -85,6 +85,8 @@ func MediaTypeFromString(mediaType string) (whatsmeow.MediaType, error) {
 		return whatsmeow.MediaVideo, nil
 	case "audio":
 		return whatsmeow.MediaAudio, nil
+	case "group-history":
+		return whatsmeow.MediaGroupHistory, nil
 	case "document":
 		return whatsmeow.MediaDocument, nil
 	case "sticker":
@@ -98,10 +100,8 @@ func MediaTypeFromString(mediaType string) (whatsmeow.MediaType, error) {
 // media in bytes (0 means MaxMediaDownloadSize), checked against the announced
 // length before the download and against the bytes written while it runs.
 func (c *Client) DownloadMediaToFile(ctx context.Context, directPath string, encFileHash, fileHash, mediaKey []byte, fileLength uint64, mediaType, mmsType string, targetPath string, maxSize int64) (int64, error) {
-	c.mu.Lock()
-	cli := c.client
-	c.mu.Unlock()
-	if cli == nil || !cli.IsConnected() {
+	cli := c.connectedClient()
+	if cli == nil {
 		return 0, fmt.Errorf("not connected")
 	}
 	if strings.TrimSpace(directPath) == "" {
@@ -304,6 +304,8 @@ func directMediaMMSType(mediaType whatsmeow.MediaType) string {
 		return "audio"
 	case whatsmeow.MediaVideo:
 		return "video"
+	case whatsmeow.MediaGroupHistory:
+		return "group-history"
 	case whatsmeow.MediaDocument:
 		return "document"
 	default:

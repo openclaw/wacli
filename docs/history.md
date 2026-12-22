@@ -19,6 +19,8 @@ wacli history backfill --chat JID [--count 50] [--requests N] [--before MSG_ID] 
 - `blocked` / `no_local_anchor` chats have no local message yet; run `wacli sync` first.
 - `history fill --dry-run` lists matching ready chats that would be selected for a future multi-chat fill workflow. It does not connect to WhatsApp or write state.
 
+Stop `sync --follow` for this store before running `history backfill`. Backfill needs the store lock and a live connection to the phone. Restart the follow process when the request finishes.
+
 ## Limits
 
 - `--count` defaults to 50 and must be at most 500.

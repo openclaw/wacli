@@ -184,7 +184,7 @@ func TestAppStatePersistenceSequencerSkipsLaterUnreadyReservation(t *testing.T) 
 func TestAppStatePersistenceSequencerIncludesStartedLiveReservation(t *testing.T) {
 	var sequencer appStatePersistenceSequencer
 	fetch := sequencer.reserve()
-	live := sequencer.reserveLive()
+	live, _ := sequencer.reserveLive()
 	frontier := sequencer.complete(fetch, func() {})
 	if frontier != live {
 		t.Fatalf("fetch frontier = %d, want started live ticket %d", frontier, live)
@@ -204,8 +204,8 @@ func TestAppStatePersistenceSequencerDrainsOutOfOrderLiveCompletions(t *testing.
 	var sequencer appStatePersistenceSequencer
 	var mu sync.Mutex
 	var order []int
-	first := sequencer.reserveLive()
-	second := sequencer.reserveLive()
+	first, _ := sequencer.reserveLive()
+	second, _ := sequencer.reserveLive()
 	sequencer.completeOne(second, func() {
 		mu.Lock()
 		order = append(order, 2)
@@ -238,8 +238,8 @@ func TestAppStatePersistenceSequencerDoesNotDrainPastUnreadyLiveTask(t *testing.
 		}
 	}
 	fetch := sequencer.reserve()
-	firstLive := sequencer.reserveLive()
-	secondLive := sequencer.reserveLive()
+	firstLive, _ := sequencer.reserveLive()
+	secondLive, _ := sequencer.reserveLive()
 	sequencer.completeOne(secondLive, record(3))
 	frontier := sequencer.complete(fetch, record(1))
 	sequencer.completeOne(firstLive, record(2))

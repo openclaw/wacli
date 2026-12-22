@@ -47,13 +47,6 @@ func TestSanitizeReplacesTerminalControls(t *testing.T) {
 	}
 }
 
-func TestSanitizeBodyPreservesMessageLayout(t *testing.T) {
-	got := sanitizeBody("one\n\ttwo\x1b[31m\rthree\x7f")
-	if got != "one\n\ttwothree" {
-		t.Fatalf("sanitizeBody = %q", got)
-	}
-}
-
 func TestReadRegularFileLimitedRejectsNonRegularAndOversized(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := readRegularFileLimited(dir, 10); err == nil || !strings.Contains(err.Error(), "not a regular file") {

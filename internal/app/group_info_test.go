@@ -200,23 +200,7 @@ func TestGroupChangeEventsAskForGroupInfoAgain(t *testing.T) {
 	ctx := context.Background()
 	f.groups[testGroupJID] = testGroup("Project")
 
-	var messagesStored atomic.Int64
-	var lastEvent atomic.Int64
-	handlerID, _ := a.addSyncEventHandler(
-		ctx,
-		SyncOptions{Mode: SyncModeFollow},
-		&messagesStored,
-		&lastEvent,
-		make(chan struct{}, 1),
-		make(chan struct{}, 1),
-		make(chan staleReconnectRequest, 1),
-		func(string, string) {},
-		nil,
-		nil,
-		&syncPresence{},
-		nil,
-	)
-	defer f.RemoveEventHandler(handlerID)
+	attachTestSyncHandler(t, a, SyncOptions{Mode: SyncModeFollow})
 
 	storeGroupText(t, ctx, a, "m1")
 	assertGroupInfoCalls(t, f, 1)

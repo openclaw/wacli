@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,50 +10,38 @@ import (
 	"testing"
 
 	"github.com/openclaw/wacli/internal/config"
+	"github.com/openclaw/wacli/internal/lock"
 )
 
 func captureRootStderr(t *testing.T, fn func()) string {
 	t.Helper()
-	orig := os.Stderr
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("os.Pipe: %v", err)
-	}
-	os.Stderr = w
-	defer func() { os.Stderr = orig }()
-
-	done := make(chan string, 1)
-	go func() {
-		var buf bytes.Buffer
-		_, _ = io.Copy(&buf, r)
-		done <- buf.String()
-	}()
-
-	fn()
-	_ = w.Close()
-	return <-done
+	return captureRootOutput(t, &os.Stderr, fn)
 }
 
 func captureRootStdout(t *testing.T, fn func()) string {
 	t.Helper()
-	orig := os.Stdout
-	r, w, err := os.Pipe()
+	return captureRootOutput(t, &os.Stdout, fn)
+}
+
+func captureRootOutput(t *testing.T, stream **os.File, fn func()) string {
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), "output")
 	if err != nil {
-		t.Fatalf("os.Pipe: %v", err)
+		t.Fatal(err)
 	}
-	os.Stdout = w
-	defer func() { os.Stdout = orig }()
-
-	done := make(chan string, 1)
-	go func() {
-		var buf bytes.Buffer
-		_, _ = io.Copy(&buf, r)
-		done <- buf.String()
-	}()
-
+	defer f.Close()
+	orig := *stream
+	*stream = f
+	defer func() { *stream = orig }()
 	fn()
-	_ = w.Close()
-	return <-done
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	output, err := io.ReadAll(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(output)
 }
 
 func TestWriteRootErrorEventsUsesNDJSON(t *testing.T) {
@@ -158,4 +145,24 @@ func isolateAccountConfigHome(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
 	t.Setenv(config.EnvStoreDir, "")
 	t.Setenv(config.EnvConfig, "")
+}
+
+func TestOpenLiveAppReleasesLockWhenUnauthenticated(t *testing.T) {
+	t.Setenv("WACLI_READONLY", "")
+	flags := &rootFlags{storeDir: t.TempDir()}
+	a, lk, err := openLiveApp(t.Context(), flags)
+	if err == nil {
+		closeApp(a, lk)
+		t.Fatal("empty store opened a live session")
+	}
+	if !strings.Contains(err.Error(), "not authenticated") {
+		t.Fatal(err)
+	}
+	next, err := lock.Acquire(flags.storeDir)
+	if err != nil {
+		t.Fatalf("reopen after failed authentication: %v", err)
+	}
+	if err := next.Release(); err != nil {
+		t.Fatal(err)
+	}
 }

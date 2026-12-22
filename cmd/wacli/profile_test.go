@@ -38,9 +38,9 @@ func TestReadAsJPEGResizesAndFlattensAlpha(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	data, err := readAsJPEG(path)
+	data, err := readPictureJPEG(path, false)
 	if err != nil {
-		t.Fatalf("readAsJPEG: %v", err)
+		t.Fatalf("readPictureJPEG: %v", err)
 	}
 
 	out, err := jpeg.Decode(bytes.NewReader(data))

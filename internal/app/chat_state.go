@@ -41,7 +41,12 @@ func (a *App) AddChatStatePersistenceHandler(ctx context.Context) (func(), error
 		return nil, err
 	}
 	waClient := a.WA()
+	a.chatStateHandlers.Add(1)
 	handlerID := waClient.AddEventHandler(func(evt any) {
+		// The permanent session handler owns full regular_low batches.
+		if archiveSnapshotMutation(evt) {
+			return
+		}
 		switch v := evt.(type) {
 		case *events.AppState, *events.Star, *events.DeleteForMe,
 			*events.Archive, *events.UnarchiveChatsSetting, *events.Pin, *events.Mute, *events.MarkChatAsRead,
@@ -55,6 +60,7 @@ func (a *App) AddChatStatePersistenceHandler(ctx context.Context) (func(), error
 	return func() {
 		once.Do(func() {
 			waClient.RemoveEventHandler(handlerID)
+			a.chatStateHandlers.Add(-1)
 		})
 	}, nil
 }
@@ -78,9 +84,13 @@ func (a *App) ArchiveChat(ctx context.Context, jid types.JID, archive bool) erro
 	if !pending.reserved {
 		return fmt.Errorf("WhatsApp app state send completed without an apply boundary")
 	}
-	return a.completeLocalAppStateWrite(ctx, &pending, postSendEvents, func() error {
-		return a.db.ApplyChatArchive(chatJID, archive, archiveTime)
-	})
+	return a.completeLocalAppStateWrite(ctx, &pending, postSendEvents, a.localArchiveWrite(archiveOrder{sequence: pending.sequence, at: archiveTime}, "archive", chatJID, func() error {
+		unpinned, err := a.db.ApplyChatArchiveAction(chatJID, archive, archiveTime, true, false)
+		if err == nil && unpinned {
+			a.archiveWrites.note(archiveKey{"pin", chatJID}, archiveOrder{sequence: pending.sequence, local: true})
+		}
+		return err
+	}))
 }
 
 func (a *App) PinChat(ctx context.Context, jid types.JID, pin bool) error {
@@ -101,9 +111,9 @@ func (a *App) PinChat(ctx context.Context, jid types.JID, pin bool) error {
 	if !pending.reserved {
 		return fmt.Errorf("WhatsApp app state send completed without an apply boundary")
 	}
-	return a.completeLocalAppStateWrite(ctx, &pending, postSendEvents, func() error {
+	return a.completeLocalAppStateWrite(ctx, &pending, postSendEvents, a.localArchiveWrite(archiveOrder{sequence: pending.sequence, pinned: pin, at: nowUTC()}, "pin", chatJID, func() error {
 		return a.db.SetChatPinned(chatJID, pin)
-	})
+	}))
 }
 
 func (a *App) MuteChat(ctx context.Context, jid types.JID, mute bool, duration time.Duration) error {
@@ -153,7 +163,7 @@ func (a *App) markChatRead(ctx context.Context, jid types.JID, read bool, throug
 		if err != nil {
 			return err
 		}
-		lastTS, lastKey = m.Timestamp, messageKeyFromStore(m)
+		lastTS, lastKey = m.Timestamp, a.chatStateMessageKey(ctx, m)
 	}
 	release, err := a.beginChatStateWrite(ctx, appstate.WAPatchRegularLow)
 	if err != nil {
@@ -163,7 +173,7 @@ func (a *App) markChatRead(ctx context.Context, jid types.JID, read bool, throug
 	if throughID == "" {
 		// Keep legacy resolution and latest-message capture after recovery.
 		chatJID = canonicalJIDString(a.canonicalStoreJID(ctx, jid))
-		lastTS, lastKey = a.latestMessageRange(chatJID)
+		lastTS, lastKey = a.latestMessageRange(ctx, chatJID)
 	}
 	pending, err := a.beginLocalAppStateWrite(appstate.WAPatchRegularLow)
 	if err != nil {
@@ -176,9 +186,14 @@ func (a *App) markChatRead(ctx context.Context, jid types.JID, read bool, throug
 	if !pending.reserved {
 		return fmt.Errorf("WhatsApp app state send completed without an apply boundary")
 	}
-	return a.completeLocalAppStateWrite(ctx, &pending, postSendEvents, func() error {
+	kind := "read"
+	if !read {
+		kind = "unread"
+	}
+	order := archiveOrder{sequence: pending.sequence, at: nowUTC()}
+	return a.completeLocalAppStateWrite(ctx, &pending, postSendEvents, a.localArchiveWrite(order, kind, chatJID, func() error {
 		if !read {
-			return a.db.SetChatUnread(chatJID, true)
+			return a.db.MarkChatUnreadAt(chatJID, order.at)
 		}
 		var ids []string
 		if lastKey != nil {
@@ -188,7 +203,7 @@ func (a *App) markChatRead(ctx context.Context, jid types.JID, read bool, throug
 			return a.db.ClearChatUnreadThroughPreservingMarker(chatJID, lastTS, ids)
 		}
 		return a.db.ClearChatUnreadThrough(chatJID, lastTS, ids)
-	})
+	}))
 }
 
 func (a *App) acquireChatStateSync(ctx context.Context) (func(), error) {
@@ -432,7 +447,7 @@ func (a *App) requestBackgroundAppStateRecovery(ctx context.Context, collection 
 
 func (a *App) recoverMismatchingAppState(ctx context.Context, collection appstate.WAPatchName, markerGeneration int64, tracker *appStatePersistenceTracker, onRequested func(types.MessageID)) error {
 	ticket := a.appStatePersist.reserve()
-	eventsToPersist, lateCapture, recoveryErr := a.waitForPrimaryAppStateRecovery(ctx, collection, onRequested)
+	completion, lateCapture, recoveryErr := a.waitForPrimaryAppStateRecovery(ctx, collection, onRequested)
 	if lateCapture != nil {
 		// The request reached the primary but the answer did not arrive in
 		// time. Keep the capture alive in a background continuation so a late
@@ -442,16 +457,20 @@ func (a *App) recoverMismatchingAppState(ctx context.Context, collection appstat
 	persistCtx := context.WithoutCancel(ctx)
 	result := make(chan error, 1)
 	frontier := a.appStatePersist.complete(ticket, func() {
-		if recoveryErr != nil {
+		if recoveryErr != nil || completion.persist != nil {
 			result <- nil
 			return
 		}
-		result <- a.persistFetchedAppStateEvents(persistCtx, eventsToPersist, tracker)
+		result <- a.persistFetchedAppStateEvents(persistCtx, completion.events, tracker)
 	})
 	if err := a.appStatePersist.waitThrough(persistCtx, frontier); err != nil {
 		return err
 	}
-	if persistenceErr := <-result; persistenceErr != nil {
+	persistenceErr := <-result
+	if completion.persist != nil {
+		persistenceErr = completion.persist()
+	}
+	if persistenceErr != nil {
 		return fmt.Errorf("persist recovered app state %s: %w", collection, persistenceErr)
 	}
 	if recoveryErr != nil {
@@ -474,19 +493,21 @@ type appStateRecoveryCapture struct {
 	completed  chan appStateRecoveryCompletion
 }
 
-// appStateRecoveryCompletion carries the captured snapshot events together
-// with the persistence ticket reserved at the dispatch boundary. Reserving
-// inside the sentinel's event handler fixes the snapshot's position in the
-// shared persistence order before whatsmeow can hand a newer live event to
-// the persistence handler, so a late snapshot can never be replayed after a
-// newer live mutation that overtook a sleeping continuation goroutine.
+// Reserve the write position at dispatch, before a newer live event can
+// overtake the continuation. For regular_low, persist shares that ordered
+// write and its result across all requests waiting for the same answer.
 type appStateRecoveryCompletion struct {
-	events []any
-	ticket uint64
+	persist func() error
+	events  []any
+	ticket  uint64
 }
 
 func (a *App) newAppStateRecoveryCapture(collection appstate.WAPatchName) *appStateRecoveryCapture {
 	c := &appStateRecoveryCapture{app: a, collection: collection, completed: make(chan appStateRecoveryCompletion, 1)}
+	if collection == appstate.WAPatchRegularLow {
+		a.subscribeArchiveSnapshot(c)
+		return c
+	}
 	// whatsmeow dispatches recovery mutations synchronously and emits this
 	// collection's AppStateSyncComplete last, so the sentinel closes the drain.
 	c.handlerID = a.wa.AddEventHandler(c.handle)
@@ -505,10 +526,8 @@ func (c *appStateRecoveryCapture) handle(evt any) {
 			// Reserve the snapshot's ordered write position here, at the
 			// dispatch boundary. reserve only increments a counter under a
 			// mutex, so whatsmeow's dispatch never blocks on persistence.
-			// The sentinel travels last so the snapshot settles after its
-			// mutations are persisted.
 			c.completed <- appStateRecoveryCompletion{
-				events: append(append([]any(nil), c.captured...), evt),
+				events: append([]any(nil), c.captured...),
 				ticket: c.app.appStatePersist.reserve(),
 			}
 		}
@@ -523,6 +542,17 @@ func (c *appStateRecoveryCapture) handle(evt any) {
 // than once. A completion nobody consumed still owns a persistence ticket
 // reserved at the dispatch boundary; release it so later writes keep draining.
 func (c *appStateRecoveryCapture) stop() {
+	if c.collection == appstate.WAPatchRegularLow {
+		c.app.unsubscribeArchiveSnapshot(c)
+		// A shutdown or superseded request can race an already accepted
+		// snapshot. Drain its reserved ticket even if nobody is waiting.
+		select {
+		case completed := <-c.completed:
+			go completed.persist()
+		default:
+		}
+		return
+	}
 	c.mu.Lock()
 	c.finished = true
 	c.mu.Unlock()
@@ -538,12 +568,12 @@ func (c *appStateRecoveryCapture) stop() {
 // and waits for the captured events. When the wait times out after the request
 // was sent, the still-registered capture is returned so the caller can hand it
 // to a background continuation instead of dropping a late answer.
-func (a *App) waitForPrimaryAppStateRecovery(ctx context.Context, collection appstate.WAPatchName, onRequested func(types.MessageID)) ([]any, *appStateRecoveryCapture, error) {
+func (a *App) waitForPrimaryAppStateRecovery(ctx context.Context, collection appstate.WAPatchName, onRequested func(types.MessageID)) (appStateRecoveryCompletion, *appStateRecoveryCapture, error) {
 	capture := a.newAppStateRecoveryCapture(collection)
 	requestID, err := a.wa.RequestAppStateRecovery(ctx, string(collection))
 	if err != nil {
 		capture.stop()
-		return nil, nil, fmt.Errorf("request WhatsApp app state recovery for %s: %w", collection, err)
+		return appStateRecoveryCompletion{}, nil, fmt.Errorf("request WhatsApp app state recovery for %s: %w", collection, err)
 	}
 	if onRequested != nil {
 		onRequested(requestID)
@@ -554,10 +584,12 @@ func (a *App) waitForPrimaryAppStateRecovery(ctx context.Context, collection app
 		// The timely waiter persists under the ticket its caller reserved
 		// before the request was sent; release the dispatch-boundary ticket
 		// without work so the queue keeps draining.
-		a.appStatePersist.complete(completion.ticket, func() {})
-		return completion.events, nil, nil
+		if completion.persist == nil {
+			a.appStatePersist.complete(completion.ticket, func() {})
+		}
+		return completion, nil, nil
 	case <-ctx.Done():
-		return nil, capture, fmt.Errorf("wait for WhatsApp app state recovery for %s: %w", collection, ctx.Err())
+		return appStateRecoveryCompletion{}, capture, fmt.Errorf("wait for WhatsApp app state recovery for %s: %w", collection, ctx.Err())
 	}
 }
 
@@ -625,17 +657,23 @@ func (a *App) runLateAppStateRecovery(collection appstate.WAPatchName, cont *lat
 	// reserved when the sentinel was dispatched, so a newer live event that
 	// arrived after the snapshot persists after it, even though this goroutine
 	// runs outside whatsmeow's dispatch and holds no chatStateSync.
-	persistCtx := context.Background()
-	tracker := &appStatePersistenceTracker{}
-	result := make(chan error, 1)
-	frontier := a.appStatePersist.complete(completion.ticket, func() {
-		result <- a.persistFetchedAppStateEvents(persistCtx, completion.events, tracker)
-	})
-	if err := a.appStatePersist.waitThrough(persistCtx, frontier); err != nil {
-		a.warnAppStateRecovery(string(collection), err)
-		return
+	var persistenceErr error
+	if completion.persist != nil {
+		persistenceErr = completion.persist()
+	} else {
+		persistCtx := context.Background()
+		tracker := &appStatePersistenceTracker{}
+		result := make(chan error, 1)
+		frontier := a.appStatePersist.complete(completion.ticket, func() {
+			result <- a.persistFetchedAppStateEvents(persistCtx, completion.events, tracker)
+		})
+		if err := a.appStatePersist.waitThrough(persistCtx, frontier); err != nil {
+			a.warnAppStateRecovery(string(collection), err)
+			return
+		}
+		persistenceErr = <-result
 	}
-	if persistenceErr := <-result; persistenceErr != nil {
+	if persistenceErr != nil {
 		a.warnAppStateRecovery(string(collection), fmt.Errorf("persist late recovered app state %s: %w", collection, persistenceErr))
 		return
 	}
@@ -658,13 +696,29 @@ func (a *App) finishLateAppStateRecovery(collection appstate.WAPatchName, cont *
 }
 
 func (a *App) fetchAndPersistAppState(ctx context.Context, collection appstate.WAPatchName, fullSync bool, tracker *appStatePersistenceTracker) (fetchErr, persistenceErr error) {
-	ticket := a.appStatePersist.reserve()
+	var ticket uint64
+	reserve := sync.OnceFunc(func() {
+		ticket, tracker.sequence = a.appStatePersist.reserveTask(false)
+	})
+	fetch := wa.RegularLowFetch{Reserve: reserve}
+	if tracker.startup {
+		// Reserve under the SDK store's cursor lock, after waiting for
+		// competing fetches, before a recovery can advance the cursor.
+		ctx = fetch.Context(ctx)
+	} else {
+		reserve()
+	}
 	var eventsToPersist []any
 	func() {
 		releaseFetch := a.beginManualAppStateFetch(collection)
 		defer releaseFetch()
 		eventsToPersist, fetchErr = a.wa.FetchAppStateEvents(ctx, string(collection), fullSync, false)
 	}()
+	// The cursor reserves persistence order. Read markers only arrived
+	// when the fetch returned, possibly after a reply during the fetch.
+	tracker.received = time.Now()
+	reserve() // A rejected fetch may never read its cursor.
+	tracker.version = fetch.Version
 	// Track whether full syncs of this collection verify. Set on an LTHash
 	// mismatch, cleared when a full sync verifies again.
 	if fullSync {
@@ -674,13 +728,61 @@ func (a *App) fetchAndPersistAppState(ctx context.Context, collection appstate.W
 			a.setAppStateFullSyncResult(collection, true)
 		}
 	}
+	// Never settle a partial response, even if a client returned events
+	// alongside a fetch error.
+	if fetchErr != nil && len(eventsToPersist) > 0 {
+		if _, ok := eventsToPersist[len(eventsToPersist)-1].(*events.AppStateSyncComplete); ok {
+			eventsToPersist = eventsToPersist[:len(eventsToPersist)-1]
+		}
+	}
+	// Deltas retain live write-ahead protection. Complete snapshots have
+	// their own non-destructive recovery marker.
+	var marker int64
+	var markerErr error
+	if tracker.startup {
+		snapshot := archiveSnapshotCompletion(eventsToPersist)
+		var fields []store.ChatArchiveField
+		for i, event := range eventsToPersist {
+			// A later action in this fetch must not suppress the earlier
+			// archive's unpin. Capture observations before admitting each one.
+			if a.archiveUnpinEligible(ctx, event) {
+				if tracker.eligibleUnpin == nil {
+					tracker.eligibleUnpin = make(map[int]bool)
+				}
+				tracker.eligibleUnpin[i+1] = true
+			}
+			if a.observedNewerArchive(ctx, event) {
+				if tracker.preservePin == nil {
+					tracker.preservePin = make(map[int]bool)
+				}
+				tracker.preservePin[i+1] = true
+			}
+			a.observeArchiveEvent(ctx, event, false)
+			if snapshot != nil {
+				m := archiveMutation{event: event, order: archiveOrder{version: snapshot.Version}}
+				fields = append(fields, a.pendingMutationFields(ctx, m)...)
+			} else if marker == 0 && markerErr == nil && len(appStateCollectionsForEvent(event)) != 0 {
+				marker, markerErr = a.db.MarkAppStateRecoveryGeneration(string(collection))
+			}
+		}
+		if snapshot != nil {
+			tracker.admission = a.admitArchiveFields(fields)
+		}
+	}
 	result := make(chan error, 1)
 	frontier := a.appStatePersist.complete(ticket, func() {
 		persistCtx := ctx
-		if collection == appstate.WAPatchCriticalUnblockLow {
+		if tracker.startup || collection == appstate.WAPatchCriticalUnblockLow {
 			persistCtx = context.WithoutCancel(ctx)
 		}
 		persistErr := a.persistFetchedAppStateEvents(persistCtx, eventsToPersist, tracker)
+		if marker != 0 && persistErr == nil {
+			markerErr = a.db.ClearAppStateRecoveryIntent(string(collection), marker)
+		}
+		if markerErr != nil && persistErr != nil && marker == 0 {
+			markerErr = errors.Join(markerErr, a.db.MarkAppStateRecoveryRequired(string(collection)))
+		}
+		persistErr = errors.Join(persistErr, markerErr)
 		if collection == appstate.WAPatchCriticalUnblockLow {
 			// Drain even without events or after fetch cancellation: SDK store
 			// writes precede event delivery and must retain their canonical JID.
@@ -747,12 +849,13 @@ type pendingLocalAppStateWrite struct {
 	generation int64
 	once       sync.Once
 	ticket     uint64
+	sequence   uint64
 	reserved   bool
 }
 
 func (p *pendingLocalAppStateWrite) reserve(a *App) {
 	p.once.Do(func() {
-		p.ticket = a.appStatePersist.reserve()
+		p.ticket, p.sequence = a.appStatePersist.reserveTask(false)
 		p.reserved = true
 	})
 }
@@ -774,7 +877,7 @@ func (a *App) failLocalAppStateWrite(ctx context.Context, pending *pendingLocalA
 	result := make(chan error, 1)
 	persistCtx := context.WithoutCancel(ctx)
 	frontier := a.appStatePersist.complete(pending.ticket, func() {
-		tracker := &appStatePersistenceTracker{}
+		tracker := &appStatePersistenceTracker{sequence: pending.sequence}
 		result <- a.persistFetchedAppStateEvents(persistCtx, postSendEvents, tracker)
 	})
 	if err := a.appStatePersist.waitThrough(persistCtx, frontier); err != nil {
@@ -788,7 +891,7 @@ func (a *App) completeLocalAppStateWrite(ctx context.Context, pending *pendingLo
 	persistCtx := context.WithoutCancel(ctx)
 	frontier := a.appStatePersist.complete(pending.ticket, func() {
 		localErr := persist()
-		tracker := &appStatePersistenceTracker{}
+		tracker := &appStatePersistenceTracker{sequence: pending.sequence}
 		eventsErr := a.persistFetchedAppStateEvents(persistCtx, postSendEvents, tracker)
 		persistErr := localErr
 		if persistErr == nil {
@@ -814,22 +917,30 @@ func (a *App) completeLocalAppStateWrite(ctx context.Context, pending *pendingLo
 	return <-result
 }
 
-func (a *App) persistFetchedAppStateEvents(ctx context.Context, eventsToPersist []any, tracker *appStatePersistenceTracker) error {
+func archiveSnapshotCompletion(batch []any) *events.AppStateSyncComplete {
+	if len(batch) == 0 {
+		return nil
+	}
+	done, _ := batch[len(batch)-1].(*events.AppStateSyncComplete)
+	if done == nil || done.Name != appstate.WAPatchRegularLow {
+		return nil
+	}
+	return done
+}
+
+func (a *App) persistFetchedAppStateEvents(ctx context.Context, batch []any, tracker *appStatePersistenceTracker) error {
+	if snapshot := archiveSnapshotCompletion(batch); snapshot != nil {
+		return a.persistArchiveSnapshot(ctx, batch[:len(batch)-1], snapshot, tracker)
+	}
 	tracker.begin()
-	for _, evt := range eventsToPersist {
-		if _, completion := evt.(*events.AppStateSyncComplete); completion && tracker.failed() {
-			// The snapshot settles only once every mutation it carried is in
-			// the store. After a failed write the replay debt and the archive
-			// recovery stay armed, so the retried snapshot applies the
-			// original action instead of meeting a boundary stamped here.
-			continue
-		}
+	for i, evt := range batch {
+		tracker.index = i + 1
 		a.persistAppStateEvent(ctx, evt, tracker)
 	}
 	return tracker.end()
 }
 
-func (a *App) latestMessageRange(chatJID string) (time.Time, *waCommon.MessageKey) {
+func (a *App) latestMessageRange(ctx context.Context, chatJID string) (time.Time, *waCommon.MessageKey) {
 	info, err := a.db.GetLatestMessageInfo(chatJID)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -841,10 +952,13 @@ func (a *App) latestMessageRange(chatJID string) (time.Time, *waCommon.MessageKe
 		}
 		return time.Time{}, nil
 	}
-	return info.Timestamp, messageKeyFromStore(info)
+	return info.Timestamp, a.chatStateMessageKey(ctx, info)
 }
 
-func messageKeyFromStore(info store.MessageInfo) *waCommon.MessageKey {
+// Match the primary device: own messages omit Participant; incoming group
+// messages use the group's PN/LID addressing mode. Preserve the stored sender
+// if group information or its verified LID mapping is unavailable.
+func (a *App) chatStateMessageKey(ctx context.Context, info store.MessageInfo) *waCommon.MessageKey {
 	if strings.TrimSpace(info.ChatJID) == "" || strings.TrimSpace(info.MsgID) == "" {
 		return nil
 	}
@@ -853,9 +967,27 @@ func messageKeyFromStore(info store.MessageInfo) *waCommon.MessageKey {
 		FromMe:    proto.Bool(info.FromMe),
 		ID:        proto.String(info.MsgID),
 	}
-	if sender := strings.TrimSpace(info.SenderJID); sender != "" && sender != info.ChatJID {
-		key.Participant = proto.String(sender)
+	sender := strings.TrimSpace(info.SenderJID)
+	if info.FromMe || sender == "" || sender == info.ChatJID {
+		return key
 	}
+	chat, err := types.ParseJID(info.ChatJID)
+	if err != nil || chat.Server != types.GroupServer {
+		return key
+	}
+	senderJID, err := types.ParseJID(sender)
+	if err != nil {
+		key.Participant = proto.String(sender)
+		return key
+	}
+	if senderJID.Server == types.DefaultUserServer {
+		if group, infoErr := a.wa.GetGroupInfo(ctx, chat); infoErr == nil && group != nil && group.AddressingMode == types.AddressingModeLID {
+			if lid := a.wa.ResolvePNToLID(ctx, senderJID); !lid.IsEmpty() && lid.Server == types.HiddenUserServer {
+				senderJID = lid
+			}
+		}
+	}
+	key.Participant = proto.String(senderJID.ToNonAD().String())
 	return key
 }
 
@@ -866,7 +998,7 @@ func (a *App) handleChatStateEvent(ctx context.Context, evt any) error {
 			return nil
 		}
 		chat := a.canonicalStoreJID(ctx, v.JID)
-		if err := a.db.ApplyChatArchive(canonicalJIDString(chat), v.Action.GetArchived(), v.Timestamp); err != nil {
+		if err := a.messageDB(ctx).ApplyChatArchive(canonicalJIDString(chat), v.Action.GetArchived(), v.Timestamp); err != nil {
 			a.emitChatStateWarning("archive", v.JID, err)
 			return err
 		}
@@ -874,9 +1006,7 @@ func (a *App) handleChatStateEvent(ctx context.Context, evt any) error {
 		if v == nil || v.Action == nil || v.Action.UnarchiveChats == nil {
 			return nil
 		}
-		return a.db.SetChatArchiveSetting(v.Action.GetUnarchiveChats(), v.Timestamp)
-	case *events.AppStateSyncComplete:
-		return a.settleChatArchiveRecovery(v)
+		return a.messageDB(ctx).SetChatArchiveSetting(v.Action.GetUnarchiveChats(), v.Timestamp)
 	case *events.Pin:
 		if v == nil || v.JID.IsEmpty() || v.Action == nil {
 			return nil
@@ -903,9 +1033,9 @@ func (a *App) handleChatStateEvent(ctx context.Context, evt any) error {
 		var err error
 		if v.Action.GetRead() {
 			through, ids := markChatAsReadPosition(v)
-			err = a.clearChatUnreadFromEvent(canonicalJIDString(chat), through, ids)
+			err = clearChatUnreadFromEvent(a.messageDB(ctx), canonicalJIDString(chat), through, ids, v.Timestamp)
 		} else {
-			err = a.db.SetChatUnread(canonicalJIDString(chat), true)
+			err = a.messageDB(ctx).MarkChatUnreadAt(canonicalJIDString(chat), v.Timestamp)
 		}
 		if err != nil {
 			a.emitChatStateWarning("mark_read", v.JID, err)
@@ -920,21 +1050,6 @@ func (a *App) handleChatStateEvent(ctx context.Context, evt any) error {
 func (a *App) handleContactEvent(ctx context.Context, _ *events.Contact) error {
 	_, err := a.drainContactJournal(ctx)
 	return err
-}
-
-// settleChatArchiveRecovery runs at the ordered persistence position of a
-// complete regular_low snapshot: the completion sentinel whatsmeow appends to a
-// verified full replay or a primary recovery, persisted after every mutation
-// that snapshot carried and skipped by persistFetchedAppStateEvents when one
-// of them failed. Whatever is still missing cannot be recovered by another
-// replay, so the store stops requesting one. Live sentinels from
-// whatsmeow's own dispatch are not routed here: their persistence position is
-// not ordered against the captured snapshot they close.
-func (a *App) settleChatArchiveRecovery(evt *events.AppStateSyncComplete) error {
-	if evt == nil || evt.Name != appstate.WAPatchRegularLow {
-		return nil
-	}
-	return a.db.SettleChatArchiveRecovery(nowUTC())
 }
 
 func mutedUntilFromAction(action *waSyncAction.MuteAction) int64 {

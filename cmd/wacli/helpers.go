@@ -36,10 +36,6 @@ func sanitize(s string) string {
 	return out.SanitizeHuman(s)
 }
 
-func sanitizeBody(s string) string {
-	return out.SanitizeBody(s)
-}
-
 func truncate(s string, max int) string {
 	s = sanitize(s)
 	if max <= 0 {

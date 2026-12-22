@@ -119,12 +119,7 @@ func TestPresenceDelegatesThroughSendSocketWhenStoreLocked(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			storeDir := shortPresenceDelegateStoreDir(t)
-			lk, err := lock.Acquire(storeDir)
-			if err != nil {
-				t.Fatalf("lock store: %v", err)
-			}
-			defer lk.Release()
+			storeDir := lockedDelegateStore(t)
 
 			server := startPresenceDelegateTestSocket(t, storeDir, func(req sendDelegateRequest) sendDelegateResponse {
 				return sendDelegateResponse{OK: true, Sent: true, To: "15551234567@s.whatsapp.net"}
@@ -184,12 +179,7 @@ func TestPresenceDelegatesThroughSendSocketWhenStoreLocked(t *testing.T) {
 }
 
 func TestPresenceLockedStoreReturnsLockErrorWithoutDelegateSocket(t *testing.T) {
-	storeDir := shortPresenceDelegateStoreDir(t)
-	lk, err := lock.Acquire(storeDir)
-	if err != nil {
-		t.Fatalf("lock store: %v", err)
-	}
-	defer lk.Release()
+	storeDir := lockedDelegateStore(t)
 
 	stdout, stderr, err := runPresenceDelegateHelper(t, []string{"--store", storeDir, "--timeout", "750ms", "presence", "typing", "--to", "+15551234567"})
 	if err == nil {
@@ -209,12 +199,7 @@ func TestPresenceLockedStoreReturnsLockErrorWithoutDelegateSocket(t *testing.T) 
 func TestPresenceDelegatePropagatesDaemonErrorWhenStoreLocked(t *testing.T) {
 	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
 
-	storeDir := shortPresenceDelegateStoreDir(t)
-	lk, err := lock.Acquire(storeDir)
-	if err != nil {
-		t.Fatalf("lock store: %v", err)
-	}
-	defer lk.Release()
+	storeDir := lockedDelegateStore(t)
 
 	server := startPresenceDelegateTestSocket(t, storeDir, func(req sendDelegateRequest) sendDelegateResponse {
 		return sendDelegateResponse{OK: false, Error: "daemon rejected presence"}
@@ -306,12 +291,7 @@ func TestPresenceSubscribeWithoutWaitNeedsARunningSync(t *testing.T) {
 func TestPresenceSubscribeDelegatesThroughSendSocketWhenStoreLocked(t *testing.T) {
 	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
 
-	storeDir := shortPresenceDelegateStoreDir(t)
-	lk, err := lock.Acquire(storeDir)
-	if err != nil {
-		t.Fatalf("lock store: %v", err)
-	}
-	defer lk.Release()
+	storeDir := lockedDelegateStore(t)
 
 	server := startPresenceDelegateTestSocket(t, storeDir, func(req sendDelegateRequest) sendDelegateResponse {
 		return sendDelegateResponse{OK: true, To: "15551234567@s.whatsapp.net",
@@ -495,6 +475,21 @@ func runPresenceDelegateHelper(t *testing.T, args []string) (string, string, err
 	cmd.Stderr = &stderr
 	err = cmd.Run()
 	return stdout.String(), stderr.String(), err
+}
+
+func lockedDelegateStore(t *testing.T) string {
+	t.Helper()
+	dir := shortPresenceDelegateStoreDir(t)
+	lk, err := lock.Acquire(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := lk.Release(); err != nil {
+			t.Error(err)
+		}
+	})
+	return dir
 }
 
 func shortPresenceDelegateStoreDir(t *testing.T) string {

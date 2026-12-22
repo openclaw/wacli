@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -28,7 +27,7 @@ func openReadOnlySessionResolver(path string) (*readOnlySessionResolver, error) 
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite3", readOnlySessionURI(path))
+	db, err := sql.Open("sqlite3", sqliteutil.ReadOnlyURI(path, true))
 	if err != nil {
 		return nil, fmt.Errorf("open session sqlite: %w", err)
 	}
@@ -38,23 +37,6 @@ func openReadOnlySessionResolver(path string) (*readOnlySessionResolver, error) 
 		return nil, fmt.Errorf("open read-only session sqlite: %w", err)
 	}
 	return &readOnlySessionResolver{db: db}, nil
-}
-
-func readOnlySessionURI(path string) string {
-	params := "_foreign_keys=on&_busy_timeout=5000&mode=ro&_query_only=1&readonly_shm=1"
-	if !sessionSQLiteSidecarsExist(path) {
-		params += "&immutable=1"
-	}
-	return sqliteutil.FileURI(path, params)
-}
-
-func sessionSQLiteSidecarsExist(path string) bool {
-	for _, suffix := range []string{"-journal", "-wal", "-shm"} {
-		if _, err := os.Stat(path + suffix); err == nil {
-			return true
-		}
-	}
-	return false
 }
 
 func (r *readOnlySessionResolver) Close() error {
@@ -68,7 +50,7 @@ func (r *readOnlySessionResolver) ResolveLIDToPN(ctx context.Context, jid types.
 	if jid.Server != types.HiddenUserServer {
 		return jid
 	}
-	if ownPN := r.resolveOwnPNForLID(ctx, jid); !ownPN.IsEmpty() {
+	if ownPN := r.resolveOwnIdentity(ctx, jid); !ownPN.IsEmpty() {
 		return ownPN
 	}
 	var user string
@@ -82,7 +64,7 @@ func (r *readOnlySessionResolver) ResolvePNToLID(ctx context.Context, jid types.
 	if jid.Server != types.DefaultUserServer {
 		return jid
 	}
-	if ownLID := r.resolveOwnLIDForPN(ctx, jid); !ownLID.IsEmpty() {
+	if ownLID := r.resolveOwnIdentity(ctx, jid); !ownLID.IsEmpty() {
 		return ownLID
 	}
 	var user string
@@ -92,47 +74,30 @@ func (r *readOnlySessionResolver) ResolvePNToLID(ctx context.Context, jid types.
 	return types.JID{User: user, Device: jid.Device, Server: types.HiddenUserServer}
 }
 
-func (r *readOnlySessionResolver) resolveOwnLIDForPN(ctx context.Context, jid types.JID) types.JID {
+// The linked device can supply its own identity pair before the LID map does.
+func (r *readOnlySessionResolver) resolveOwnIdentity(ctx context.Context, jid types.JID) types.JID {
 	rows, err := r.db.QueryContext(ctx, "SELECT jid, lid FROM whatsmeow_device")
 	if err != nil {
 		return types.EmptyJID
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var pnText, lidText string
-		if err := rows.Scan(&pnText, &lidText); err != nil {
+		var source, target string
+		if err := rows.Scan(&source, &target); err != nil {
 			return types.EmptyJID
 		}
-		pn, err := types.ParseJID(strings.TrimSpace(pnText))
-		if err != nil || pn.ToNonAD() != jid.ToNonAD() {
+		server := types.HiddenUserServer
+		if jid.Server == types.HiddenUserServer {
+			source, target = target, source
+			server = types.DefaultUserServer
+		}
+		from, err := types.ParseJID(strings.TrimSpace(source))
+		if err != nil || from.ToNonAD() != jid.ToNonAD() {
 			continue
 		}
-		lid, err := types.ParseJID(strings.TrimSpace(lidText))
-		if err == nil && lid.Server == types.HiddenUserServer {
-			return types.JID{User: lid.User, Device: jid.Device, Server: types.HiddenUserServer}
-		}
-	}
-	return types.EmptyJID
-}
-
-func (r *readOnlySessionResolver) resolveOwnPNForLID(ctx context.Context, jid types.JID) types.JID {
-	rows, err := r.db.QueryContext(ctx, "SELECT jid, lid FROM whatsmeow_device")
-	if err != nil {
-		return types.EmptyJID
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var pnText, lidText string
-		if err := rows.Scan(&pnText, &lidText); err != nil {
-			return types.EmptyJID
-		}
-		lid, err := types.ParseJID(strings.TrimSpace(lidText))
-		if err != nil || lid.ToNonAD() != jid.ToNonAD() {
-			continue
-		}
-		pn, err := types.ParseJID(strings.TrimSpace(pnText))
-		if err == nil && pn.Server == types.DefaultUserServer {
-			return types.JID{User: pn.User, Device: jid.Device, Server: types.DefaultUserServer}
+		to, err := types.ParseJID(strings.TrimSpace(target))
+		if err == nil && to.Server == server {
+			return types.JID{User: to.User, Device: jid.Device, Server: server}
 		}
 	}
 	return types.EmptyJID
@@ -150,9 +115,6 @@ func (r *readOnlySessionResolver) ResolveChatName(ctx context.Context, chat type
 		ORDER BY full_name <> '' DESC, first_name <> '' DESC, business_name <> '' DESC, push_name <> '' DESC, redacted_phone <> '' DESC
 		LIMIT 1
 	`, chat.ToNonAD().String()).Scan(&first, &full, &push, &business, &redacted)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return chatNameFallback(chat, pushName)
-	}
 	if err == nil {
 		info := types.ContactInfo{
 			Found:         true,

@@ -4,6 +4,8 @@ Read when: sending text, files, stickers, locations, contact cards, polls, statu
 
 `wacli send` requires authentication, a live connection, and writable mode. Send attempts are bounded and retry once after reconnect for known stale-session/usync timeout failures. `Sent to ...` and JSON `sent: true` mean WhatsApp accepted the send request and returned a message ID; they do not confirm recipient delivery. After a successful send, wacli keeps the connection alive briefly so whatsmeow can handle retry receipts from devices that could not decrypt the first copy. Repeated send commands within 5 seconds print a stderr warning so tight loops make WhatsApp rate-limit/account-risk visible.
 
+A standalone send stores [queued messages](sync.md#queued-messages) as they arrive. You can send without first running `sync --once`. Attachments are saved as metadata only and no message webhooks run.
+
 When `sync --follow` is already running for the same store, send commands delegate the send to that running process instead of opening a second WhatsApp session. This keeps scripts usable while continuous sync owns the store lock.
 
 Generic connection errors do not automatically start a fresh send: a disconnect can happen after a message frame was submitted but before its acknowledgement arrived. The outcome can therefore be uncertain. Inspect history before deciding whether to send again. Known preparation/lookup failures can still retry once; an ordinary message-acknowledgement timeout also does not trigger a fresh outer send. This policy does not establish recipient delivery or guarantee server-side deduplication.
@@ -48,7 +50,7 @@ wacli polls list [--chat RECIPIENT] [--limit N] [--json]
 - `--ephemeral` sends text with `ContextInfo.Expiration`, matching the disappearing-send path. For groups, wacli uses the live group timer when available; otherwise it falls back to a 7-day default. Set `--ephemeral-duration` to choose an explicit expiration.
 - `--message` is literal by default. Pass `--message-escapes` to interpret `\n`, `\r`, `\t`, `\\`, and `\"` before sending.
 - Use repeatable `--mention USER` with a phone number or user JID to add WhatsApp mentions to `send text`.
-- `send text`, `send file`, `send voice`, and `send sticker` build the same quote for `--reply-to`: they reconstruct the stored text or supported media quote content (image, video/GIF, audio, document, or sticker), looking the message up under the chat's phone or LID identity; stored media must have complete sync metadata.
+- `send text`, `send file`, `send voice`, and `send sticker` build the same quote for `--reply-to`: they reconstruct the stored text or supported media quote content (image, video/GIF, audio, document, or sticker), looking the message up under the chat's phone or LID identity; stored media must have complete sync metadata. Local history retains the quoted ID and sender for sticker replies too.
 - A `--reply-to` message that is not in the local store, was deleted, or has content that cannot be quoted is refused before any upload or send. Run `wacli sync` first.
 - For unsynced group replies, pass `--reply-to-sender`; the reply then quotes the message ID and sender without its content.
 - `send react` defaults to thumbs-up.

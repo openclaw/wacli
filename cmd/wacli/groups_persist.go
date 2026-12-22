@@ -3,19 +3,20 @@ package main
 import (
 	"context"
 
+	"github.com/openclaw/wacli/internal/app"
 	"github.com/openclaw/wacli/internal/store"
 	"go.mau.fi/whatsmeow/types"
 )
 
-func canonicalCLIJID(jid types.JID) types.JID {
-	if jid.Server == types.DefaultUserServer {
-		return jid.ToNonAD()
-	}
-	return jid
-}
-
 type groupJIDResolver interface {
 	ResolveLIDToPN(context.Context, types.JID) types.JID
+}
+
+// A failed cache refresh must not turn a completed remote change into a retry.
+func refreshGroupAfterChange(ctx context.Context, a *app.App, jid types.JID) {
+	if info, err := a.WA().GetGroupInfo(ctx, jid); err == nil && info != nil {
+		_ = persistGroupInfo(ctx, a.DB(), a.WA(), info)
+	}
 }
 
 func persistGroupInfo(ctx context.Context, db *store.DB, resolver groupJIDResolver, info *types.GroupInfo) error {

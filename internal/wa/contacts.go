@@ -12,6 +12,22 @@ import (
 // resolvePNToLID uses the supplied session, falling back to the original JID
 // when neither its stored mappings nor a user-info lookup resolves it.
 func resolvePNToLID(ctx context.Context, cli *whatsmeow.Client, jid types.JID) types.JID {
+	if lid := cachedPNToLID(ctx, cli, jid); lid != jid {
+		return lid
+	}
+	if cli == nil || cli.Store == nil || cli.Store.LIDs == nil {
+		return jid
+	}
+	info, err := cli.GetUserInfo(ctx, []types.JID{jid.ToNonAD()})
+	if err == nil {
+		if resolved := info[jid.ToNonAD()].LID.ToNonAD(); !resolved.IsEmpty() {
+			return resolved
+		}
+	}
+	return jid
+}
+
+func cachedPNToLID(ctx context.Context, cli *whatsmeow.Client, jid types.JID) types.JID {
 	if cli == nil || cli.Store == nil {
 		return jid
 	}
@@ -28,13 +44,14 @@ func resolvePNToLID(ctx context.Context, cli *whatsmeow.Client, jid types.JID) t
 	if err == nil && !lid.IsEmpty() {
 		return lid
 	}
-	info, err := cli.GetUserInfo(ctx, []types.JID{pn})
-	if err == nil {
-		if resolved := info[pn].LID.ToNonAD(); !resolved.IsEmpty() {
-			return resolved
-		}
-	}
 	return jid
+}
+
+func (c *Client) CachedPNToLID(ctx context.Context, jid types.JID) types.JID {
+	c.mu.Lock()
+	cli := c.client
+	c.mu.Unlock()
+	return cachedPNToLID(ctx, cli, jid)
 }
 
 func (c *Client) GetUserInfo(ctx context.Context, jids []types.JID) (map[types.JID]types.UserInfo, error) {
@@ -102,6 +119,34 @@ func (c *Client) ResolvePNToLID(ctx context.Context, jid types.JID) types.JID {
 	cli := c.client
 	c.mu.Unlock()
 	return resolvePNToLID(ctx, cli, jid)
+}
+
+// LocalChatAlias returns the stored phone-number/LID counterpart of a user
+// chat JID without a network lookup: the empty JID when none is stored, and
+// an error when the mapping cannot be read, so a caller can refuse instead of
+// mistaking a failed read for no mapping.
+func (c *Client) LocalChatAlias(ctx context.Context, jid types.JID) (types.JID, error) {
+	c.mu.Lock()
+	cli := c.client
+	c.mu.Unlock()
+	if cli == nil || cli.Store == nil || cli.Store.LIDs == nil {
+		return types.EmptyJID, fmt.Errorf("local LID mapping is not available")
+	}
+	user := jid.ToNonAD()
+	// As in resolvePNToLID, the account's own identities come from the device.
+	if ownPN, ownLID := cli.Store.GetJID().ToNonAD(), cli.Store.GetLID().ToNonAD(); !ownPN.IsEmpty() && !ownLID.IsEmpty() {
+		switch user {
+		case ownPN:
+			return ownLID, nil
+		case ownLID:
+			return ownPN, nil
+		}
+	}
+	alias, err := cli.Store.GetAltJID(ctx, user)
+	if err != nil {
+		return types.EmptyJID, err
+	}
+	return alias.ToNonAD(), nil
 }
 
 func BestContactName(info types.ContactInfo) string {

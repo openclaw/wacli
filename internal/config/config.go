@@ -14,10 +14,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// EnvStoreDir is the environment variable that overrides the default store
-// directory. This is useful for Docker, CI, and multi-tenant deployments
-// where the store path needs to be configured without passing --store on
-// every invocation.
 const EnvStoreDir = "WACLI_STORE_DIR"
 
 // EnvConfig selects the account config file independently of the store directory.
@@ -38,16 +34,13 @@ type AccountEntry struct {
 }
 
 type Account struct {
-	Name            string
-	Label           string
-	ConfiguredStore string
-	StoreDir        string
-	Default         bool
+	Name            string `json:"name"`
+	Label           string `json:"label,omitempty"`
+	ConfiguredStore string `json:"configured_store"`
+	StoreDir        string `json:"store_dir"`
+	Default         bool   `json:"default"`
 }
 
-// DefaultStoreDir returns the store directory to use when --store is not
-// supplied. It checks WACLI_STORE_DIR first, then falls back to the XDG state
-// directory on Linux or ~/.wacli on other platforms.
 func DefaultStoreDir() string {
 	if dir := os.Getenv(EnvStoreDir); dir != "" {
 		return dir
@@ -203,35 +196,37 @@ func ResolveAccountStore(path, name string) (string, Account, error) {
 		}
 		return "", Account{}, err
 	}
-	entry, ok := cfg.Accounts[name]
+	account, ok := cfg.Account(path, name)
 	if !ok {
 		return "", Account{}, fmt.Errorf("account %q is not configured; run `wacli accounts list`", name)
 	}
-	storeDir := resolveConfiguredStore(filepath.Dir(path), entry.Store)
-	return storeDir, Account{
+	return account.StoreDir, account, nil
+}
+
+func (cfg *AccountsConfig) Account(path, name string) (Account, bool) {
+	entry, ok := cfg.Accounts[name]
+	if !ok {
+		return Account{}, false
+	}
+	return Account{
 		Name:            name,
 		Label:           entry.Label,
 		ConfiguredStore: entry.Store,
-		StoreDir:        storeDir,
+		StoreDir:        resolveConfiguredStore(filepath.Dir(path), entry.Store),
 		Default:         cfg.DefaultAccount == name,
-	}, nil
+	}, true
 }
 
 func ListAccounts(path string, cfg *AccountsConfig) []Account {
-	if cfg == nil || len(cfg.Accounts) == 0 {
+	if cfg == nil {
 		return nil
 	}
-	out := make([]Account, 0, len(cfg.Accounts))
-	for name, entry := range cfg.Accounts {
-		out = append(out, Account{
-			Name:            name,
-			Label:           entry.Label,
-			ConfiguredStore: entry.Store,
-			StoreDir:        resolveConfiguredStore(filepath.Dir(path), entry.Store),
-			Default:         cfg.DefaultAccount == name,
-		})
+	accounts := make([]Account, 0, len(cfg.Accounts))
+	for name := range cfg.Accounts {
+		account, _ := cfg.Account(path, name)
+		accounts = append(accounts, account)
 	}
-	return out
+	return accounts
 }
 
 func DefaultAccountStore(name string) string {
@@ -242,7 +237,7 @@ func resolveConfiguredStore(baseDir, store string) string {
 	if filepath.IsAbs(store) {
 		return filepath.Clean(store)
 	}
-	return filepath.Clean(filepath.Join(baseDir, store))
+	return filepath.Join(baseDir, store)
 }
 
 func defaultStoreDirFor(goos, home, xdgStateHome string, exists func(string) bool) string {

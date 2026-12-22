@@ -330,6 +330,17 @@ func TestListPollsFilterAndOrder(t *testing.T) {
 	if combined[0].MsgID != "P2" || combined[1].MsgID != "P3" || combined[2].MsgID != "P1" {
 		t.Fatalf("combined order = %s, %s, %s", combined[0].MsgID, combined[1].MsgID, combined[2].MsgID)
 	}
+	page, err := db.ListPolls(PollListFilter{
+		ChatJID: "unknown", ChatJIDs: []string{" a@s.whatsapp.net ", "b@s.whatsapp.net", ""},
+		Limit: 1, Offset: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page) != 1 || !reflect.DeepEqual(page[0], all[1]) || page[0].MsgID != "P3" {
+		t.Fatalf("multi-chat page = %+v, want %+v", page, all[1])
+	}
+
 }
 
 func TestPollQueriesHideDeletedMessages(t *testing.T) {

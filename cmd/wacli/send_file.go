@@ -22,7 +22,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/openclaw/wacli/internal/app"
 	"github.com/openclaw/wacli/internal/store"
 	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/whatsmeow"
@@ -118,10 +117,7 @@ type sendFileOutcome struct {
 	voiceWarning string
 }
 
-func sendFile(ctx context.Context, a interface {
-	WA() app.WAClient
-	DB() *store.DB
-}, to types.JID, filePath string, opts sendFileOptions) (sendFileOutcome, error) {
+func sendFile(ctx context.Context, a sendApp, to types.JID, filePath string, opts sendFileOptions) (sendFileOutcome, error) {
 	mediaAs, err := validateSendFileMediaOptions(opts.mediaAs, opts.ptt)
 	if err != nil {
 		return sendFileOutcome{}, err

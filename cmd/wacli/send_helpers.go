@@ -22,6 +22,56 @@ const postSendRetryReceiptWait = 2 * time.Second
 const rapidSendWarningThreshold = 5 * time.Second
 const lastSendAttemptFile = ".last-send-at"
 
+func delegateSendAndPrint(ctx context.Context, flags *rootFlags, openErr error, req sendDelegateRequest) error {
+	kind := req.Kind
+	if req.File != "" {
+		if abs, err := filepath.Abs(req.File); err == nil {
+			req.File = abs
+		}
+	}
+	// Older sync processes must reject caller-supplied metadata. The CLI
+	// still formats the result as the original file or voice command.
+	if req.Seconds != nil || req.Waveform != nil {
+		req.Kind = voiceMetadataKind
+	}
+	resp, delegated, err := tryDelegateSend(ctx, flags, openErr, req)
+	if !delegated {
+		return openErr
+	}
+	if err != nil {
+		return err
+	}
+	return writeDelegatedSendOutput(flags, kind, resp)
+}
+
+func prepareDirectSend(ctx context.Context, a *app.App, to string, opts recipientOptions) (types.JID, error) {
+	if err := a.EnsureAuthed(ctx); err != nil {
+		return types.JID{}, err
+	}
+	jid, err := resolveRecipient(a, to, opts)
+	if err != nil {
+		return types.JID{}, err
+	}
+	return connectForSend(ctx, a, jid)
+}
+
+func connectForSend(ctx context.Context, a *app.App, jid types.JID) (types.JID, error) {
+	if err := a.Connect(ctx, false, nil); err != nil {
+		return types.JID{}, err
+	}
+	jid = warmupRecipient(ctx, a.WA(), jid, os.Stderr)
+	return jid, warnRapidSendIfNeeded(a.StoreDir(), time.Now().UTC(), os.Stderr)
+}
+
+func prepareDelegatedSend(ctx context.Context, a *app.App, req sendDelegateRequest) (types.JID, error) {
+	jid, err := resolveRecipient(a, req.To, recipientOptions{pick: req.Pick, asJSON: true})
+	if err != nil {
+		return types.JID{}, err
+	}
+	jid = warmupDelegatedRecipient(ctx, a, jid)
+	return jid, warnRapidSendIfNeeded(a.StoreDir(), time.Now().UTC(), os.Stderr)
+}
+
 func runSendOperation[T any](
 	ctx context.Context,
 	reconnect func(context.Context) error,
@@ -161,31 +211,18 @@ func warnRapidSendIfNeeded(storeDir string, now time.Time, stderr io.Writer) err
 	return nil
 }
 
-// warmupRecipient canonicalizes direct phone-number recipients and resolves
-// user info before sending to establish contact state with WhatsApp's servers.
-// Without this, the privacy token (tctoken) IQ may fail with 400: bad-request
-// for new or unknown contacts, causing messages to be silently dropped despite
-// returning sent:true.
-//
-// The warmup is best-effort: failures are logged to stderr but never
-// block the send. The returned JID is the canonical send target when WhatsApp
-// registration lookup resolves one.
-//
-// userInfoResolver is satisfied by app.WAClient.
 type userInfoResolver interface {
 	GetUserInfo(ctx context.Context, jids []types.JID) (map[types.JID]types.UserInfo, error)
 }
 
-type whatsappRegistrationResolver interface {
-	IsOnWhatsApp(ctx context.Context, phones []string) ([]types.IsOnWhatsAppResponse, error)
-}
-
+// A missing privacy token can drop a send even after a successful response.
+// Resolve the registered number and prime user info, keeping lookup failures nonfatal.
 func warmupRecipient(ctx context.Context, wa userInfoResolver, jid types.JID, stderr io.Writer) types.JID {
 	if jid.Server != types.DefaultUserServer && jid.Server != types.HiddenUserServer {
 		return jid
 	}
 	if jid.Server == types.DefaultUserServer {
-		if resolver, ok := any(wa).(whatsappRegistrationResolver); ok {
+		if resolver, ok := wa.(registrationChecker); ok {
 			registrations, regErr := resolver.IsOnWhatsApp(ctx, []string{"+" + jid.User})
 			if regErr != nil {
 				fmt.Fprintf(stderr, "warn: send registration warmup for %s failed (send will proceed): %v\n", jid, regErr)

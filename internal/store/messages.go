@@ -15,6 +15,11 @@ import (
 var ErrMessageNotTombstoned = errors.New("message is not tombstoned")
 
 type UpsertMessageParams struct {
+	ResolvePendingRead       bool
+	IncrementUnread          bool
+	HistoryDiagnostic        string
+	ParentMsgID              string
+	AssociationType          string
 	MentionedJIDs            []string
 	ArchiveIncoming          bool
 	ArchiveObservedMS        int64
@@ -144,7 +149,7 @@ func (d *DB) UpsertMessage(p UpsertMessageParams) error {
 		MsgID_2:         strings.TrimSpace(p.MsgID),
 	}
 	markRead := p.marksChatRead()
-	if !p.ArchiveIncoming && !markRead && p.MentionedJIDs == nil && !p.Edited {
+	if !p.ArchiveIncoming && !p.IncrementUnread && !p.ResolvePendingRead && !markRead && p.MentionedJIDs == nil && p.ParentMsgID == "" && p.HistoryDiagnostic == "" && !p.Edited {
 		return d.q.UpsertMessage(storeCtx(), params)
 	}
 	tx, err := d.sql.Begin()
@@ -161,6 +166,55 @@ func (d *DB) UpsertMessage(p UpsertMessageParams) error {
 	} else if _, err := tx.ExecContext(storeCtx(), `UPDATE chats SET unread = unread WHERE jid = ?`, p.ChatJID); err != nil {
 		return err
 	}
+	// A first-seen edit uses the target ID but carries the edit time.
+	// It cannot locate a read receipt until the original arrives.
+	var awaitingOriginal bool
+	if p.Edited {
+		if err := tx.QueryRow(`SELECT NOT EXISTS(SELECT 1 FROM messages WHERE chat_jid=? AND msg_id=? AND `+resolvedReadAnchor+`)`, p.ChatJID, p.MsgID).Scan(&awaitingOriginal); err != nil {
+			return err
+		}
+		// An edit can be the only readable copy. Show a marker without
+		// claiming a receipt position until we have the original.
+		if awaitingOriginal && p.IncrementUnread {
+			if _, err := tx.Exec(`INSERT INTO chats(jid,kind,unread)
+				SELECT ?, 'unknown', 1 WHERE NOT EXISTS (
+					SELECT 1 FROM messages WHERE chat_jid=? AND msg_id=? AND awaiting_original!=0)
+				ON CONFLICT(jid) DO UPDATE SET unread=1 WHERE NOT EXISTS (
+					SELECT 1 FROM json_each(chats.pending_read_ids) WHERE key=?)`,
+				p.ChatJID, p.ChatJID, p.MsgID, p.MsgID); err != nil {
+				return err
+			}
+		}
+	}
+	// The delivery receipt covers both the row and its unread transition.
+	// Recheck under the writer lock in case another delivery won the race.
+	var pendingReadAt, pendingOrder int64
+	// Edits share the target ID but do not provide the original position.
+	if !p.Edited && (p.IncrementUnread || p.ResolvePendingRead) {
+		// Either a live retry or a history import can supply the missing anchor.
+		if err := tx.QueryRow(`SELECT COALESCE(MAX(value->>0),0), COALESCE(MAX(value->>1),0) FROM chats, json_each(chats.pending_read_ids)
+			WHERE jid=? AND key=?`, p.ChatJID, p.MsgID).Scan(&pendingReadAt, &pendingOrder); err != nil {
+			return err
+		}
+	}
+	var countedLive bool
+	if p.IncrementUnread && !p.Edited && pendingReadAt == 0 {
+		row, err := d.q.WithTx(tx).GetMessage(storeCtx(), storedb.GetMessageParams{ChatJid: p.ChatJID, MsgID: p.MsgID})
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		first := err != nil || messageFromGetRow(row).IsUnreadPlaceholder()
+		if !first && messageFromGetRow(row).Edited {
+			if err := tx.QueryRow(`SELECT awaiting_original FROM messages WHERE chat_jid=? AND msg_id=?`, p.ChatJID, p.MsgID).Scan(&first); err != nil {
+				return err
+			}
+		}
+		if first {
+			if countedLive, err = incrementChatUnread(tx, p.ChatJID, p.Timestamp); err != nil {
+				return err
+			}
+		}
+	}
 	if markRead {
 		stored, err := ownReplyStored(tx, p.ChatJID, p.MsgID)
 		if err != nil {
@@ -168,14 +222,35 @@ func (d *DB) UpsertMessage(p UpsertMessageParams) error {
 		}
 		markRead = !stored
 	}
+	if p.HistoryDiagnostic != "" {
+		if err := recordMessageDiagnostic(tx, p.ChatJID, p.MsgID, DiagnosticKind(p.HistoryDiagnostic), p.HistoryDiagnostic, true); err != nil {
+			return err
+		}
+	}
 	if err := d.q.WithTx(tx).UpsertMessage(storeCtx(), params); err != nil {
 		return err
+	}
+	if awaitingOriginal || p.ResolvePendingRead || countedLive {
+		if _, err := tx.Exec(`UPDATE messages SET awaiting_original=?, counted_live=counted_live OR ?
+			WHERE chat_jid=? AND msg_id=? AND (awaiting_original!=? OR ?)`, awaitingOriginal, countedLive, p.ChatJID, p.MsgID, awaitingOriginal, countedLive); err != nil {
+			return err
+		}
+	}
+	if pendingReadAt != 0 {
+		if err := resolvePendingRead(tx, p.ChatJID, p.MsgID, p.Timestamp, pendingReadAt, pendingOrder); err != nil {
+			return err
+		}
+	}
+	if p.ParentMsgID != "" {
+		if err := storeHDParent(tx, p); err != nil {
+			return err
+		}
 	}
 	if err := storeMessageMentions(tx, p); err != nil {
 		return err
 	}
 	if markRead {
-		if err := clearChatUnreadThrough(tx, p.ChatJID, p.Timestamp, []string{p.MsgID}, true); err != nil {
+		if err := clearChatUnreadThrough(tx, p.ChatJID, p.Timestamp, []string{p.MsgID}, true, time.Time{}, "", time.Now().UnixNano()); err != nil {
 			return err
 		}
 	}
@@ -183,6 +258,16 @@ func (d *DB) UpsertMessage(p UpsertMessageParams) error {
 		return err
 	}
 	return nil
+}
+
+// Contentless protocol rows never contributed unread content. Edits, deletion
+// tombstones and previously read payloads must remain duplicates even if empty.
+func (m Message) IsUnreadPlaceholder() bool {
+	return m.DisplayText == "(message)" && strings.TrimSpace(m.Text) == "" &&
+		!m.FromMe && !m.Edited && !m.Revoked && !m.DeletedForMe &&
+		m.DeletedAt == nil && m.PayloadPurgedAt == nil &&
+		m.ReactionToID == "" && m.ReactionEmoji == "" &&
+		m.MediaType == "" && len(m.Buttons) == 0
 }
 
 // marksChatRead reports whether storing this row means the account answered the
@@ -412,7 +497,17 @@ func (d *DB) PurgeMessage(chatJID, msgID string) error {
 			return err
 		}
 	}
-	if _, err := tx.Exec(`
+	if _, err := tx.Exec(clearMessagePayloadSQL+`,
+			payload_purged_at = COALESCE(payload_purged_at, ?)
+		WHERE chat_jid = ? AND msg_id = ?
+	`, purgedAt, chatJID, msgID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Purge and LID migration clear the same payload, but only purge records a new timestamp.
+const clearMessagePayloadSQL = `
 		UPDATE messages SET
 			chat_name = NULL,
 			sender_jid = NULL,
@@ -439,14 +534,7 @@ func (d *DB) PurgeMessage(chatJID, msgID string) error {
 			media_unavailable_at = NULL,
 			edited = 0,
 			edited_ts = 0,
-			buttons = NULL,
-			payload_purged_at = COALESCE(payload_purged_at, ?)
-		WHERE chat_jid = ? AND msg_id = ?
-	`, purgedAt, chatJID, msgID); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
+			buttons = NULL`
 
 type ListMessagesParams struct {
 	key       *messagePageKey
@@ -580,10 +668,7 @@ func (d *DB) GetMessage(chatJID, msgID string) (Message, error) {
 		return Message{}, err
 	}
 	messages := []Message{messageFromGetRow(row)}
-	if err := attachMessageDiagnostics(d.readQuery(), messages); err != nil {
-		return Message{}, err
-	}
-	if err := attachMessageMentions(d.readQuery(), messages); err != nil {
+	if err := attachMessageMetadata(d.readQuery(), messages); err != nil {
 		return Message{}, err
 	}
 	return messages[0], nil
@@ -602,7 +687,7 @@ func (d *DB) GetOldestMessageInfo(chatJID string) (MessageInfo, error) {
 	if err != nil {
 		return MessageInfo{}, err
 	}
-	return messageInfoFromOldestRow(row), nil
+	return messageInfoFromRow(row), nil
 }
 
 func (d *DB) GetLatestMessageInfo(chatJID string) (MessageInfo, error) {
@@ -614,7 +699,7 @@ func (d *DB) GetLatestMessageInfo(chatJID string) (MessageInfo, error) {
 	if err != nil {
 		return MessageInfo{}, err
 	}
-	return messageInfoFromLatestRow(row), nil
+	return messageInfoFromRow(storedb.GetOldestMessageInfoRow(row)), nil
 }
 
 func (d *DB) GetNextMessageInfo(chatJID, msgID string) (MessageInfo, error) {
@@ -626,14 +711,7 @@ func (d *DB) GetNextMessageInfo(chatJID, msgID string) (MessageInfo, error) {
 	if err != nil {
 		return MessageInfo{}, err
 	}
-	return MessageInfo{
-		ChatJID:    row.ChatJid,
-		MsgID:      row.MsgID,
-		Timestamp:  fromUnix(row.Ts),
-		FromMe:     row.FromMe != 0,
-		SenderJID:  row.SenderJid,
-		SenderName: row.SenderName,
-	}, nil
+	return messageInfoFromRow(storedb.GetOldestMessageInfoRow(row)), nil
 }
 
 func (d *DB) MessageContext(chatJID, msgID string, before, after int) ([]Message, error) {
@@ -671,11 +749,11 @@ func (d *DB) MessageContext(chatJID, msgID string, before, after int) ([]Message
 	}
 	beforeMessages := make([]Message, 0, len(beforeRows))
 	for _, row := range beforeRows {
-		beforeMessages = append(beforeMessages, messageFromBeforeRow(row))
+		beforeMessages = append(beforeMessages, messageFromGetRow(storedb.GetMessageRow(row)))
 	}
 	afterMessages := make([]Message, 0, len(afterRows))
 	for _, row := range afterRows {
-		afterMessages = append(afterMessages, messageFromAfterRow(row))
+		afterMessages = append(afterMessages, messageFromGetRow(storedb.GetMessageRow(row)))
 	}
 
 	// Reverse before rows back to chronological order.
@@ -687,10 +765,7 @@ func (d *DB) MessageContext(chatJID, msgID string, before, after int) ([]Message
 	out = append(out, beforeMessages...)
 	out = append(out, target)
 	out = append(out, afterMessages...)
-	if err := attachMessageDiagnostics(d.readQuery(), out); err != nil {
-		return nil, err
-	}
-	if err := attachMessageMentions(d.readQuery(), out); err != nil {
+	if err := attachMessageMetadata(d.readQuery(), out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -752,85 +827,51 @@ func scanMessagesFrom(db queryRows, ranked bool, query string, args ...any) ([]M
 		return nil, err
 	}
 	rows.Close()
-	if err := attachMessageDiagnostics(db, out); err != nil {
-		return nil, err
-	}
-	if err := attachMessageMentions(db, out); err != nil {
+	if err := attachMessageMetadata(db, out); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
+// The three SQLc queries have identical result columns. Explicit row
+// conversions make a change to any one of those shapes a compile error.
 func messageFromGetRow(row storedb.GetMessageRow) Message {
-	return messageFromScalars(
-		row.Rowid, row.ChatJid, row.Name, row.MsgID, row.SenderJid, row.SenderName,
-		row.Ts, row.FromMe, row.Text, row.DisplayText, row.QuotedMsgID, row.QuotedSenderJid, row.IsForwarded,
-		row.ForwardingScore, row.ReactionToID, row.ReactionEmoji, row.MediaType,
-		row.MediaCaption, row.Filename, row.MimeType, row.DirectPath, row.LocalPath,
-		row.DownloadedAt, row.Column24, row.StarredAt, row.Revoked, row.DeletedForMe,
-		row.DeletedAt, row.DeletionReason, row.PayloadPurgedAt, row.Edited, row.Buttons, row.Column33,
-	)
-}
-
-func messageFromBeforeRow(row storedb.MessageContextBeforeRow) Message {
-	return messageFromScalars(
-		row.Rowid, row.ChatJid, row.Name, row.MsgID, row.SenderJid, row.SenderName,
-		row.Ts, row.FromMe, row.Text, row.DisplayText, row.QuotedMsgID, row.QuotedSenderJid, row.IsForwarded,
-		row.ForwardingScore, row.ReactionToID, row.ReactionEmoji, row.MediaType,
-		row.MediaCaption, row.Filename, row.MimeType, row.DirectPath, row.LocalPath,
-		row.DownloadedAt, row.Column24, row.StarredAt, row.Revoked, row.DeletedForMe,
-		row.DeletedAt, row.DeletionReason, row.PayloadPurgedAt, row.Edited, row.Buttons, row.Column33,
-	)
-}
-
-func messageFromAfterRow(row storedb.MessageContextAfterRow) Message {
-	return messageFromScalars(
-		row.Rowid, row.ChatJid, row.Name, row.MsgID, row.SenderJid, row.SenderName,
-		row.Ts, row.FromMe, row.Text, row.DisplayText, row.QuotedMsgID, row.QuotedSenderJid, row.IsForwarded,
-		row.ForwardingScore, row.ReactionToID, row.ReactionEmoji, row.MediaType,
-		row.MediaCaption, row.Filename, row.MimeType, row.DirectPath, row.LocalPath,
-		row.DownloadedAt, row.Column24, row.StarredAt, row.Revoked, row.DeletedForMe,
-		row.DeletedAt, row.DeletionReason, row.PayloadPurgedAt, row.Edited, row.Buttons, row.Column33,
-	)
-}
-
-func messageFromScalars(rowID int64, chatJID, chatName, msgID, senderJID, senderName string, ts, fromMe int64, text, displayText, quotedMsgID, quotedSenderJID string, forwarded, forwardingScore int64, reactionToID, reactionEmoji, mediaType, mediaCaption, filename, mimeType, directPath, localPath string, downloadedAt, starred, starredAt, revoked, deletedForMe, deletedAt int64, deletionReason string, payloadPurgedAt, edited int64, buttonsJSON, snippet string) Message {
 	m := Message{
-		rowID:           rowID,
-		ChatJID:         chatJID,
-		ChatName:        chatName,
-		MsgID:           msgID,
-		SenderJID:       senderJID,
-		SenderName:      senderName,
-		Timestamp:       fromUnix(ts),
-		FromMe:          fromMe != 0,
-		Text:            text,
-		DisplayText:     displayText,
-		QuotedMsgID:     quotedMsgID,
-		QuotedSenderJID: quotedSenderJID,
-		IsForwarded:     forwarded != 0,
-		ForwardingScore: uint32(forwardingScore),
-		ReactionToID:    reactionToID,
-		ReactionEmoji:   reactionEmoji,
-		MediaType:       mediaType,
-		MediaCaption:    mediaCaption,
-		Filename:        filename,
-		MimeType:        mimeType,
-		DirectPath:      directPath,
-		LocalPath:       localPath,
-		DownloadedAt:    fromUnix(downloadedAt),
-		Starred:         starred != 0,
-		StarredAt:       fromUnix(starredAt),
-		Revoked:         revoked != 0,
-		DeletedForMe:    deletedForMe != 0,
-		DeletedAt:       timePointerFromUnix(deletedAt),
-		DeletionReason:  deletionReason,
-		PayloadPurgedAt: timePointerFromUnix(payloadPurgedAt),
-		Edited:          edited != 0,
-		Snippet:         snippet,
+		rowID:           row.Rowid,
+		ChatJID:         row.ChatJid,
+		ChatName:        row.Name,
+		MsgID:           row.MsgID,
+		SenderJID:       row.SenderJid,
+		SenderName:      row.SenderName,
+		Timestamp:       fromUnix(row.Ts),
+		FromMe:          row.FromMe != 0,
+		Text:            row.Text,
+		DisplayText:     row.DisplayText,
+		QuotedMsgID:     row.QuotedMsgID,
+		QuotedSenderJID: row.QuotedSenderJid,
+		IsForwarded:     row.IsForwarded != 0,
+		ForwardingScore: uint32(row.ForwardingScore),
+		ReactionToID:    row.ReactionToID,
+		ReactionEmoji:   row.ReactionEmoji,
+		MediaType:       row.MediaType,
+		MediaCaption:    row.MediaCaption,
+		Filename:        row.Filename,
+		MimeType:        row.MimeType,
+		DirectPath:      row.DirectPath,
+		LocalPath:       row.LocalPath,
+		DownloadedAt:    fromUnix(row.DownloadedAt),
+		Starred:         row.Column24 != 0,
+		StarredAt:       fromUnix(row.StarredAt),
+		Revoked:         row.Revoked != 0,
+		DeletedForMe:    row.DeletedForMe != 0,
+		DeletedAt:       timePointerFromUnix(row.DeletedAt),
+		DeletionReason:  row.DeletionReason,
+		PayloadPurgedAt: timePointerFromUnix(row.PayloadPurgedAt),
+		Edited:          row.Edited != 0,
+		Snippet:         row.Column33,
 	}
-	if buttonsJSON != "" {
-		_ = json.Unmarshal([]byte(buttonsJSON), &m.Buttons)
+	if row.Buttons != "" {
+		_ = json.Unmarshal([]byte(row.Buttons), &m.Buttons)
 	}
 	return m
 }
@@ -843,18 +884,7 @@ func timePointerFromUnix(value int64) *time.Time {
 	return &t
 }
 
-func messageInfoFromOldestRow(row storedb.GetOldestMessageInfoRow) MessageInfo {
-	return MessageInfo{
-		ChatJID:    row.ChatJid,
-		MsgID:      row.MsgID,
-		Timestamp:  fromUnix(row.Ts),
-		FromMe:     row.FromMe != 0,
-		SenderJID:  row.SenderJid,
-		SenderName: row.SenderName,
-	}
-}
-
-func messageInfoFromLatestRow(row storedb.GetLatestMessageInfoRow) MessageInfo {
+func messageInfoFromRow(row storedb.GetOldestMessageInfoRow) MessageInfo {
 	return MessageInfo{
 		ChatJID:    row.ChatJid,
 		MsgID:      row.MsgID,

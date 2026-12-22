@@ -148,6 +148,10 @@ func (d *DB) ListGroups(query string, limit int) ([]Group, error) {
 	q += ` ORDER BY COALESCE(created_ts,0) DESC LIMIT ?`
 	args = append(args, limit)
 
+	return d.queryGroups(q, args...)
+}
+
+func (d *DB) queryGroups(q string, args ...any) ([]Group, error) {
 	rows, err := d.sql.Query(q, args...)
 	if err != nil {
 		return nil, err
@@ -239,7 +243,7 @@ func (d *DB) ListPrunableGroups(days int, includeActive bool) ([]Group, error) {
 	if days > 0 {
 		cutoff = unix(nowUTC().AddDate(0, 0, -days))
 	}
-	rows, err := d.sql.Query(`
+	return d.queryGroups(`
 		SELECT jid, name, owner_jid, is_parent, linked_parent_jid, created_ts, left_at, updated_at
 		FROM (
 			SELECT
@@ -265,26 +269,6 @@ func (d *DB) ListPrunableGroups(days int, includeActive bool) ([]Group, error) {
 			OR (? = 1 AND left_at = 0 AND activity_ts > 0 AND activity_ts < ?)
 		ORDER BY CASE WHEN left_at > 0 THEN left_at ELSE activity_ts END ASC
 	`, cutoff, cutoff, boolToInt(includeActive), cutoff)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []Group
-	for rows.Next() {
-		var g Group
-		var isParent int
-		var created, left, updated int64
-		if err := rows.Scan(&g.JID, &g.Name, &g.OwnerJID, &isParent, &g.LinkedParentJID, &created, &left, &updated); err != nil {
-			return nil, err
-		}
-		g.IsParent = isParent != 0
-		g.CreatedAt = fromUnix(created)
-		g.LeftAt = fromUnix(left)
-		g.UpdatedAt = fromUnix(updated)
-		out = append(out, g)
-	}
-	return out, rows.Err()
 }
 
 func (d *DB) DeleteLeftGroups() (int64, error) {

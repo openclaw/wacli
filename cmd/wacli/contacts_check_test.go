@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/openclaw/wacli/internal/lock"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -168,12 +167,7 @@ func TestExplainContactsCheckDelegateErrorNamesRestartForOlderDaemons(t *testing
 
 func TestContactsCheckDelegatesThroughProductionServerWhenStoreLocked(t *testing.T) {
 	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
-	storeDir := shortPresenceDelegateStoreDir(t)
-	lk, err := lock.Acquire(storeDir)
-	if err != nil {
-		t.Fatalf("lock store: %v", err)
-	}
-	defer lk.Release()
+	storeDir := lockedDelegateStore(t)
 
 	jid := types.NewJID("4366412345678", types.DefaultUserServer)
 	checker := &fakeRegistrationChecker{

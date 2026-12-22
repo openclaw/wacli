@@ -2,11 +2,43 @@
 
 ## Unreleased
 
-- Sync: settle the upgrade replay for Keep chats archived after one complete `regular_low` snapshot, so stores whose snapshot has no preference mutation or omits a locally archived chat no longer request a full replay (and, on known-broken collections, a phone snapshot) on every start. A snapshot whose mutation failed to persist does not settle; the kept replay applies the original action first. Thanks @nicolasbiondic (#502).
-- Sync: recover the upgrade's missing **Keep chats archived** metadata from a background phone snapshot instead of a full `regular_low` replay, which with the SDK's full sync discards local collection state when the server's snapshot fails verification. No replay intent is recorded for it; until the phone answers with a newer snapshot, archived chats stay archived and incremental sync continues; the request is repeated at most once every six hours.
+- Sync: recover missing **Keep chats archived** settings without forcing a full replay on upgrade. A fully stored snapshot stops repeat requests, and later phone unarchives still apply. Thanks @nicolasbiondic (#501, #502).
+
+## 0.30.0 - 2026-12-22
+
+**Highlights:** one-shot commands such as `wacli send` now save messages that queued up while you were offline before confirming delivery. Group admins can delete other members’ messages, and you can delete or revoke messages while sync runs (#683).
+
+- Sync: save queued messages during standalone sends and other connections before confirming delivery, and keep failed writes available for replay. Thanks @T-William and @anatoliykant (#540, #580).
+
+  A rare gap remains in whatsmeow. If the connection drops after decryption but before wacli saves a message, WhatsApp may switch the sender from a phone number to a private ID before redelivery. In that case, whatsmeow can confirm the message without passing it back to wacli. Upgrading cannot recover messages lost before this version. History import can only help if WhatsApp supplies another readable copy. We tested this change against a synthetic server without connecting to live WhatsApp.
+
+- Messages: let group admins delete another member’s message for everyone with the stored sender or a group-only `--sender`. Thanks @samuba (#519).
+- Sync: delegate `messages delete` and `messages revoke` for stored messages to a running follow process, checking the target again before sending. Thanks @samuba and @rpavlovs (#520, #544).
+- Chats: match the phone’s message keys for read and unread updates on your own messages and incoming LID group messages. Thanks @PedroPCardoso (#504).
+- Sync: keep incoming edits and revokes in the original conversation under the correct sender. Thanks @Lawliiet and @brandon-julio-t (#523, #558).
+- Sync: skip empty message rows for known housekeeping traffic and save group member label changes during live sync and history import. Thanks @3li7alaki and @brandon-julio-t (#546).
+- Development: use the tiny AWS Crabbox class and automatic root disk sizing for routine checks.
+- Known issues: back up your archive before upgrading. Recovery of the **Keep chats archived** setting can repeat on every sync start, and a failed full replay can discard saved app state (#501).
+
+## 0.29.0 - 2026-12-21
+
+**Highlights:** pin messages in chats and groups, change captions when forwarding media, and see which recipients read your messages. Go 1.27.5 fixes four security vulnerabilities that affect wacli.
+
+- Messages: pin and unpin stored messages in direct and group chats, including through a running sync. Thanks @brandon-julio-t (#658, #659).
+- Messages: replace or remove captions when forwarding images, video, GIFs and documents. Thanks @carlosrve (#655).
+- Messages: show each recipient’s delivery and read state on outgoing messages. Thanks @brandon-julio-t (#632, #633).
+- Sync: read webhook signing secrets from a private file with `--webhook-secret-file`. Thanks @ammichael (#614).
+- Groups: delegate live `groups info` lookups to a running sync without blocking the send queue or overwriting newer roster updates. Thanks @carlosrve (#657).
 - Auth: clear confirmed revoked sessions offline without losing the archive, reject revoked authentication results, and stop rejected phone-code waits and identify phone pairing timeouts. Thanks @bpdhuyve and @Alfredao (#617, #636).
 - Send: resolve direct-chat reaction ownership from local history in direct and delegated sends; warn when the target is absent. Thanks @brandon-julio-t (#618, #619).
+- Sync: read encrypted community replies when the original message secret is available and diagnose missing or unreadable replies. Thanks @espetro (#653).
+- Messages: link HD image and video uploads to the standard copy in local results and webhooks. Thanks @greenido (#613).
+- Send: preserve the quoted message and sender locally for sticker replies. Thanks @ViaxCo (#650).
+- Sync: retain shared group history bundles for download and label the accompanying notice. Thanks @brandon-julio-t (#651, #652).
+- Sync: show the history type, chunk and progress when reported by the phone. Thanks @nicolasbiondic and @leorsw (#640, #611).
+- Sync: keep unreadable-message diagnostics on history import without extending their retention on replay. Thanks @brandon-julio-t (#644, #645).
 - Dependencies: refresh WhatsApp, networking, SQLite and SQL tooling modules plus pnpm and Node after the 48-hour cooldown; build with Go 1.27.5 while retaining the Go 1.27.0 and Node 24 minimums.
+- Docs: link the GNOME Files companion for sending files and folders. Thanks @mjq2027 (#642).
 
 ## 0.28.0 - 2026-12-08
 

@@ -79,6 +79,8 @@ type SyncOptions struct {
 	WebhookAllowPrivate bool
 	WebhookEvents       SyncWebhookEventSet // nil = messages only
 	afterHistorySync    func(*events.HistorySync)
+	standalone          bool
+	historySource       *types.MessageInfo
 }
 
 type SyncResult struct {
@@ -133,8 +135,6 @@ func (a *App) Sync(ctx context.Context, opts SyncOptions) (SyncResult, error) {
 			}
 		}()
 	}
-	a.wa.SetManualHistorySyncDownload(true)
-	defer a.wa.SetManualHistorySyncDownload(false)
 
 	var messagesStored atomic.Int64
 	lastEvent := atomic.Int64{}
@@ -177,8 +177,9 @@ func (a *App) Sync(ctx context.Context, opts SyncOptions) (SyncResult, error) {
 	}
 
 	ps := &syncPresence{}
-	handlerID, appStateRecoveries := a.addSyncEventHandler(syncCtx, opts, &messagesStored, &lastEvent, disconnected, loggedOut, staleReconnect, enqueueMedia, enqueueWebhook, limits, ps, mediaQ)
-	defer a.wa.RemoveEventHandler(handlerID)
+	handler, appStateRecoveries := a.newSyncEventHandler(syncCtx, opts, &messagesStored, &lastEvent, disconnected, loggedOut, staleReconnect, enqueueMedia, enqueueWebhook, limits, ps, mediaQ)
+	detach := a.ingestion.attach(&eventPolicy{handle: handler})
+	defer detach()
 
 	connectionEpoch.Store(nowUTC().UnixNano())
 	if err := a.connectForSync(syncCtx, opts); err != nil {
@@ -192,7 +193,7 @@ func (a *App) Sync(ctx context.Context, opts SyncOptions) (SyncResult, error) {
 		ps.mu.Lock()
 		ps.cleanupStarted = true
 		ps.mu.Unlock()
-		a.wa.RemoveEventHandler(handlerID)
+		detach()
 		// No presence subscription goes out after this device leaves.
 		a.presenceWatch.stopRenewal()
 		a.sendPresenceBounded(types.PresenceUnavailable)
@@ -202,7 +203,9 @@ func (a *App) Sync(ctx context.Context, opts SyncOptions) (SyncResult, error) {
 	if err := a.migrateHistoricalLIDs(syncCtx); err != nil {
 		return SyncResult{MessagesStored: messagesStored.Load()}, err
 	}
-	a.syncAppStateDeltas(syncCtx, appStateRecoveries)
+	if err := a.syncAppStateDeltas(syncCtx, appStateRecoveries); err != nil {
+		limits.persistenceFailed.Store(true)
+	}
 
 	// Optional: bootstrap imports (helps contacts/groups management without waiting for events).
 	if opts.RefreshContacts {
@@ -375,8 +378,12 @@ func (a *App) dbDiskSize() (int64, error) {
 	return total, nil
 }
 
+// errSyncStorageLimitReached marks the user's own --max-messages /
+// --max-db-size cap, as distinct from a failure to check it.
+var errSyncStorageLimitReached = errors.New("sync storage limit reached")
+
 func syncStorageLimitError(kind string, got, limit int64) error {
-	return fmt.Errorf("sync storage limit reached: %s is %d, limit is %d", kind, got, limit)
+	return fmt.Errorf("%w: %s is %d, limit is %d", errSyncStorageLimitReached, kind, got, limit)
 }
 
 func chatKind(chat types.JID) string {
@@ -396,12 +403,12 @@ func chatKind(chat types.JID) string {
 }
 
 // Content-free messages must not move the chat's activity timestamp.
-func (a *App) upsertMessageChat(pm wa.ParsedMessage, name string) error {
+func upsertMessageChat(db *store.DB, pm wa.ParsedMessage, name string) error {
 	jid := canonicalJIDString(pm.Chat)
 	if pm.HasContent() {
-		return a.db.UpsertChat(jid, chatKind(pm.Chat), name, pm.Timestamp)
+		return db.UpsertChat(jid, chatKind(pm.Chat), name, pm.Timestamp)
 	}
-	return a.db.UpsertChatMetadata(jid, chatKind(pm.Chat), name)
+	return db.UpsertChatMetadata(jid, chatKind(pm.Chat), name)
 }
 
 // chatPushName is the push name that may name pm's chat. On a message this
@@ -433,6 +440,9 @@ func (a *App) keepStoredChatName(pm wa.ParsedMessage, name string) string {
 }
 
 type messageStoreOptions struct {
+	incrementUnread          bool
+	localOnly                bool
+	historySync              bool
 	archiveIncoming          bool
 	archiveObservedMS        int64
 	archiveSettingObservedMS int64
@@ -450,17 +460,31 @@ func ownMessageIsReply(pm wa.ParsedMessage) bool {
 }
 
 func (a *App) storeParsedMessage(ctx context.Context, pm wa.ParsedMessage, options messageStoreOptions) error {
+	db := a.messageDB(ctx)
 	pm.Chat = a.canonicalStoreJID(ctx, pm.Chat)
 	chatJID := canonicalJIDString(pm.Chat)
 	if pm.FromMe && pm.Chat.Server == types.DefaultUserServer {
-		if lid := a.wa.ResolvePNToLID(ctx, pm.Chat); !lid.IsEmpty() && lid.Server == types.HiddenUserServer {
-			if err := a.db.ReconcileLocalSendIntent(ctx, canonicalJIDString(lid), chatJID, pm.ID); err != nil {
+		resolve := a.wa.ResolvePNToLID
+		if options.localOnly {
+			resolve = a.wa.CachedPNToLID
+		}
+		if lid := resolve(ctx, pm.Chat); !lid.IsEmpty() && lid.Server == types.HiddenUserServer {
+			if err := db.ReconcileLocalSendIntent(ctx, canonicalJIDString(lid), chatJID, pm.ID); err != nil {
 				return err
 			}
 		}
 	}
 	var chatName string
-	if pm.Chat.Server == types.GroupServer {
+	if options.localOnly && (pm.Chat.Server == types.GroupServer || pm.Chat.Server == types.NewsletterServer) {
+		// Never hold a short command open for remote metadata.
+		chatName = chatJID
+		if chat, err := db.GetChat(chatJID); err == nil && chat.Name != "" {
+			chatName = chat.Name
+		}
+		if err := upsertMessageChat(db, pm, chatName); err != nil {
+			return err
+		}
+	} else if pm.Chat.Server == types.GroupServer {
 		var err error
 		chatName, err = a.storeGroupChat(ctx, pm)
 		if err != nil {
@@ -468,8 +492,11 @@ func (a *App) storeParsedMessage(ctx context.Context, pm wa.ParsedMessage, optio
 		}
 	} else {
 		chatName = a.keepStoredChatName(pm, a.wa.ResolveChatName(ctx, pm.Chat, chatPushName(pm)))
+		if options.localOnly && ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if pm.Chat != types.StatusBroadcastJID {
-			if err := a.upsertMessageChat(pm, chatName); err != nil {
+			if err := upsertMessageChat(db, pm, chatName); err != nil {
 				return err
 			}
 		}
@@ -479,7 +506,7 @@ func (a *App) storeParsedMessage(ctx context.Context, pm wa.ParsedMessage, optio
 	if pm.Chat.Server == types.DefaultUserServer {
 		chat := canonicalJID(pm.Chat)
 		if info, err := a.wa.GetContact(ctx, chat); err == nil {
-			_ = a.db.UpsertContact(
+			_ = db.UpsertContact(
 				chat.String(),
 				chat.User,
 				info.PushName,
@@ -505,7 +532,7 @@ func (a *App) storeParsedMessage(ctx context.Context, pm wa.ParsedMessage, optio
 				if name := wa.BestContactName(info); name != "" {
 					senderName = name
 				}
-				_ = a.db.UpsertContact(
+				_ = db.UpsertContact(
 					contactJID.String(),
 					contactJID.User,
 					info.PushName,
@@ -532,8 +559,11 @@ func (a *App) storeParsedMessage(ctx context.Context, pm wa.ParsedMessage, optio
 		fileLen = pm.Media.FileLength
 	}
 
+	if options.localOnly && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if pm.Chat == types.StatusBroadcastJID {
-		return a.db.UpsertStatusMessage(store.UpsertStatusMessageParams{
+		return db.UpsertStatusMessage(store.UpsertStatusMessageParams{
 			MsgID:         pm.ID,
 			Timestamp:     pm.Timestamp,
 			FromMe:        pm.FromMe,
@@ -557,7 +587,16 @@ func (a *App) storeParsedMessage(ctx context.Context, pm wa.ParsedMessage, optio
 		displayText = store.DeletedMessageDisplayText
 	}
 
-	if err := a.db.UpsertMessage(store.UpsertMessageParams{
+	var historyDiagnostic string
+	if options.historySync {
+		historyDiagnostic = pm.UnhandledPayload
+	}
+	if err := db.UpsertMessage(store.UpsertMessageParams{
+		HistoryDiagnostic:        historyDiagnostic,
+		IncrementUnread:          options.incrementUnread,
+		ResolvePendingRead:       !pm.Edited && readableMessage(pm),
+		ParentMsgID:              pm.ParentMsgID,
+		AssociationType:          pm.AssociationType,
 		MentionedJIDs:            pm.MentionedJIDs,
 		ArchiveIncoming:          options.archiveIncoming,
 		ArchiveObservedMS:        options.archiveObservedMS,
@@ -593,17 +632,17 @@ func (a *App) storeParsedMessage(ctx context.Context, pm wa.ParsedMessage, optio
 	}); err != nil {
 		return err
 	}
-	if err := a.storeMemberLabel(ctx, pm.Chat, senderJID, pm.MemberLabel); err != nil {
+	if err := a.storeMessageMemberLabel(ctx, pm); err != nil {
 		return err
 	}
-	if pm.UnhandledPayload != "" {
-		if err := a.db.RecordMessageDiagnostic(chatJID, pm.ID, store.DiagnosticKind(pm.UnhandledPayload), pm.UnhandledPayload); err != nil {
+	if !options.historySync && pm.UnhandledPayload != "" {
+		if err := db.RecordMessageDiagnostic(chatJID, pm.ID, store.DiagnosticKind(pm.UnhandledPayload), pm.UnhandledPayload); err != nil {
 			return err
 		}
+		a.warnUnhandledPayload(pm)
 	}
-	a.warnUnhandledPayload(pm)
 	if pm.Location != nil {
-		if err := a.db.UpsertMessageLocation(store.MessageLocation{
+		if err := db.UpsertMessageLocation(store.MessageLocation{
 			ChatJID:   chatJID,
 			MsgID:     pm.ID,
 			Latitude:  pm.Location.Latitude,
@@ -628,7 +667,7 @@ func (a *App) storeParsedMessage(ctx context.Context, pm wa.ParsedMessage, optio
 		}
 	}
 	if pm.StarredKnown {
-		return a.db.SetStarred(store.SetStarredParams{
+		return db.SetStarred(store.SetStarredParams{
 			ChatJID:   chatJID,
 			MsgID:     pm.ID,
 			SenderJID: senderJID,
@@ -649,7 +688,7 @@ func (a *App) storeParsedCallEvent(ctx context.Context, call wa.ParsedCallEvent,
 	if chatName == "" {
 		chatName = a.wa.ResolveChatName(ctx, call.Chat, "")
 	}
-	if err := a.db.UpsertChat(chatJID, chatKind(call.Chat), chatName, call.Timestamp); err != nil {
+	if err := a.messageDB(ctx).UpsertChat(chatJID, chatKind(call.Chat), chatName, call.Timestamp); err != nil {
 		return err
 	}
 
@@ -683,7 +722,7 @@ func (a *App) storeParsedCallEvent(ctx context.Context, call wa.ParsedCallEvent,
 		})
 	}
 
-	return a.db.UpsertCallEvent(store.UpsertCallEventParams{
+	return a.messageDB(ctx).UpsertCallEvent(store.UpsertCallEventParams{
 		ChatJID:      chatJID,
 		ChatName:     chatName,
 		SenderJID:    senderJID,

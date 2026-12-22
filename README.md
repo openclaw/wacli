@@ -1,4 +1,4 @@
-# wacli 🗃️ — WhatsApp from your terminal
+# wacli — WhatsApp from your terminal
 
 ![wacli banner](docs/assets/readme-banner.jpg)
 
@@ -74,7 +74,7 @@ wacli --read-only --json messages search "invoice"
 WACLI_READONLY=1 wacli --json doctor
 ```
 
-Write commands take a per-store lock. After a `sync --follow` process finishes startup, supported send commands, the `chats` state commands (`mark-read`, `archive`, `pin`, `mute`, and their inverses), `contacts check`, `contacts save`, `groups create`, and `groups invite link get`/`revoke` are delegated to it while it owns that lock. See [companion integrations](docs/integrations.md) for webhooks and safe read-only SQLite access.
+Write commands take a per-store lock. After a `sync --follow` process finishes startup, supported send commands, `messages pin`, deletion for everyone of stored messages (`messages delete` and `messages revoke`), the `chats` state commands (`mark-read`, `archive`, `pin`, `mute`, and their inverses), `contacts check`, `contacts save`, `groups create`, `groups invite link get`/`revoke`, and `groups info` are delegated to it while it owns that lock. See [companion integrations](docs/integrations.md) for webhooks and safe read-only SQLite access.
 
 ## Commands
 
@@ -108,8 +108,7 @@ Development uses the Go 1.27.5 toolchain selected by `go.mod`, Node.js 24 or new
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm build
-pnpm format:check && pnpm lint && pnpm test
+pnpm format:check && pnpm lint && pnpm lint:deadcode && pnpm test && pnpm build && pnpm docs:site && git diff --check
 ```
 
 ## Credits

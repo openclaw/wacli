@@ -2,63 +2,39 @@ package out
 
 import (
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
 func SanitizeHuman(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	lastSpace := false
-	for i := 0; i < len(s); {
-		r, size := utf8.DecodeRuneInString(s[i:])
-		if r == utf8.RuneError && size == 1 {
-			i++
-			continue
-		}
-		if r == '\x1b' {
-			i += escapeSequenceLen(s[i:])
-			if !lastSpace {
-				b.WriteByte(' ')
-				lastSpace = true
-			}
-			continue
-		}
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
-			if !lastSpace {
-				b.WriteByte(' ')
-				lastSpace = true
-			}
-			i += size
-			continue
-		}
-		b.WriteRune(r)
-		lastSpace = false
-		i += size
-	}
-	return strings.TrimSpace(b.String())
+	return strings.TrimSpace(sanitizeTerminal(s, false))
 }
 
 func SanitizeBody(s string) string {
+	return sanitizeTerminal(s, true)
+}
+
+func sanitizeTerminal(s string, preserveLayout bool) string {
 	var b strings.Builder
 	b.Grow(len(s))
-	for i := 0; i < len(s); {
-		r, size := utf8.DecodeRuneInString(s[i:])
+	inControlRun := false
+	for len(s) > 0 {
+		r, size := utf8.DecodeRuneInString(s)
 		if r == utf8.RuneError && size == 1 {
-			i++
+			s = s[1:]
 			continue
 		}
 		if r == '\x1b' {
-			i += escapeSequenceLen(s[i:])
-			continue
+			size = escapeSequenceLen(s)
 		}
-		switch {
-		case r == '\n' || r == '\t':
+		s = s[size:]
+		if !unicode.IsControl(r) || (preserveLayout && (r == '\n' || r == '\t')) {
 			b.WriteRune(r)
-		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
-		default:
-			b.WriteRune(r)
+			inControlRun = false
+		} else if !preserveLayout && !inControlRun {
+			b.WriteByte(' ')
+			inControlRun = true
 		}
-		i += size
 	}
 	return b.String()
 }

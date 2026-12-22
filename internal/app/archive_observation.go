@@ -60,6 +60,34 @@ func (a *App) observeArchiveEvent(ctx context.Context, evt any, persisted bool) 
 }
 
 func (a *App) observedArchiveBoundary(ctx context.Context, chat types.JID) (int64, int64, bool) {
+	archive, setting, disabled := a.observedArchiveTimes(ctx, chat)
+	// A buffered preference can be older than the stored one. SQLite
+	// would ignore it, so it must not suppress an incoming boundary.
+	if setting > 0 {
+		if stored, err := a.messageDB(ctx).ArchiveSettingTime(); err == nil {
+			if stored > setting {
+				return archive, 0, false
+			}
+			// The minimum setting time stored with the arrival excludes
+			// older preferences. Keep the boundary for a subsequent enable.
+			if stored < setting {
+				disabled = false
+			}
+		}
+	}
+	return max(archive, setting), setting, disabled
+}
+
+func (a *App) observedNewerArchive(ctx context.Context, evt any) bool {
+	v, ok := evt.(*events.Archive)
+	if !ok || v == nil || !v.Action.GetArchived() || v.Timestamp.IsZero() || v.JID.IsEmpty() {
+		return false
+	}
+	archive, _, _ := a.observedArchiveTimes(ctx, v.JID)
+	return archive > v.Timestamp.UnixMilli()
+}
+
+func (a *App) observedArchiveTimes(ctx context.Context, chat types.JID) (int64, int64, bool) {
 	jid := canonicalJIDString(a.canonicalStoreJID(ctx, chat))
 	a.archiveObservationMu.Lock()
 	observed := maps.Clone(a.archiveObserved)
@@ -70,7 +98,7 @@ func (a *App) observedArchiveBoundary(ctx context.Context, chat types.JID) (int6
 		disabled = !pending.Action.GetUnarchiveChats()
 	}
 	a.archiveObservationMu.Unlock()
-	boundary := setting
+	var boundary int64
 	for raw, ms := range observed {
 		if raw == jid || a.canonicalStoreJIDString(ctx, raw) == jid {
 			boundary = max(boundary, ms)

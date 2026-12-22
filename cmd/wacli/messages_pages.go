@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/openclaw/wacli/internal/app"
 	"github.com/openclaw/wacli/internal/store"
@@ -28,6 +29,7 @@ func readListMessagePage(ctx context.Context, a *app.App, command string, p stor
 	})
 	return page, err
 }
+
 func readSearchMessagePage(ctx context.Context, a *app.App, p store.SearchMessagesParams, cursor string, before, after int) (store.MessagePage, []searchHitContext, error) {
 	var page store.MessagePage
 	var contexts []searchHitContext
@@ -64,6 +66,7 @@ func readSearchMessagePage(ctx context.Context, a *app.App, p store.SearchMessag
 	})
 	return page, contexts, err
 }
+
 func localMessageIdentifier(db *store.DB, input string, chats bool) (string, error) {
 	if input == "" {
 		return "", nil
@@ -73,21 +76,7 @@ func localMessageIdentifier(db *store.DB, input string, chats bool) (string, err
 		return jid.String(), nil
 	}
 	// Numeric/JID-looking inputs keep their established parser error.
-	explicit := false
-	for _, r := range input {
-		if r == '@' {
-			explicit = true
-			break
-		}
-	}
-	numeric := true
-	for _, r := range input {
-		if (r < '0' || r > '9') && r != '+' && r != ' ' && r != '-' && r != '(' && r != ')' {
-			numeric = false
-			break
-		}
-	}
-	if explicit || numeric {
+	if strings.Contains(input, "@") || strings.Trim(input, "0123456789+ -()") == "" {
 		return "", err
 	}
 	return db.ResolveMessageName(input, chats)

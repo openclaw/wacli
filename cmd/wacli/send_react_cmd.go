@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 	"time"
@@ -40,7 +39,7 @@ func newSendReactCmd(flags *rootFlags) *cobra.Command {
 
 			a, lk, err := newApp(ctx, flags, true, false)
 			if err != nil {
-				resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{
+				return delegateSendAndPrint(ctx, flags, err, sendDelegateRequest{
 					Kind:           "react",
 					To:             to,
 					ID:             msgID,
@@ -48,20 +47,10 @@ func newSendReactCmd(flags *rootFlags) *cobra.Command {
 					Sender:         sender,
 					PostSendWaitMS: durationMillis(postSendWait),
 				})
-				if delegated {
-					if delegateErr != nil {
-						return delegateErr
-					}
-					return writeDelegatedSendOutput(flags, "react", resp)
-				}
-				return err
 			}
 			defer closeApp(a, lk)
 
-			if err := a.EnsureAuthed(ctx); err != nil {
-				return err
-			}
-			if err := a.Connect(ctx, false, nil); err != nil {
+			if err := connectAuthenticated(ctx, a); err != nil {
 				return err
 			}
 
@@ -69,7 +58,7 @@ func newSendReactCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			warnReactionOwnership(os.Stderr, ownershipWarning)
+			warnSend(os.Stderr, ownershipWarning)
 			chat = warmupRecipient(ctx, a.WA(), chat, os.Stderr)
 			if err := warnRapidSendIfNeeded(a.StoreDir(), time.Now().UTC(), os.Stderr); err != nil {
 				return err
@@ -164,13 +153,6 @@ func directReactionSender(ctx context.Context, db reactionMessageGetter, resolve
 		return sender, "", nil
 	}
 	return chat, "", nil
-}
-
-func warnReactionOwnership(w io.Writer, msg string) {
-	if msg == "" {
-		return
-	}
-	fmt.Fprintf(w, "warning: %s\n", out.SanitizeHuman(msg))
 }
 
 type reactionMessageGetter interface {

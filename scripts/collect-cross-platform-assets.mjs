@@ -82,7 +82,7 @@ export function collectCrossPlatformAssets({
   }
 }
 
-export function writeCrossPlatformProvenance({
+function writeCrossPlatformProvenance({
   outputDir,
   version,
   commit,

@@ -81,7 +81,7 @@ func TestLateAppStateRecoveryPersistsAndClearsMarkers(t *testing.T) {
 
 	// The phone answers late: whatsmeow adopts the snapshot and dispatches its
 	// events followed by the recovery completion sentinel.
-	f.emit(&events.Archive{JID: chat, Action: &waSyncAction.ArchiveChatAction{Archived: proto.Bool(true)}})
+	f.emit(&events.Archive{JID: chat, FromFullSync: true, Action: &waSyncAction.ArchiveChatAction{Archived: proto.Bool(true)}})
 	f.emit(&events.AppStateSyncComplete{Name: appstate.WAPatchRegularLow, Recovery: true})
 
 	waitForCondition(t, 5*time.Second, func() bool {
@@ -113,7 +113,7 @@ func TestLateAppStateRecoveryKeepsMarkersNewerThanAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f.emit(&events.Archive{JID: chat, Action: &waSyncAction.ArchiveChatAction{Archived: proto.Bool(true)}})
+	f.emit(&events.Archive{JID: chat, FromFullSync: true, Action: &waSyncAction.ArchiveChatAction{Archived: proto.Bool(true)}})
 	f.emit(&events.AppStateSyncComplete{Name: appstate.WAPatchRegularLow, Recovery: true})
 
 	waitForCondition(t, 5*time.Second, func() bool {
@@ -154,7 +154,7 @@ func TestLateAppStateRecoveryOrdersSnapshotBeforeNewerLiveEvents(t *testing.T) {
 
 	// The phone answers late: whatsmeow dispatches the stale snapshot and the
 	// recovery completion sentinel...
-	f.emit(&events.Archive{JID: chat, Action: &waSyncAction.ArchiveChatAction{Archived: proto.Bool(true)}})
+	f.emit(&events.Archive{JID: chat, FromFullSync: true, Action: &waSyncAction.ArchiveChatAction{Archived: proto.Bool(true)}})
 	f.emit(&events.AppStateSyncComplete{Name: appstate.WAPatchRegularLow, Recovery: true})
 	// ...and a newer live unarchive reaches the persistence handler before the
 	// continuation goroutine has run.

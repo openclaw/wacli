@@ -234,7 +234,7 @@ func TestMarkUnhandledPayloadNamesProtocolType(t *testing.T) {
 		protocol *waProto.ProtocolMessage
 		want     string
 	}{
-		{"internal control", &waProto.ProtocolMessage{Type: waProto.ProtocolMessage_APP_STATE_SYNC_KEY_SHARE.Enum()}, "protocolMessage:APP_STATE_SYNC_KEY_SHARE"},
+		{"unhandled subtype", &waProto.ProtocolMessage{Type: waProto.ProtocolMessage_EPHEMERAL_SETTING.Enum()}, "protocolMessage:EPHEMERAL_SETTING"},
 		{"revoke without key", &waProto.ProtocolMessage{Type: waProto.ProtocolMessage_REVOKE.Enum()}, "protocolMessage:REVOKE"},
 		{"unknown type number", &waProto.ProtocolMessage{Type: waProto.ProtocolMessage_Type(9999).Enum()}, "protocolMessage:9999"},
 		{"no type", &waProto.ProtocolMessage{}, "protocolMessage"},

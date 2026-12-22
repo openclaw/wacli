@@ -15,10 +15,32 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { archiveNames, crossPlatformArchiveNames, releaseArchiveTarget } from './release-common.mjs';
+
 const root = fileURLToPath(new URL('..', import.meta.url));
 const releaseWorkflow = readFileSync(`${root}/.github/workflows/release.yml`, 'utf8');
 const darwinConfig = readFileSync(`${root}/.goreleaser.yaml`, 'utf8');
 const releaseDocs = readFileSync(`${root}/docs/release.md`, 'utf8');
+
+test('release archive inventory preserves order and rejects unlisted targets', () => {
+  const version = '1.2.3';
+  const expected = [
+    'wacli_1.2.3_darwin_amd64.tar.gz',
+    'wacli_1.2.3_darwin_arm64.tar.gz',
+    'wacli_1.2.3_darwin_universal.tar.gz',
+    'wacli_1.2.3_linux_amd64.tar.gz',
+    'wacli_1.2.3_linux_arm64.tar.gz',
+    'wacli_1.2.3_windows_amd64.zip',
+  ];
+  assert.deepEqual(archiveNames(version), expected);
+  assert.deepEqual(crossPlatformArchiveNames(version), expected.slice(3));
+  for (const name of expected) {
+    const [, , goos, arch] = name.split('_');
+    assert.deepEqual(releaseArchiveTarget(name, version), { goos, goarch: arch.split('.')[0] });
+  }
+  assert.throws(() => releaseArchiveTarget('wacli_1.2.3_windows_arm64.zip', version), /unknown release archive/);
+  assert.throws(() => releaseArchiveTarget(expected[0], '1.2.4'), /unknown release archive/);
+});
 
 test('release caller pins the fleet v1 split-host workflow', () => {
   assert.match(releaseWorkflow, /uses: openclaw\/release-workflows\/\.github\/workflows\/release-go-cli\.yml@v1/);

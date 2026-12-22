@@ -32,6 +32,8 @@ const (
 var errSendDelegateUnavailable = errors.New("send delegate unavailable")
 
 type sendDelegateRequest struct {
+	TargetChat           string   `json:"target_chat,omitempty"`
+	TargetAlias          string   `json:"target_alias,omitempty"`
 	HealthVersion        int      `json:"health_version,omitempty"`
 	HealthNonce          string   `json:"health_nonce,omitempty"`
 	Version              int      `json:"version"`
@@ -96,6 +98,8 @@ type sendDelegateRequest struct {
 	TimeoutMS            int64    `json:"timeout_ms,omitempty"`
 	DeadlineUnixMS       int64    `json:"deadline_unix_ms,omitempty"`
 	RetryOnPhone         bool     `json:"retry_on_phone,omitempty"`
+	PinSeconds           uint32   `json:"pin_seconds,omitempty"`
+	Unpin                bool     `json:"unpin,omitempty"`
 	// Seconds and Waveform are a voice note's length and its 64 levels
 	// (0..100) as the caller measured them. Each one given is used as is and
 	// spares the daemon its ffprobe or ffmpeg run; each one left out is probed.
@@ -104,36 +108,40 @@ type sendDelegateRequest struct {
 }
 
 type sendDelegateResponse struct {
-	Health         *syncHealthResult    `json:"health,omitempty"`
-	OK             bool                 `json:"ok"`
-	Error          string               `json:"error,omitempty"`
-	ErrorCode      string               `json:"error_code,omitempty"`
-	ProfilePicture *profilePictureInfo  `json:"profile_picture,omitempty"`
-	Sent           bool                 `json:"sent,omitempty"`
-	To             string               `json:"to,omitempty"`
-	ID             string               `json:"id,omitempty"`
-	Target         string               `json:"target,omitempty"`
-	Reaction       string               `json:"reaction,omitempty"`
-	Question       string               `json:"question,omitempty"`
-	Options        []string             `json:"options,omitempty"`
-	Selected       []string             `json:"selected,omitempty"`
-	SelectedOption *selectOption        `json:"selected_option,omitempty"`
-	File           map[string]string    `json:"file,omitempty"`
-	StoreWarning   string               `json:"store_warning,omitempty"`
-	PreviewWarning string               `json:"preview_warning,omitempty"`
-	ThumbWarning   string               `json:"thumbnail_warning,omitempty"`
-	VoiceWarning   string               `json:"voice_warning,omitempty"`
-	ReactWarning   string               `json:"reaction_warning,omitempty"`
-	Chat           string               `json:"chat,omitempty"`
-	Action         string               `json:"action,omitempty"`
-	Receipts       *int                 `json:"receipts,omitempty"`
-	ReceiptType    string               `json:"receipt_type,omitempty"`
-	Contacts       []contactCheckResult `json:"contacts,omitempty"`
-	Contact        *contactSaveResult   `json:"contact,omitempty"`
-	Presence       *app.PresenceState   `json:"presence,omitempty"`
-	Media          *mediaDownloadResult `json:"media,omitempty"`
-	Group          *types.GroupInfo     `json:"group,omitempty"`
-	Link           string               `json:"link,omitempty"`
+	RapidWarning   string              `json:"rapid_send_warning,omitempty"`
+	Health         *syncHealthResult   `json:"health,omitempty"`
+	OK             bool                `json:"ok"`
+	Error          string              `json:"error,omitempty"`
+	ErrorCode      string              `json:"error_code,omitempty"`
+	ProfilePicture *profilePictureInfo `json:"profile_picture,omitempty"`
+	Sent           bool                `json:"sent,omitempty"`
+	To             string              `json:"to,omitempty"`
+	ID             string              `json:"id,omitempty"`
+	Target         string              `json:"target,omitempty"`
+	Reaction       string              `json:"reaction,omitempty"`
+	Question       string              `json:"question,omitempty"`
+	Options        []string            `json:"options,omitempty"`
+	Selected       []string            `json:"selected,omitempty"`
+	SelectedOption *selectOption       `json:"selected_option,omitempty"`
+	File           map[string]string   `json:"file,omitempty"`
+	StoreWarning   string              `json:"store_warning,omitempty"`
+	// GroupInfoSuperseded marks a delegated group info answer that the sync
+	// did not store because the group changed while it was in flight.
+	GroupInfoSuperseded bool                 `json:"group_info_superseded,omitempty"`
+	PreviewWarning      string               `json:"preview_warning,omitempty"`
+	ThumbWarning        string               `json:"thumbnail_warning,omitempty"`
+	VoiceWarning        string               `json:"voice_warning,omitempty"`
+	ReactWarning        string               `json:"reaction_warning,omitempty"`
+	Chat                string               `json:"chat,omitempty"`
+	Action              string               `json:"action,omitempty"`
+	Receipts            *int                 `json:"receipts,omitempty"`
+	ReceiptType         string               `json:"receipt_type,omitempty"`
+	Contacts            []contactCheckResult `json:"contacts,omitempty"`
+	Contact             *contactSaveResult   `json:"contact,omitempty"`
+	Presence            *app.PresenceState   `json:"presence,omitempty"`
+	Media               *mediaDownloadResult `json:"media,omitempty"`
+	Group               *types.GroupInfo     `json:"group,omitempty"`
+	Link                string               `json:"link,omitempty"`
 }
 
 type sendDelegateExecutor func(context.Context, sendDelegateRequest) (sendDelegateResponse, error)
@@ -156,19 +164,25 @@ func delegateSend(ctx context.Context, flags *rootFlags, req sendDelegateRequest
 	if parentDeadline, ok := ctx.Deadline(); ok && parentDeadline.Before(deadline) {
 		deadline = parentDeadline
 	}
-	if req.Kind == mediaDownloadKind || req.Kind == syncHealthKind {
+	if req.Kind == mediaDownloadKind || req.Kind == syncHealthKind || req.Kind == deleteKind {
 		// DialContext alone does not cancel an established socket. Closing it
-		// wakes a blocked read and tells the owner to cancel this media request.
+		// wakes a blocked read and lets the owner observe a disconnected caller.
 		stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
 		defer stopCancel()
 	}
 	req.DeadlineUnixMS = deadline.UnixMilli()
 	_ = conn.SetDeadline(deadline)
 	if err := json.NewEncoder(conn).Encode(req); err != nil {
+		if req.Kind == deleteKind {
+			return sendDelegateResponse{}, deleteOutcomeUnknown(err)
+		}
 		return sendDelegateResponse{}, err
 	}
 	var resp sendDelegateResponse
 	if err := json.NewDecoder(conn).Decode(&resp); err != nil {
+		if req.Kind == deleteKind {
+			return sendDelegateResponse{}, deleteOutcomeUnknown(err)
+		}
 		if req.Kind == mediaDownloadKind && ctx.Err() != nil {
 			return sendDelegateResponse{}, fmt.Errorf("media caller stopped waiting; recovery may have completed, check the exact local file before retrying: %w", ctx.Err())
 		}
@@ -187,6 +201,9 @@ func delegateSend(ctx context.Context, flags *rootFlags, req sendDelegateRequest
 		return sendDelegateResponse{}, err
 	}
 	if !resp.OK {
+		if req.Kind == deleteKind && resp.Error == "" {
+			return sendDelegateResponse{}, deleteOutcomeUnknown(errors.New("malformed reply from the running sync process"))
+		}
 		return sendDelegateResponse{}, errors.New(resp.Error)
 	}
 	return resp, nil
@@ -289,17 +306,16 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 	// transport alive through its budget and the final response write.
 	_ = conn.SetDeadline(deadline.Add(sendDelegateResponseGrace))
 
+	if req.Kind == mediaDownloadKind || req.Kind == deleteKind {
+		// A disconnected caller cancels queued work. Drain any trailing
+		// framing bytes before treating EOF as the end of the request.
+		go func() { _, _ = io.Copy(io.Discard, conn); cancel() }()
+	}
 	if req.Kind == mediaDownloadKind {
 		if mediaSlot == nil || req.Version != sendDelegateVersion {
 			_ = json.NewEncoder(conn).Encode(sendDelegateResponse{OK: false, Error: "unsupported media recovery delegate"})
 			return
 		}
-		// Requests carry one JSON value and clients leave the socket open for
-		// the reply. A peer disconnect cancels queued or running recovery; it
-		// must not silently continue after a canceled caller goes away.
-		// Drain trailing framing bytes, including a split JSON newline; only
-		// EOF/read failure denotes disconnection, not that harmless whitespace.
-		go func() { _, _ = io.Copy(io.Discard, conn); cancel() }()
 		select {
 		case <-requestCtx.Done():
 			_ = json.NewEncoder(conn).Encode(sendDelegateResponse{OK: false, Error: "media request expired before recovery dispatch"})
@@ -331,7 +347,7 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 		writeDelegateResult(conn, requestCtx, req, resp, err)
 		return
 	}
-	if req.Kind == presenceSubscribeKind || req.Kind == profilePictureInfoKind || req.Kind == syncHealthKind {
+	if req.Kind == presenceSubscribeKind || req.Kind == profilePictureInfoKind || req.Kind == syncHealthKind || req.Kind == groupInfoKind {
 		// Watching presence puts nothing in a chat, and it may wait for an
 		// answer: it neither queues behind sends nor takes a paced send slot,
 		// but it keeps the same budget.
@@ -392,7 +408,7 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 
 func writeDelegateResult(conn net.Conn, requestCtx context.Context, req sendDelegateRequest, resp sendDelegateResponse, err error) {
 	if err != nil {
-		if requestCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		if req.Kind != deleteKind && (requestCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
 			err = fmt.Errorf("delegated %s failed after dispatch and may still have gone through; check before retrying: %w", req.Kind, err)
 		}
 		resp = sendDelegateResponse{OK: false, Error: err.Error()}
@@ -416,6 +432,9 @@ func executeDelegatedSend(parent context.Context, a *app.App, req sendDelegateRe
 		return executeSyncHealth(ctx, client, req), nil
 	case profilePictureInfoKind:
 		return executeProfilePictureInfo(ctx, a.WA(), req), nil
+	case groupInfoKind:
+		// A lookup, not a chat write: it skips the send queue and pacing.
+		return executeDelegatedGroupInfo(ctx, a, req)
 	case sendStatusKind:
 		return executeDelegatedStatus(ctx, a, req)
 	case mediaDownloadKind:
@@ -450,8 +469,12 @@ func executeDelegatedSend(parent context.Context, a *app.App, req sendDelegateRe
 		return executeDelegatedPresence(ctx, a, req)
 	case presenceSubscribeKind:
 		return executeDelegatedPresenceSubscribe(ctx, a, req)
+	case deleteKind:
+		return executeDelegatedDelete(ctx, delegatedDeleteFor(a), req)
 	case "edit", editMentionsKind:
 		return executeDelegatedEdit(ctx, a, req)
+	case pinMessageKind:
+		return executeDelegatedPin(ctx, a, req)
 	case markReadKind:
 		return executeDelegatedMarkRead(ctx, a, req)
 	case markReadThroughKind:
@@ -807,9 +830,9 @@ func executeDelegatedReact(ctx context.Context, a *app.App, req sendDelegateRequ
 
 func writeDelegatedSendOutput(flags *rootFlags, kind string, resp sendDelegateResponse) error {
 	warnLinkPreviewSkipped(os.Stderr, resp.PreviewWarning)
-	warnLinkPreviewThumbnail(os.Stderr, resp.ThumbWarning)
-	warnVoiceNoteMetadata(os.Stderr, resp.VoiceWarning)
-	warnReactionOwnership(os.Stderr, resp.ReactWarning)
+	warnSend(os.Stderr, resp.ThumbWarning)
+	warnSend(os.Stderr, resp.VoiceWarning)
+	warnSend(os.Stderr, resp.ReactWarning)
 	warnSendStoreFailureMsg(os.Stderr, resp.ID, resp.StoreWarning)
 	if flags.asJSON {
 		body := map[string]any{"sent": resp.Sent, "to": resp.To, "id": resp.ID}

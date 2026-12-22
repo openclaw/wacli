@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	appcore "github.com/openclaw/wacli/internal/app"
+	"github.com/openclaw/wacli/internal/app"
 	"github.com/openclaw/wacli/internal/out"
 	"github.com/openclaw/wacli/internal/wa"
 	"github.com/spf13/cobra"
@@ -44,10 +44,7 @@ func newGroupsCreateCmd(flags *rootFlags) *cobra.Command {
 			}
 			defer closeApp(a, lk)
 
-			if err := a.EnsureAuthed(ctx); err != nil {
-				return err
-			}
-			if err := a.Connect(ctx, false, nil); err != nil {
+			if err := connectAuthenticated(ctx, a); err != nil {
 				return err
 			}
 
@@ -84,18 +81,11 @@ func newGroupsTopicCmd(flags *rootFlags, use string) *cobra.Command {
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
 
-			a, lk, err := newApp(ctx, flags, true, false)
+			a, lk, err := openLiveApp(ctx, flags)
 			if err != nil {
 				return err
 			}
 			defer closeApp(a, lk)
-
-			if err := a.EnsureAuthed(ctx); err != nil {
-				return err
-			}
-			if err := a.Connect(ctx, false, nil); err != nil {
-				return err
-			}
 			gjid, err := parseGroupJID(jidStr)
 			if err != nil {
 				return err
@@ -103,9 +93,7 @@ func newGroupsTopicCmd(flags *rootFlags, use string) *cobra.Command {
 			if err := a.WA().SetGroupTopic(ctx, gjid, text); err != nil {
 				return err
 			}
-			if info, err := a.WA().GetGroupInfo(ctx, gjid); err == nil && info != nil {
-				_ = persistGroupInfo(ctx, a.DB(), a.WA(), info)
-			}
+			refreshGroupAfterChange(ctx, a, gjid)
 			if flags.asJSON {
 				return out.WriteJSON(os.Stdout, map[string]any{"jid": gjid.String(), "topic": text})
 			}
@@ -118,31 +106,7 @@ func newGroupsTopicCmd(flags *rootFlags, use string) *cobra.Command {
 	return cmd
 }
 
-func newGroupsAnnounceOnlyCmd(flags *rootFlags) *cobra.Command {
-	return newGroupsToggleCmd(flags, "announce-only", "Set whether only admins can send messages", func(ctx context.Context, client appcore.WAClient, jid types.JID, enabled bool) error {
-		return client.SetGroupAnnounce(ctx, jid, enabled)
-	}, "announce_only")
-}
-
-func newGroupsLockedCmd(flags *rootFlags) *cobra.Command {
-	return newGroupsToggleCmd(flags, "locked", "Set whether only admins can edit group info", func(ctx context.Context, client appcore.WAClient, jid types.JID, enabled bool) error {
-		return client.SetGroupLocked(ctx, jid, enabled)
-	}, "locked")
-}
-
-func newGroupsJoinApprovalCmd(flags *rootFlags) *cobra.Command {
-	return newGroupsToggleCmd(flags, "join-approval", "Set whether new members need an admin's approval to join", func(ctx context.Context, client appcore.WAClient, jid types.JID, enabled bool) error {
-		return client.SetGroupJoinApproval(ctx, jid, enabled)
-	}, "join_approval")
-}
-
-func newGroupsAdminAddCmd(flags *rootFlags) *cobra.Command {
-	return newGroupsToggleCmd(flags, "admin-add", "Set whether only admins can add members (--off lets every member add)", func(ctx context.Context, client appcore.WAClient, jid types.JID, enabled bool) error {
-		return client.SetGroupAdminAdd(ctx, jid, enabled)
-	}, "admin_add")
-}
-
-func newGroupsToggleCmd(flags *rootFlags, use, short string, apply func(context.Context, appcore.WAClient, types.JID, bool) error, jsonKey string) *cobra.Command {
+func newGroupsToggleCmd(flags *rootFlags, use, short, jsonKey string, apply func(app.WAClient, context.Context, types.JID, bool) error) *cobra.Command {
 	var jidStr string
 	var on bool
 	var off bool
@@ -163,28 +127,19 @@ func newGroupsToggleCmd(flags *rootFlags, use, short string, apply func(context.
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
 
-			a, lk, err := newApp(ctx, flags, true, false)
+			a, lk, err := openLiveApp(ctx, flags)
 			if err != nil {
 				return err
 			}
 			defer closeApp(a, lk)
-
-			if err := a.EnsureAuthed(ctx); err != nil {
-				return err
-			}
-			if err := a.Connect(ctx, false, nil); err != nil {
-				return err
-			}
 			gjid, err := parseGroupJID(jidStr)
 			if err != nil {
 				return err
 			}
-			if err := apply(ctx, a.WA(), gjid, enabled); err != nil {
+			if err := apply(a.WA(), ctx, gjid, enabled); err != nil {
 				return err
 			}
-			if info, err := a.WA().GetGroupInfo(ctx, gjid); err == nil && info != nil {
-				_ = persistGroupInfo(ctx, a.DB(), a.WA(), info)
-			}
+			refreshGroupAfterChange(ctx, a, gjid)
 			if flags.asJSON {
 				return out.WriteJSON(os.Stdout, map[string]any{"jid": gjid.String(), jsonKey: enabled})
 			}
@@ -209,15 +164,12 @@ func newGroupsRequestsCmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
-// requestListEntry is the JSON/text output shape for a single pending join request.
 type requestListEntry struct {
 	JID         string    `json:"JID"`
 	PhoneNumber string    `json:"phone_number,omitempty"`
 	RequestedAt time.Time `json:"RequestedAt"`
 }
 
-// resolveRequestEntries converts raw join-request participants to output entries,
-// resolving LID JIDs to phone numbers via the provided resolver function.
 func resolveRequestEntries(ctx context.Context, requests []types.GroupParticipantRequest, resolve func(context.Context, types.JID) types.JID) []requestListEntry {
 	entries := make([]requestListEntry, len(requests))
 	for i, req := range requests {
@@ -247,18 +199,11 @@ func newGroupsRequestsListCmd(flags *rootFlags) *cobra.Command {
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
 
-			a, lk, err := newApp(ctx, flags, true, false)
+			a, lk, err := openLiveApp(ctx, flags)
 			if err != nil {
 				return err
 			}
 			defer closeApp(a, lk)
-
-			if err := a.EnsureAuthed(ctx); err != nil {
-				return err
-			}
-			if err := a.Connect(ctx, false, nil); err != nil {
-				return err
-			}
 			gjid, err := parseGroupJID(jidStr)
 			if err != nil {
 				return err
@@ -299,18 +244,11 @@ func newGroupsRequestsActionCmd(flags *rootFlags, action string) *cobra.Command 
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
 
-			a, lk, err := newApp(ctx, flags, true, false)
+			a, lk, err := openLiveApp(ctx, flags)
 			if err != nil {
 				return err
 			}
 			defer closeApp(a, lk)
-
-			if err := a.EnsureAuthed(ctx); err != nil {
-				return err
-			}
-			if err := a.Connect(ctx, false, nil); err != nil {
-				return err
-			}
 			gjid, err := parseGroupJID(jidStr)
 			if err != nil {
 				return err
@@ -323,9 +261,7 @@ func newGroupsRequestsActionCmd(flags *rootFlags, action string) *cobra.Command 
 			if err != nil {
 				return err
 			}
-			if info, err := a.WA().GetGroupInfo(ctx, gjid); err == nil && info != nil {
-				_ = persistGroupInfo(ctx, a.DB(), a.WA(), info)
-			}
+			refreshGroupAfterChange(ctx, a, gjid)
 
 			if flags.asJSON {
 				return out.WriteJSON(os.Stdout, updated)
@@ -358,7 +294,19 @@ func parseOnOffFlags(cmd *cobra.Command, on, off bool) (bool, error) {
 }
 
 func parseGroupJID(raw string) (types.JID, error) {
-	jid, err := types.ParseJID(strings.TrimSpace(raw))
+	raw = strings.TrimSpace(raw)
+	// ParseJID reads "g.us" as a JID with no user and drops anything after a
+	// second "@", so check the shape before it normalizes the input.
+	user, _, hasAt := strings.Cut(raw, "@")
+	switch {
+	case !hasAt:
+		return types.JID{}, fmt.Errorf("expected group JID ending in @g.us, got %q", raw)
+	case strings.TrimSpace(user) == "":
+		return types.JID{}, fmt.Errorf("group JID %q has no group identifier before @g.us", raw)
+	case strings.Count(raw, "@") > 1:
+		return types.JID{}, fmt.Errorf("group JID %q has more than one @", raw)
+	}
+	jid, err := types.ParseJID(raw)
 	if err != nil {
 		return types.JID{}, err
 	}

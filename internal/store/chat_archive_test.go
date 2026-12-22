@@ -131,11 +131,15 @@ func TestChatArchiveUpgradeAndRestart(t *testing.T) {
 	}
 	for _, statement := range []string{
 		"ALTER TABLE chats DROP COLUMN archive_action_ms",
+		"ALTER TABLE chats DROP COLUMN archive_snapshot_ms",
+		"ALTER TABLE chats DROP COLUMN read_marker_cleared_ms",
+		"ALTER TABLE chats DROP COLUMN read_reply_clear_order",
 		"ALTER TABLE chats DROP COLUMN archive_incoming_ms",
 		"ALTER TABLE chats DROP COLUMN archive_cleared_ms",
 		"ALTER TABLE chats DROP COLUMN archive_setting_min_ms",
 		"DROP TABLE chat_archive_setting",
-		"DELETE FROM schema_migrations WHERE version=33",
+		"DROP TABLE chat_archive_snapshot_pending",
+		"DELETE FROM schema_migrations WHERE version IN (33,49)",
 	} {
 		if _, err := db.sql.Exec(statement); err != nil {
 			t.Fatal(err)
@@ -448,4 +452,104 @@ func chatArchiveSettingRow(db *DB) (bool, int64, error) {
 	var ts int64
 	err := db.sql.QueryRow(`SELECT enabled, timestamp_ms FROM chat_archive_setting WHERE id=1`).Scan(&enabled, &ts)
 	return enabled != 0, ts, err
+}
+
+func TestArchiveSnapshotBoundaryDoesNotMaskPhoneAction(t *testing.T) {
+	db := openTestDB(t)
+	const jid = "legacy@s.whatsapp.net"
+	base := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	if err := db.UpsertChat(jid, "dm", "Synthetic", base); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetChatArchived(jid, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SettleChatArchiveRecovery(base.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	// The phone advanced after making the snapshot but before local persistence.
+	if err := db.ApplyChatArchive(jid, false, base.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := db.GetChat(jid); err != nil || got.Archived {
+		t.Fatalf("snapshot masked a real unarchive: %+v, %v", got, err)
+	}
+	if err := db.ApplyChatArchive(jid, true, base); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := db.GetChat(jid); err != nil || got.Archived {
+		t.Fatalf("stale action undid the real unarchive: %+v, %v", got, err)
+	}
+}
+
+func TestArchiveSameSecondFallbackDoesNotAdvancePhoneActionClock(t *testing.T) {
+	db := openTestDB(t)
+	const jid = "legacy@s.whatsapp.net"
+	second := time.Unix(1700000000, 0)
+	if err := db.UpsertChat(jid, "dm", "Synthetic", second); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetChatArchived(jid, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetChatArchiveSetting(true, second.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SettleChatArchiveRecovery(second.Add(900 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertMessage(UpsertMessageParams{ChatJID: jid, MsgID: "same-second", Timestamp: second, Text: "synthetic", ArchiveIncoming: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ApplyChatArchive(jid, true, second.Add(500*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if chat, err := db.GetChat(jid); err != nil || !chat.Archived {
+		t.Fatal("local fallback overruled a newer real archive", err)
+	}
+}
+
+func TestArchiveFallbackArrivalDoesNotBlockPhoneUnpin(t *testing.T) {
+	db := openTestDB(t)
+	const jid = "legacy@s.whatsapp.net"
+	if err := db.SetChatArchived(jid, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetChatPinned(jid, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetChatArchiveSetting(true, time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SettleChatArchiveRecovery(time.Unix(10, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertMessage(UpsertMessageParams{ChatJID: jid, MsgID: "arrival", Timestamp: time.Unix(20, 0), Text: "next", ArchiveIncoming: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ApplyChatArchive(jid, true, time.Unix(15, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := db.GetChat(jid); err != nil || got.Pinned || got.Archived {
+		t.Fatalf("pinned=%v archived=%v err=%v", got.Pinned, got.Archived, err)
+	}
+}
+
+func TestArchiveSnapshotReadExtendsEarlierReceipt(t *testing.T) {
+	db := openTestDB(t)
+	const jid = "synthetic@s.whatsapp.net"
+	if err := db.ClearChatUnreadThroughAt(jid, time.Unix(5, 0), nil, false, time.Unix(30, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.MarkChatUnreadAt(jid, time.Unix(40, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ApplySnapshotRead(jid, time.Unix(10, 0), nil, time.Unix(20, 0), time.Unix(21, 0)); err != nil {
+		t.Fatal(err)
+	}
+	var through int64
+	var unread bool
+	if err := db.sql.QueryRow("SELECT read_through_ts,unread FROM chats WHERE jid=?", jid).Scan(&through, &unread); err != nil || through != 10 || !unread {
+		t.Fatalf("through=%d unread=%v err=%v", through, unread, err)
+	}
 }

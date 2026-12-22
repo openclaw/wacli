@@ -30,6 +30,17 @@ func Open(path string) (*DB, error) {
 	return open(path, false)
 }
 
+// OpenIngestionWriter shares the initialized mirror, but bounds lock waits
+// independently of the foreground command's connection. SQLite's normal
+// five-second busy handler can outlive cancellation of a short command.
+func (d *DB) OpenIngestionWriter() (*DB, error) {
+	db, err := sql.Open("sqlite3", sqliteutil.FileURI(d.path, "mode=rw&_foreign_keys=on&_busy_timeout=50&_txlock=immediate&_synchronous=NORMAL"))
+	if err != nil {
+		return nil, err
+	}
+	return &DB{path: d.path, sql: db, q: storedb.New(db), ftsEnabled: d.ftsEnabled, receiptsEnabled: d.receiptsEnabled}, nil
+}
+
 func OpenReadOnly(path string) (*DB, error) {
 	return open(path, true)
 }
@@ -42,15 +53,19 @@ func open(path string, readOnly bool) (*DB, error) {
 	if strings.ContainsAny(path, "?#") {
 		return nil, fmt.Errorf("db path must not contain '?' or '#'")
 	}
+	var uri string
 	if readOnly {
 		if _, err := os.Stat(path); err != nil {
 			return nil, err
 		}
-	} else if err := fsutil.EnsurePrivateDir(filepath.Dir(path)); err != nil {
-		return nil, fmt.Errorf("create db directory: %w", err)
+		uri = sqliteutil.ReadOnlyURI(path, true)
+	} else {
+		if err := fsutil.EnsurePrivateDir(filepath.Dir(path)); err != nil {
+			return nil, fmt.Errorf("create db directory: %w", err)
+		}
+		uri = sqliteutil.FileURI(path, "_foreign_keys=on&_busy_timeout=5000")
 	}
-
-	db, err := sql.Open("sqlite3", sqliteURI(path, readOnly))
+	db, err := sql.Open("sqlite3", uri)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
@@ -85,26 +100,6 @@ func (d *DB) validateReadable() error {
 func (d *DB) hasTable(name string) bool {
 	ok, err := d.tableExists(name)
 	return err == nil && ok
-}
-
-func sqliteURI(path string, readOnly bool) string {
-	params := "_foreign_keys=on&_busy_timeout=5000"
-	if readOnly {
-		params += "&mode=ro&_query_only=1&readonly_shm=1"
-		if !sqliteSidecarsExist(path) {
-			params += "&immutable=1"
-		}
-	}
-	return sqliteutil.FileURI(path, params)
-}
-
-func sqliteSidecarsExist(path string) bool {
-	for _, suffix := range []string{"-journal", "-wal", "-shm"} {
-		if _, err := os.Stat(path + suffix); err == nil {
-			return true
-		}
-	}
-	return false
 }
 
 func (d *DB) Close() error {

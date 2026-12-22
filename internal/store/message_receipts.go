@@ -38,22 +38,47 @@ func (d *DB) UpsertMessageReceipt(chatJID, msgID, recipientJID, status string, t
 	return err
 }
 
-// MessageReceiptCounts is how many recipients have reached each state.
-type MessageReceiptCounts struct {
-	Delivered int
-	Read      int
+// MessageReceipt is the furthest state one recipient reported for a message.
+type MessageReceipt struct {
+	RecipientJID  string
+	RecipientName string `json:",omitempty"`
+	Status        string
+	Timestamp     time.Time
 }
 
-// MessageReceipts reports the counts for one message, for callers that hold a
-// message without its list columns.
-func (d *DB) MessageReceipts(chatJID, msgID string) (MessageReceiptCounts, error) {
-	var counts MessageReceiptCounts
-	err := d.sql.QueryRowContext(storeCtx(), `
-		SELECT COUNT(*), COALESCE(SUM(CASE WHEN status IN ('read','played') THEN 1 ELSE 0 END), 0)
-		FROM message_receipts WHERE chat_jid = ? AND msg_id = ?
-	`, strings.TrimSpace(chatJID), strings.TrimSpace(msgID)).Scan(&counts.Delivered, &counts.Read)
-	if err != nil {
-		return MessageReceiptCounts{}, err
+type ReceiptSummary struct {
+	Delivered  int
+	Read       int
+	Recipients []MessageReceipt
+}
+
+// Compute counts from the same snapshot as the individual reports.
+func (d *DB) MessageReceipts(chatJID, msgID string) (ReceiptSummary, error) {
+	var result ReceiptSummary
+	if !d.receiptsEnabled {
+		return result, nil
 	}
-	return counts, nil
+	rows, err := d.readQuery().Query(`
+  SELECT recipient_jid, status, ts
+  FROM message_receipts WHERE chat_jid = ? AND msg_id = ?
+  ORDER BY ts, recipient_jid
+ `, strings.TrimSpace(chatJID), strings.TrimSpace(msgID))
+	if err != nil {
+		return result, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r MessageReceipt
+		var ts int64
+		if err := rows.Scan(&r.RecipientJID, &r.Status, &ts); err != nil {
+			return ReceiptSummary{}, err
+		}
+		r.Timestamp = fromUnix(ts)
+		result.Recipients = append(result.Recipients, r)
+		if r.Status == "read" || r.Status == "played" {
+			result.Read++
+		}
+	}
+	result.Delivered = len(result.Recipients)
+	return result, rows.Err()
 }

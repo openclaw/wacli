@@ -3,244 +3,109 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 )
 
-func TestDeleteChat(t *testing.T) {
-	db := openTestDB(t)
-
-	now := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-	if err := db.UpsertChat("123@s.whatsapp.net", "dm", "Alice", now); err != nil {
-		t.Fatalf("UpsertChat: %v", err)
+func seedChatMessage(t *testing.T, db *DB, jid, kind string, at time.Time) {
+	t.Helper()
+	if err := db.UpsertChat(jid, kind, "Chat", at); err != nil {
+		t.Fatal(err)
 	}
-
 	if err := db.UpsertMessage(UpsertMessageParams{
-		ChatJID:   "123@s.whatsapp.net",
-		MsgID:     "msg1",
-		Timestamp: now,
-		Text:      "hello",
+		ChatJID: jid, MsgID: "msg1", Timestamp: at, Text: "hello",
 	}); err != nil {
-		t.Fatalf("UpsertMessage: %v", err)
+		t.Fatal(err)
 	}
+}
+
+func seedCleanupChat(t *testing.T, db *DB, jid, kind, sender string, at time.Time) {
+	t.Helper()
+	seedChatMessage(t, db, jid, kind, at)
 	if err := db.SetStarred(SetStarredParams{
-		ChatJID:   "123@s.whatsapp.net",
-		MsgID:     "msg1",
-		SenderJID: "123@s.whatsapp.net",
-		Starred:   true,
-		StarredAt: now,
+		ChatJID: jid, MsgID: "msg1", SenderJID: sender, Starred: true, StarredAt: at,
 	}); err != nil {
-		t.Fatalf("SetStarred: %v", err)
+		t.Fatal(err)
 	}
 	if err := db.UpsertPoll(Poll{
-		ChatJID:   "123@s.whatsapp.net",
-		MsgID:     "poll1",
-		Question:  "Q?",
-		Options:   []string{"yes", "no"},
-		CreatedAt: now,
+		ChatJID: jid, MsgID: "poll1", Question: "Lunch?", Options: []string{"yes", "no"}, CreatedAt: at,
 	}); err != nil {
-		t.Fatalf("UpsertPoll: %v", err)
+		t.Fatal(err)
 	}
 	if err := db.UpsertPollVote(PollVote{
-		ChatJID:   "123@s.whatsapp.net",
-		PollMsgID: "poll1",
-		VoterJID:  "voter@s.whatsapp.net",
-		VoteMsgID: "vote1",
-		Selected:  []string{"yes"},
-		VotedAt:   now,
+		ChatJID: jid, PollMsgID: "poll1", VoterJID: "voter@s.whatsapp.net",
+		VoteMsgID: "vote1", Selected: []string{"yes"}, VotedAt: at,
 	}); err != nil {
-		t.Fatalf("UpsertPollVote: %v", err)
+		t.Fatal(err)
 	}
+	checkCleanupRows(t, db, jid, 1)
+}
 
-	msgCount, err := db.CountChatMessages("123@s.whatsapp.net")
-	if err != nil {
-		t.Fatalf("CountChatMessages: %v", err)
+func checkCleanupRows(t *testing.T, db *DB, jid string, want int) {
+	t.Helper()
+	if got, err := db.CountChatMessages(jid); err != nil || got != int64(want) {
+		t.Fatalf("CountChatMessages(%s) = %d, %v, want %d", jid, got, err, want)
 	}
-	if msgCount != 1 {
-		t.Fatalf("expected 1 message, got %d", msgCount)
+	for _, table := range []string{"starred", "polls", "poll_votes"} {
+		if got := countRows(t, db.sql, "SELECT COUNT(*) FROM "+table+" WHERE chat_jid = ?", jid); got != want {
+			t.Errorf("%s has %d rows in %s, want %d", jid, got, table, want)
+		}
 	}
+}
 
-	if err := db.DeleteChat("123@s.whatsapp.net"); err != nil {
-		t.Fatalf("DeleteChat: %v", err)
+func checkChatDeleted(t *testing.T, db *DB, jid string) {
+	t.Helper()
+	if _, err := db.GetChat(jid); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("GetChat(%s) after deletion = %v, want sql.ErrNoRows", jid, err)
 	}
+	checkCleanupRows(t, db, jid, 0)
+}
 
-	_, err = db.GetChat("123@s.whatsapp.net")
-	if err == nil {
-		t.Fatal("expected error after delete, got nil")
+func TestDeleteChat(t *testing.T) {
+	db := openTestDB(t)
+	const jid = "123@s.whatsapp.net"
+	seedCleanupChat(t, db, jid, "dm", jid, time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC))
+	if err := db.DeleteChat(jid); err != nil {
+		t.Fatal(err)
 	}
-
-	msgCount, err = db.CountChatMessages("123@s.whatsapp.net")
-	if err != nil {
-		t.Fatalf("CountChatMessages after delete: %v", err)
-	}
-	if msgCount != 0 {
-		t.Fatalf("expected 0 messages after delete, got %d", msgCount)
-	}
-	if got := countRows(t, db.sql, "SELECT COUNT(*) FROM polls WHERE chat_jid = ?", "123@s.whatsapp.net"); got != 0 {
-		t.Fatalf("expected polls deleted, got %d", got)
-	}
-	if got := countRows(t, db.sql, "SELECT COUNT(*) FROM poll_votes WHERE chat_jid = ?", "123@s.whatsapp.net"); got != 0 {
-		t.Fatalf("expected poll votes deleted, got %d", got)
-	}
-	if got := countRows(t, db.sql, "SELECT COUNT(*) FROM starred WHERE chat_jid = ?", "123@s.whatsapp.net"); got != 0 {
-		t.Fatalf("expected starred rows deleted, got %d", got)
-	}
+	checkChatDeleted(t, db, jid)
 }
 
 func TestDeleteChatsOlderThan(t *testing.T) {
 	db := openTestDB(t)
-
+	const old, recent = "old@s.whatsapp.net", "recent@s.whatsapp.net"
 	now := time.Now().UTC()
-	old := now.AddDate(0, 0, -200)
-	recent := now.AddDate(0, 0, -30)
-
-	if err := db.UpsertChat("old@s.whatsapp.net", "dm", "Old", old); err != nil {
-		t.Fatalf("UpsertChat old: %v", err)
-	}
-	if err := db.UpsertChat("recent@s.whatsapp.net", "dm", "Recent", recent); err != nil {
-		t.Fatalf("UpsertChat recent: %v", err)
-	}
-
-	if err := db.UpsertMessage(UpsertMessageParams{
-		ChatJID:   "old@s.whatsapp.net",
-		MsgID:     "msg1",
-		Timestamp: old,
-		Text:      "old message",
-	}); err != nil {
-		t.Fatalf("UpsertMessage old: %v", err)
-	}
-	if err := db.UpsertMessage(UpsertMessageParams{
-		ChatJID:   "recent@s.whatsapp.net",
-		MsgID:     "msg2",
-		Timestamp: recent,
-		Text:      "recent message",
-	}); err != nil {
-		t.Fatalf("UpsertMessage recent: %v", err)
-	}
-	if err := db.SetStarred(SetStarredParams{
-		ChatJID:   "old@s.whatsapp.net",
-		MsgID:     "msg1",
-		SenderJID: "old@s.whatsapp.net",
-		Starred:   true,
-		StarredAt: old,
-	}); err != nil {
-		t.Fatalf("SetStarred old: %v", err)
-	}
-	if err := db.SetStarred(SetStarredParams{
-		ChatJID:   "recent@s.whatsapp.net",
-		MsgID:     "msg2",
-		SenderJID: "recent@s.whatsapp.net",
-		Starred:   true,
-		StarredAt: recent,
-	}); err != nil {
-		t.Fatalf("SetStarred recent: %v", err)
-	}
-	if err := db.UpsertPoll(Poll{
-		ChatJID:   "old@s.whatsapp.net",
-		MsgID:     "old-poll",
-		Question:  "Old?",
-		Options:   []string{"yes", "no"},
-		CreatedAt: old,
-	}); err != nil {
-		t.Fatalf("UpsertPoll old: %v", err)
-	}
-	if err := db.UpsertPollVote(PollVote{
-		ChatJID:   "old@s.whatsapp.net",
-		PollMsgID: "old-poll",
-		VoterJID:  "voter@s.whatsapp.net",
-		VoteMsgID: "old-vote",
-		Selected:  []string{"yes"},
-		VotedAt:   old,
-	}); err != nil {
-		t.Fatalf("UpsertPollVote old: %v", err)
-	}
-	if err := db.UpsertPoll(Poll{
-		ChatJID:   "recent@s.whatsapp.net",
-		MsgID:     "recent-poll",
-		Question:  "Recent?",
-		Options:   []string{"yes", "no"},
-		CreatedAt: recent,
-	}); err != nil {
-		t.Fatalf("UpsertPoll recent: %v", err)
-	}
+	seedCleanupChat(t, db, old, "dm", old, now.AddDate(0, 0, -200))
+	seedCleanupChat(t, db, recent, "dm", recent, now.AddDate(0, 0, -30))
 
 	deleted, err := db.DeleteChatsOlderThan(180)
-	if err != nil {
-		t.Fatalf("DeleteChatsOlderThan: %v", err)
+	if err != nil || deleted != 1 {
+		t.Fatalf("DeleteChatsOlderThan = %d, %v, want 1", deleted, err)
 	}
-	if deleted != 1 {
-		t.Fatalf("expected 1 deleted, got %d", deleted)
+	checkChatDeleted(t, db, old)
+	if c, err := db.GetChat(recent); err != nil || c.JID != recent {
+		t.Fatalf("GetChat(%s) = %v, %v", recent, c, err)
 	}
-
-	_, err = db.GetChat("old@s.whatsapp.net")
-	if err == nil {
-		t.Fatal("expected old chat to be deleted")
-	}
-
-	c, err := db.GetChat("recent@s.whatsapp.net")
-	if err != nil {
-		t.Fatalf("GetChat recent: %v", err)
-	}
-	if c.JID != "recent@s.whatsapp.net" {
-		t.Fatalf("expected recent chat to survive, got %s", c.JID)
-	}
-	if got := countRows(t, db.sql, "SELECT COUNT(*) FROM polls WHERE chat_jid = ?", "old@s.whatsapp.net"); got != 0 {
-		t.Fatalf("expected old polls deleted, got %d", got)
-	}
-	if got := countRows(t, db.sql, "SELECT COUNT(*) FROM poll_votes WHERE chat_jid = ?", "old@s.whatsapp.net"); got != 0 {
-		t.Fatalf("expected old poll votes deleted, got %d", got)
-	}
-	if got := countRows(t, db.sql, "SELECT COUNT(*) FROM polls WHERE chat_jid = ?", "recent@s.whatsapp.net"); got != 1 {
-		t.Fatalf("expected recent poll to survive, got %d", got)
-	}
-	if got := countRows(t, db.sql, "SELECT COUNT(*) FROM starred WHERE chat_jid = ?", "old@s.whatsapp.net"); got != 0 {
-		t.Fatalf("expected old starred rows deleted, got %d", got)
-	}
-	if got := countRows(t, db.sql, "SELECT COUNT(*) FROM starred WHERE chat_jid = ?", "recent@s.whatsapp.net"); got != 1 {
-		t.Fatalf("expected recent starred row to survive, got %d", got)
-	}
+	checkCleanupRows(t, db, recent, 1)
 }
 
 func TestListChatsOlderThan(t *testing.T) {
 	db := openTestDB(t)
-
 	now := time.Now().UTC()
-	old := now.AddDate(0, 0, -200)
-	recent := now.AddDate(0, 0, -30)
+	seedChatMessage(t, db, "old@s.whatsapp.net", "dm", now.AddDate(0, 0, -200))
+	seedChatMessage(t, db, "recent@s.whatsapp.net", "dm", now.AddDate(0, 0, -30))
 
-	if err := db.UpsertChat("old@s.whatsapp.net", "dm", "Old", old); err != nil {
-		t.Fatalf("UpsertChat old: %v", err)
+	if err := db.SetChatUnreadCount("old@s.whatsapp.net", 4); err != nil {
+		t.Fatal(err)
 	}
-	if err := db.UpsertChat("recent@s.whatsapp.net", "dm", "Recent", recent); err != nil {
-		t.Fatalf("UpsertChat recent: %v", err)
-	}
-
-	if err := db.UpsertMessage(UpsertMessageParams{
-		ChatJID:   "old@s.whatsapp.net",
-		MsgID:     "msg1",
-		Timestamp: old,
-		Text:      "old message",
-	}); err != nil {
-		t.Fatalf("UpsertMessage old: %v", err)
-	}
-	if err := db.UpsertMessage(UpsertMessageParams{
-		ChatJID:   "recent@s.whatsapp.net",
-		MsgID:     "msg2",
-		Timestamp: recent,
-		Text:      "recent message",
-	}); err != nil {
-		t.Fatalf("UpsertMessage recent: %v", err)
-	}
-
 	chats, err := db.ListChatsOlderThan(180)
-	if err != nil {
-		t.Fatalf("ListChatsOlderThan: %v", err)
+	if err != nil || len(chats) != 1 || chats[0].JID != "old@s.whatsapp.net" {
+		t.Fatalf("ListChatsOlderThan = %v, %v, want only the old chat", chats, err)
 	}
-	if len(chats) != 1 {
-		t.Fatalf("expected 1 chat, got %d", len(chats))
-	}
-	if chats[0].JID != "old@s.whatsapp.net" {
-		t.Fatalf("expected old chat, got %s", chats[0].JID)
+	want, err := db.GetChat("old@s.whatsapp.net")
+	if err != nil || chats[0] != want {
+		t.Fatalf("old chat = %+v, GetChat = %+v, %v", chats[0], want, err)
 	}
 }
 
@@ -291,78 +156,23 @@ func TestDeleteGroup(t *testing.T) {
 
 func TestDeleteGroupLocalDataDeletesGroupChatAndMessages(t *testing.T) {
 	db := openTestDB(t)
-
+	const jid = "12345@g.us"
 	now := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-	if err := db.UpsertGroup("12345@g.us", "Test Group", "owner@s.whatsapp.net", now); err != nil {
-		t.Fatalf("UpsertGroup: %v", err)
+	if err := db.UpsertGroup(jid, "Test Group", "owner@s.whatsapp.net", now); err != nil {
+		t.Fatal(err)
 	}
-	if err := db.UpsertChat("12345@g.us", "group", "Test Group", now); err != nil {
-		t.Fatalf("UpsertChat: %v", err)
+	seedCleanupChat(t, db, jid, "group", "sender@s.whatsapp.net", now)
+	if err := db.DeleteGroupLocalData(jid); err != nil {
+		t.Fatal(err)
 	}
-	if err := db.UpsertMessage(UpsertMessageParams{
-		ChatJID:   "12345@g.us",
-		MsgID:     "msg1",
-		Timestamp: now,
-		Text:      "hello",
-	}); err != nil {
-		t.Fatalf("UpsertMessage: %v", err)
+	if groups, err := db.ListGroups("", 10); err != nil || len(groups) != 0 {
+		t.Fatalf("ListGroups after deletion = %v, %v, want no groups", groups, err)
 	}
-	if err := db.SetStarred(SetStarredParams{
-		ChatJID:   "12345@g.us",
-		MsgID:     "msg1",
-		SenderJID: "sender@s.whatsapp.net",
-		Starred:   true,
-		StarredAt: now,
-	}); err != nil {
-		t.Fatalf("SetStarred: %v", err)
-	}
-	if err := db.UpsertPoll(Poll{
-		ChatJID:   "12345@g.us",
-		MsgID:     "poll1",
-		Question:  "Lunch?",
-		Options:   []string{"yes", "no"},
-		CreatedAt: now,
-	}); err != nil {
-		t.Fatalf("UpsertPoll: %v", err)
-	}
-	if err := db.UpsertPollVote(PollVote{
-		ChatJID:   "12345@g.us",
-		PollMsgID: "poll1",
-		VoterJID:  "voter@s.whatsapp.net",
-		VoteMsgID: "vote1",
-		Selected:  []string{"yes"},
-		VotedAt:   now,
-	}); err != nil {
-		t.Fatalf("UpsertPollVote: %v", err)
-	}
-
-	if err := db.DeleteGroupLocalData("12345@g.us"); err != nil {
-		t.Fatalf("DeleteGroupLocalData: %v", err)
-	}
-	if groups, err := db.ListGroups("", 10); err != nil {
-		t.Fatalf("ListGroups: %v", err)
-	} else if len(groups) != 0 {
-		t.Fatalf("expected group deleted, got %#v", groups)
-	}
-	if _, err := db.GetChat("12345@g.us"); err == nil {
-		t.Fatalf("expected chat to be deleted")
-	}
-	if got := countRows(t, db.sql, `SELECT COUNT(1) FROM messages WHERE chat_jid = ?`, "12345@g.us"); got != 0 {
-		t.Fatalf("expected messages deleted, got %d", got)
-	}
-	if got := countRows(t, db.sql, `SELECT COUNT(1) FROM polls WHERE chat_jid = ?`, "12345@g.us"); got != 0 {
-		t.Fatalf("expected polls deleted, got %d", got)
-	}
-	if got := countRows(t, db.sql, `SELECT COUNT(1) FROM poll_votes WHERE chat_jid = ?`, "12345@g.us"); got != 0 {
-		t.Fatalf("expected poll votes deleted, got %d", got)
-	}
-	if got := countRows(t, db.sql, `SELECT COUNT(1) FROM starred WHERE chat_jid = ?`, "12345@g.us"); got != 0 {
-		t.Fatalf("expected starred rows deleted, got %d", got)
-	}
+	checkChatDeleted(t, db, jid)
 }
 
-func TestListLeftGroups(t *testing.T) {
-	db := openTestDB(t)
+func seedLeftAndActiveGroups(t *testing.T, db *DB) {
+	t.Helper()
 
 	created := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	leftAt := time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC)
@@ -377,6 +187,11 @@ func TestListLeftGroups(t *testing.T) {
 	if err := db.MarkGroupLeft("left@g.us", leftAt); err != nil {
 		t.Fatalf("MarkGroupLeft: %v", err)
 	}
+}
+
+func TestListLeftGroups(t *testing.T) {
+	db := openTestDB(t)
+	seedLeftAndActiveGroups(t, db)
 
 	leftGroups, err := db.ListLeftGroups()
 	if err != nil {
@@ -392,20 +207,7 @@ func TestListLeftGroups(t *testing.T) {
 
 func TestDeleteLeftGroups(t *testing.T) {
 	db := openTestDB(t)
-
-	created := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-	leftAt := time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC)
-
-	if err := db.UpsertGroup("active@g.us", "Active Group", "owner@s.whatsapp.net", created); err != nil {
-		t.Fatalf("UpsertGroup active: %v", err)
-	}
-	if err := db.UpsertGroup("left@g.us", "Left Group", "owner@s.whatsapp.net", created); err != nil {
-		t.Fatalf("UpsertGroup left: %v", err)
-	}
-
-	if err := db.MarkGroupLeft("left@g.us", leftAt); err != nil {
-		t.Fatalf("MarkGroupLeft: %v", err)
-	}
+	seedLeftAndActiveGroups(t, db)
 
 	deleted, err := db.DeleteLeftGroups()
 	if err != nil {
@@ -506,54 +308,34 @@ func TestListPrunableGroupsHonorsAgeAndIncludeActive(t *testing.T) {
 		t.Fatalf("UpsertChat recent active: %v", err)
 	}
 
-	leftOnly, err := db.ListPrunableGroups(180, false)
-	if err != nil {
-		t.Fatalf("ListPrunableGroups left only: %v", err)
-	}
-	if got, want := groupJIDs(leftOnly), []string{"old-left@g.us"}; !sameStrings(got, want) {
-		t.Fatalf("left-only targets = %#v, want %#v", got, want)
-	}
-
-	withActive, err := db.ListPrunableGroups(180, true)
-	if err != nil {
-		t.Fatalf("ListPrunableGroups include active: %v", err)
-	}
-	if got, want := groupJIDs(withActive), []string{"old-left@g.us", "old-active@g.us"}; !sameStrings(got, want) {
-		t.Fatalf("include-active targets = %#v, want %#v", got, want)
-	}
-
-	allLeft, err := db.ListPrunableGroups(0, false)
-	if err != nil {
-		t.Fatalf("ListPrunableGroups all left: %v", err)
-	}
-	if got, want := groupJIDs(allLeft), []string{"old-left@g.us", "recent-left@g.us"}; !sameStrings(got, want) {
-		t.Fatalf("all-left targets = %#v, want %#v", got, want)
-	}
-}
-
-func groupJIDs(groups []Group) []string {
-	out := make([]string, 0, len(groups))
-	for _, g := range groups {
-		out = append(out, g.JID)
-	}
-	return out
-}
-
-func sameStrings(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	seen := make(map[string]int, len(a))
-	for _, s := range a {
-		seen[s]++
-	}
-	for _, s := range b {
-		seen[s]--
-		if seen[s] < 0 {
-			return false
+	for _, tc := range []struct {
+		days          int
+		includeActive bool
+		want          []string
+	}{
+		{180, false, []string{"old-left@g.us"}},
+		{180, true, []string{"old-active@g.us", "old-left@g.us"}},
+		{0, false, []string{"old-left@g.us", "recent-left@g.us"}},
+	} {
+		groups, err := db.ListPrunableGroups(tc.days, tc.includeActive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make([]string, len(groups))
+		for i, g := range groups {
+			got[i] = g.JID
+			if g.OwnerJID != "owner@s.whatsapp.net" || g.CreatedAt.Unix() != created.Unix() {
+				t.Errorf("lost group metadata: %+v", g)
+			}
+			if g.JID == "old-left@g.us" && g.LeftAt.Unix() != oldLeft.Unix() {
+				t.Errorf("left time = %v, want %v", g.LeftAt, oldLeft)
+			}
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("ListPrunableGroups(%d, %t) = %v, want %v", tc.days, tc.includeActive, got, tc.want)
 		}
 	}
-	return true
 }
 
 func TestDeleteChatsOlderThanDropsMessageLocations(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 
+	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 )
@@ -35,6 +36,9 @@ type ContactStoreJournal struct {
 	// contact writes (see AppStateStore).
 	cursorWrites map[string]uint64
 	lastCursor   map[string]uint64
+	lowVersion   uint64
+	lowMinimum   uint64
+	lowSeen      bool
 }
 
 // NewContactStoreJournal wraps inner. Every other ContactStore method passes
@@ -133,18 +137,75 @@ func (j *ContactStoreJournal) AppStateStore(inner store.AppStateStore) store.App
 
 type journaledAppStateStore struct {
 	store.AppStateStore
-	journal *ContactStoreJournal
+	journal   *ContactStoreJournal
+	lowCursor sync.Mutex
+}
+
+// RegularLowBounds gives the range of all cursor writes in this session.
+// The SDK writes before dispatch. Even with overlapping dispatches the
+// minimum can therefore prove a change supersedes a previous run's failure.
+func (j *ContactStoreJournal) RegularLowBounds() (uint64, uint64) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.lowMinimum, j.lowVersion
+}
+
+// RegularLowFetch observes the cursor of this exact SDK fetch. A separate
+// preliminary read can race a phone recovery while the SDK waits for its lock.
+type RegularLowFetch struct {
+	Reserve func()
+	Version uint64
+}
+
+type regularLowFetchKey struct{}
+
+func (f *RegularLowFetch) Context(ctx context.Context) context.Context {
+	return context.WithValue(ctx, regularLowFetchKey{}, f)
+}
+
+func (s *journaledAppStateStore) GetAppStateVersion(ctx context.Context, name string) (uint64, [128]byte, error) {
+	if name != string(appstate.WAPatchRegularLow) {
+		return s.AppStateStore.GetAppStateVersion(ctx, name)
+	}
+	s.lowCursor.Lock()
+	defer s.lowCursor.Unlock()
+	v, h, err := s.AppStateStore.GetAppStateVersion(ctx, name)
+	if fetch, _ := ctx.Value(regularLowFetchKey{}).(*RegularLowFetch); fetch != nil && err == nil {
+		fetch.Version = v
+		fetch.Reserve()
+	}
+	return v, h, err
 }
 
 func (s *journaledAppStateStore) PutAppStateVersion(ctx context.Context, name string, version uint64, hash [128]byte) error {
+	if name == string(appstate.WAPatchRegularLow) {
+		s.lowCursor.Lock()
+		defer s.lowCursor.Unlock()
+	}
 	err := s.AppStateStore.PutAppStateVersion(ctx, name, version, hash)
+	if fetch, _ := ctx.Value(regularLowFetchKey{}).(*RegularLowFetch); fetch != nil && err == nil && name == string(appstate.WAPatchRegularLow) {
+		fetch.Version = version
+	}
 	if err == nil {
+		if name == string(appstate.WAPatchRegularLow) {
+			s.journal.mu.Lock()
+			if !s.journal.lowSeen || version < s.journal.lowMinimum {
+				s.journal.lowMinimum = version
+				s.journal.lowSeen = true
+			}
+			s.journal.lowVersion = max(s.journal.lowVersion, version)
+			s.journal.mu.Unlock()
+		}
 		s.journal.NoteCursorWrite(name)
 	}
 	return err
 }
 
 func (s *journaledAppStateStore) DeleteAppStateVersion(ctx context.Context, name string) error {
+	if name == string(appstate.WAPatchRegularLow) {
+		s.lowCursor.Lock()
+		defer s.lowCursor.Unlock()
+	}
 	err := s.AppStateStore.DeleteAppStateVersion(ctx, name)
 	if err == nil {
 		s.journal.NoteCursorWrite(name)

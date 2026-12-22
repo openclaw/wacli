@@ -2,7 +2,7 @@
 
 Read when: listing, searching, exporting, showing, inspecting local message context, or mutating stored messages.
 
-Most `wacli messages` commands read from the local store. `messages edit`, `messages delete`, `messages revoke`, and `messages forward` are remote WhatsApp mutations and require an authenticated, writable store.
+Most `wacli messages` commands read from the local store. `messages edit`, `messages pin`, `messages delete`, `messages revoke`, and `messages forward` are remote WhatsApp mutations and require an authenticated, writable store.
 WhatsApp status broadcasts are stored separately in `status_messages`; they are not returned by `messages list`, `messages search`, or `messages export`.
 
 ## Commands
@@ -15,10 +15,11 @@ wacli messages export [--chat JID] [--limit N] [--after DATE] [--before DATE] [-
 wacli messages show --chat JID --id MSG_ID
 wacli messages context --chat JID --id MSG_ID [--before N] [--after N]
 wacli messages edit --chat JID --id MSG_ID --message TEXT [--mention USER] [--post-send-wait 2s]
-wacli messages delete --chat JID --id MSG_ID [--for-me] [--delete-media] [--post-send-wait 2s]
+wacli messages pin --chat JID --id MSG_ID [--for 24h|7d|30d] [--unpin] [--post-send-wait 2s]
+wacli messages delete --chat JID --id MSG_ID [--sender JID | --for-me [--delete-media]] [--post-send-wait 2s]
 wacli messages purge --chat JID --id MSG_ID [--dry-run] [--confirm]
-wacli messages revoke --chat JID --id MSG_ID [--post-send-wait 2s]
-wacli messages forward --chat JID --id MSG_ID --to RECIPIENT [--pick N] [--post-send-wait 2s]
+wacli messages revoke --chat JID --id MSG_ID [--sender JID] [--post-send-wait 2s]
+wacli messages forward --chat JID --id MSG_ID --to RECIPIENT [--caption TEXT] [--pick N] [--post-send-wait 2s]
 ```
 
 ## Pagination and freshness
@@ -137,6 +138,9 @@ wacli --read-only --json messages list --sender "Ada" --limit 100
 - `--type` accepts `text`, `image`, `video`, `audio`, or `document`. Round video notes are stored as `video`.
 - Shared WhatsApp contact cards are stored as searchable text with contact names and phone numbers when WhatsApp includes a vCard payload, including iPhone cards that group properties as `item1.TEL` and `item1.FN`.
 - Rich responses (including Meta AI text replies) retain visible text from the unified response, with legacy submessages as a fallback. Thinking-status and internal metadata text are excluded. Existing placeholders need message re-delivery or history re-ingestion; this does not change edit identity or protocol-event retention.
+- HD photo and video uploads remain separate rows. Once a matching standard copy from the same sender is present in the chat, the HD row and new webhooks carry `ParentMsgID` and `AssociationType` (`HD_IMAGE_DUAL_UPLOAD` or `HD_VIDEO_DUAL_UPLOAD`). Resolve the parent within the same chat. Older rows need redelivery to acquire the link.
+- Shared group history bundles appear as `group-history` media. Use `media download --chat JID --id MSG_ID` to save the bundle. The companion notice has no attachment. Downloading a bundle does not import the messages it contains.
+- Encrypted announcement replies use the original message secret when available. The reply keeps its own identity and references the announcement. If the secret is missing or decoding fails, the unreadable diagnostic records `encCommentMessage:missing_secret` or `encCommentMessage:decrypt_failed` without payload content.
 - Associated-child and group-status-mention wrappers retain their inner text, media, and reply context. Group invitations expose their caption, with the group name as a fallback. These parser fixes apply on re-ingestion; they cannot recover absent payloads or missing decryption keys.
 - History sync unwraps disappearing-message, view-once, and document-with-caption envelopes the same way live messages are unwrapped, so their text, media, and reply context are stored instead of `(message)`.
 - Business templates, interactive messages, and legacy button messages retain document, image, and video header attachments alongside their body text and buttons. These attachments use the normal media download and backfill commands. Previously stored text-only rows need message re-delivery or history re-ingestion to recover missing attachment metadata; the original payload is not retained locally.
@@ -152,7 +156,7 @@ Malformed receipt entries are skipped while valid entries in the same batch are 
 
 Some group receipts arrive without naming the message they report on. They are skipped with a single `message_receipt_unattributed` warning per sync and do not hold back freshness: no message can be identified from those entries. Malformed chat or sender identities and storage errors still suppress freshness.
 
-`messages show` reports the same two counts, and an identity migration from a `@lid` chat to its phone number carries the reports with their messages, counting a recipient that reported under both identities once.
+`messages show` reports the same two counts plus `Receipts`: each recipient's name, JID, furthest state (`delivered`, `read` or `played`) and when they reported it, so you can see who in a group has read a message. A member with no row has reported nothing yet. An identity migration from a `@lid` chat to its phone number carries the reports with their messages, counting a recipient that reported under both identities once.
 
 Only reports that arrive while `sync` is connected are kept: WhatsApp announces each one once and does not repeat it. Messages sent before a store started keeping them, or while nothing was connected, stay at zero on both counts, which means "sent, nothing reported" rather than "not delivered". Your own notes chat receives no report at all, since the only recipient is the account itself. Reports about incoming messages are not kept: they say nothing about your own.
 
@@ -181,11 +185,17 @@ JSON adds `quoted_sender_name` and `quoted_text` to replies. Both are looked up 
 
 ## Edit and Delete
 
+- Incoming edits and revokes apply to the original message in its conversation. Sync keeps messages from other people marked as incoming. This change leaves rows misfiled by older versions untouched.
 - `messages edit` updates one of your own recent sent text messages. WhatsApp only accepts edits inside its current edit window. An edit replaces the whole message, so pass each person to keep tagged with repeatable `--mention USER`, as with `send text`; without it, an `@number` in the new text shows as plain text. A running `sync --follow` from before `--mention` refuses such an edit and sends nothing; restart sync after upgrading.
+- `messages forward` preserves the original caption by default. Use `--caption "New caption"` to replace it or `--caption ""` to remove it from an image, video, GIF or document. The forward reuses the attachment and keeps the forwarding marker. Text, audio and sticker forwards reject this option.
+- `messages pin` pins a stored message, yours or someone else's, at the top of its chat for everyone, as WhatsApp's own Pin does. `--for` sets how long it stays pinned (24h, 7d or 30d, default 7d), and `--unpin` removes the pin. In a group where only admins can edit group info, only an admin can pin. A running `sync --follow` from before `messages pin` refuses the request and sends nothing; restart sync after upgrading.
 - `messages delete` revokes one of your own sent messages for everyone. `messages revoke` is the explicit form of the same delete-for-everyone operation.
+- In groups where you are an admin, `delete` and `revoke` can also remove another member's message for everyone. By default, wacli uses the stored sender. Pass `--sender JID` (phone number, `@s.whatsapp.net`, or `@lid`) to supply the original sender or a verified alias. The revoke keeps the stored participant when you supply an alias. A conflicting sender is rejected. If the sender is missing locally, wacli sends the request but leaves the local row unchanged until sync confirms the deletion. Only `revoke` can target a message missing from the local store. Use `--sender` only in groups and only for deletion for everyone. WhatsApp checks your admin rights when it receives the revoke.
+- When `sync --follow` holds the lock, both commands can delete a stored message for everyone, including as a group admin. Use the full, case-sensitive ID. The command resolves the chat before queueing. Sync rechecks the stored chat, phone-number/LID mapping, sender and message ID before it sends. Ambiguous or changed targets are refused. Group admin delegation requires a stored sender, even with `--sender`. Stop sync first for `--for-me`, to supply a missing sender, or to revoke a message missing from the store.
+- Delegated JSON results include `delegated: true`. If WhatsApp accepts the revoke but saving the local deletion fails, the result includes `store_warning`. Avoid repeating an accepted delete. If the outcome is unknown, check the chat before trying again.
 - `messages delete --for-me` removes a stored message only for your WhatsApp account using WhatsApp's `deleteMessageForMe` app-state patch; it can target messages sent by you or by others. `--delete-media` is only valid with `--for-me`.
 - `messages forward` forwards a stored text, image, video, GIF, audio, sticker, or document message to another recipient and marks the outgoing copy as forwarded. Media forwards require synced media metadata; reaction forwarding is not supported.
-- These commands look up the target in the local store first and honor `--read-only`/`WACLI_READONLY`. Delete-for-everyone and edit require a message sent by you.
+- These commands look up the target in the local store first and honor `--read-only`/`WACLI_READONLY`. You can only edit your own messages.
 - Deleted messages and WhatsApp delete-for-me events are kept as local tombstones with `deleted_at` and `deletion_reason`. Their original text, reply, interactive, and media metadata remains available to direct `messages show`, but tombstones stay hidden from normal list/search/starred/export results and FTS.
 - Sync, history, and backfill ingestion merge messages by chat JID and message ID. A message missing from any partial import is left unchanged, and a later live copy does not resurrect an existing tombstone.
 - `messages purge` is the deliberate payload-erasure path. It only accepts an already tombstoned row, removes downloaded local media, clears its retained `wacli.db` payload, and requires confirmation unless `--confirm` is passed. A minimal tombstone with `payload_purged_at` and a non-cascading purge-ledger key remain so later sync or history imports cannot restore the payload after chat cleanup.
@@ -211,12 +221,15 @@ wacli messages delete --chat 1234567890@s.whatsapp.net --id ABC123
 wacli messages delete --chat 1234567890@s.whatsapp.net --id ABC123 --for-me
 wacli messages purge --chat 1234567890@s.whatsapp.net --id ABC123 --dry-run
 wacli messages revoke --chat 1234567890@s.whatsapp.net --id ABC123
+wacli messages delete --chat 123456789-123345@g.us --id ABC123 --sender 1234567890@s.whatsapp.net
 wacli messages forward --chat 1234567890@s.whatsapp.net --id ABC123 --to "Family"
 ```
 
 Raw message text, captions, and explicit edits retain their original whitespace in stored records and JSON output. Human display text remains normalized. Content trimmed by an older version cannot be reconstructed from the local store alone.
 
 ## Unreadable-message diagnostics
+
+Newly imported history rows retain diagnostics without replacing a previous observation or renewing its retention window. The warning limit affects terminal output only.
 
 Newly observed unreadable events and unhandled payloads can add a `diagnostic`
 object to read-only message JSON: `kind`, `detail`, and `observed_at` (Unix

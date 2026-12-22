@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -10,22 +12,15 @@ import (
 	"go.mau.fi/whatsmeow/types"
 )
 
-// Storing a group message asked WhatsApp's servers for the group's info
-// twice, once for the chat name and once to refresh the stored group, and
-// rewrote every participant each time, so a history chunk of a few thousand
-// group messages spent minutes on round trips. The answer is now kept for a
-// while and stored once.
+// Reuse a roster across a history chunk. Membership changes invalidate
+// it immediately. A failed fetch should not block retries for as long.
 const (
-	// groupInfoReuse is how long a group's info is reused. A change to the
-	// group that this device is told about ends it early.
-	groupInfoReuse = 10 * time.Minute
-	// groupInfoFailureReuse is how long a failed lookup is reused: a group
-	// this account has left is not asked about for every message it has in
-	// the history, and a passing failure clears quickly.
+	groupInfoReuse        = 10 * time.Minute
 	groupInfoFailureReuse = time.Minute
 )
 
 type groupInfoAnswer struct {
+	request uint64
 	info    *types.GroupInfo
 	err     error
 	expires time.Time
@@ -42,8 +37,17 @@ func (a *groupInfoAnswer) finish() {
 }
 
 type groupInfoCache struct {
-	mu      sync.Mutex
-	answers map[types.JID]*groupInfoAnswer
+	mu       sync.Mutex
+	answers  map[types.JID]*groupInfoAnswer
+	sequence uint64
+	live     map[types.JID]*groupRefresh
+}
+
+// Invalidation drops the whole generation. A failed request never supersedes
+// a successful one, even when the requests finish out of order.
+type groupRefresh struct {
+	pending    int
+	successful uint64
 }
 
 // cachedGroupInfo shares concurrent lookups and discards answers invalidated
@@ -69,19 +73,41 @@ func (a *App) cachedGroupInfo(ctx context.Context, jid types.JID) (*types.GroupI
 				return info, unstored, err
 			}
 		}
-		ans := &groupInfoAnswer{ready: make(chan struct{})}
+		c.sequence++
+		ans := &groupInfoAnswer{request: c.sequence, ready: make(chan struct{})}
 		if c.answers == nil {
 			c.answers = make(map[types.JID]*groupInfoAnswer)
 		}
 		c.answers[jid] = ans
+		// An automatic refresh that starts after a live request can finish
+		// first. Put both answers on the same per-group clock.
+		refresh := c.live[jid]
 		c.mu.Unlock()
 
-		info, err := a.wa.GetGroupInfo(ctx, jid)
+		info, err := a.wa.GroupInfoSnapshot(ctx, jid)
 		if err != nil {
 			info = nil
 		}
 		c.mu.Lock()
 		if c.answers[jid] != ans {
+			ans.finish()
+			c.mu.Unlock()
+			if ctx.Err() != nil {
+				return nil, false, ctx.Err()
+			}
+			continue
+		}
+		if info != nil && info.JID != jid {
+			info, err = nil, fmt.Errorf("unexpected group info for %s", jid)
+		}
+		if info != nil && ctx.Err() == nil {
+			if err = a.wa.StoreGroupIdentities(ctx, info); err != nil {
+				info = nil
+			}
+		}
+		if ans.info != nil && (ctx.Err() != nil || info == nil) {
+			// An explicit refresh completed while this newer request was pending.
+			// Its successful answer remains usable when the pending request fails.
 			ans.finish()
 			c.mu.Unlock()
 			if ctx.Err() != nil {
@@ -99,7 +125,10 @@ func (a *App) cachedGroupInfo(ctx context.Context, jid types.JID) (*types.GroupI
 		if info == nil {
 			reuse = groupInfoFailureReuse
 		}
-		ans.info, ans.err, ans.expires = info, err, nowUTC().Add(reuse)
+		if info != nil && refresh != nil {
+			refresh.successful = max(refresh.successful, ans.request)
+		}
+		ans.info, ans.err, ans.expires, ans.stored = info, err, nowUTC().Add(reuse), false
 		ans.finish()
 		c.mu.Unlock()
 		return info, info != nil, err
@@ -128,7 +157,7 @@ func (a *App) storeGroupChat(ctx context.Context, pm wa.ParsedMessage) (string, 
 			ans = nil
 		}
 		name := a.keepStoredChatName(pm, groupChatName(pm.Chat, info, chatPushName(pm)))
-		err := a.upsertMessageChat(pm, name)
+		err := upsertMessageChat(a.db, pm, name)
 		if err == nil && ans != nil && info != nil && !ans.stored {
 			if a.storeGroupInfo(ctx, info) == nil {
 				ans.stored = true
@@ -139,9 +168,78 @@ func (a *App) storeGroupChat(ctx context.Context, pm wa.ParsedMessage) (string, 
 	}
 }
 
+// ErrGroupInfoSuperseded reports a live answer that was returned but not
+// stored: WhatsApp announced a change to the group while it was in flight, so
+// the stored copy may already be newer than this answer.
+var ErrGroupInfoSuperseded = errors.New("the group changed while its info was being fetched; the local copy was left to the newer update")
+
+// LiveGroupInfo is an explicit lookup's answer. StoreErr is set when the
+// answer was not stored; the answer itself is still live.
+type LiveGroupInfo struct {
+	Info     *types.GroupInfo
+	StoreErr error
+}
+
+// Explicit refreshes leave the cached answer available to message ingestion.
+func (a *App) LookupGroupInfoLive(ctx context.Context, jid types.JID) (LiveGroupInfo, error) {
+	c := &a.groupInfo
+	c.mu.Lock()
+	if c.live == nil {
+		c.live = make(map[types.JID]*groupRefresh)
+	}
+	batch := c.live[jid]
+	if batch == nil {
+		batch = &groupRefresh{}
+		c.live[jid] = batch
+	}
+	c.sequence++
+	batch.pending++
+	request := c.sequence
+	c.mu.Unlock()
+
+	info, err := a.wa.GroupInfoSnapshot(ctx, jid)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	current := c.live[jid] == batch
+	batch.pending--
+	if current && batch.pending == 0 {
+		delete(c.live, jid)
+	}
+	if err != nil {
+		return LiveGroupInfo{}, err
+	}
+	if info == nil || info.JID != jid {
+		return LiveGroupInfo{}, fmt.Errorf("group info not found for %s", jid)
+	}
+	if !current || request < batch.successful {
+		return LiveGroupInfo{Info: info, StoreErr: ErrGroupInfoSuperseded}, nil
+	}
+	batch.successful = request
+	// Commit mappings only for the accepted snapshot, before caching the
+	// roster or resolving participants in the local mirror.
+	if err := a.wa.StoreGroupIdentities(ctx, info); err != nil {
+		return LiveGroupInfo{Info: info, StoreErr: fmt.Errorf("save group identities: %w", err)}, nil
+	}
+	if c.answers == nil {
+		c.answers = make(map[types.JID]*groupInfoAnswer)
+	}
+	ans := c.answers[jid]
+	if ans == nil || ans.ready == nil || ans.request < request {
+		if ans != nil {
+			ans.finish()
+		}
+		ans = &groupInfoAnswer{request: request}
+		c.answers[jid] = ans
+	}
+	storeErr := a.storeGroupInfo(ctx, info)
+	ans.info, ans.expires, ans.stored = info, nowUTC().Add(groupInfoReuse), storeErr == nil
+	return LiveGroupInfo{Info: info, StoreErr: storeErr}, nil
+}
+
 func (a *App) forgetGroupInfo(jid types.JID) {
 	c := &a.groupInfo
 	c.mu.Lock()
+	delete(c.live, jid)
 	if ans := c.answers[jid]; ans != nil {
 		ans.finish()
 		delete(c.answers, jid)
@@ -156,6 +254,7 @@ func (a *App) forgetAllGroupInfo() {
 		ans.finish()
 	}
 	clear(c.answers)
+	clear(c.live)
 	c.mu.Unlock()
 }
 

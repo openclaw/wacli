@@ -15,6 +15,13 @@ import (
 	"go.mau.fi/whatsmeow/types"
 )
 
+func canonicalCLIJID(jid types.JID) types.JID {
+	if jid.Server == types.DefaultUserServer {
+		return jid.ToNonAD()
+	}
+	return jid
+}
+
 func messageChatJIDFilter(ctx context.Context, a *app.App, chat string) ([]string, error) {
 	chat = strings.TrimSpace(chat)
 	if chat == "" {
@@ -28,7 +35,7 @@ func messageChatJIDFilter(ctx context.Context, a *app.App, chat string) ([]strin
 	if err != nil {
 		return nil, err
 	}
-	jids := []types.JID{canonicalMessageFilterJID(jid)}
+	jids := []types.JID{canonicalCLIJID(jid)}
 	if _, err := os.Stat(filepath.Join(a.StoreDir(), "session.db")); err != nil {
 		return jidStrings(jids), nil
 	}
@@ -38,18 +45,11 @@ func messageChatJIDFilter(ctx context.Context, a *app.App, chat string) ([]strin
 	}
 	switch jid.Server {
 	case types.DefaultUserServer:
-		jids = append(jids, canonicalMessageFilterJID(resolver.ResolvePNToLID(ctx, jid)))
+		jids = append(jids, canonicalCLIJID(resolver.ResolvePNToLID(ctx, jid)))
 	case types.HiddenUserServer:
-		jids = append(jids, canonicalMessageFilterJID(resolver.ResolveLIDToPN(ctx, jid)))
+		jids = append(jids, canonicalCLIJID(resolver.ResolveLIDToPN(ctx, jid)))
 	}
 	return jidStrings(jids), nil
-}
-
-func canonicalMessageFilterJID(jid types.JID) types.JID {
-	if jid.Server == types.DefaultUserServer {
-		return jid.ToNonAD()
-	}
-	return jid
 }
 
 func jidStrings(jids []types.JID) []string {
@@ -81,15 +81,11 @@ func resolveMessageSenderNamesInView(ctx context.Context, a *app.App, db *store.
 	return withQuotes(ctx, a, db, resolveSenderNamesInView(ctx, a, db, msgs))
 }
 
-// withQuotes fills each reply's quote, for every view and --json alike: sync
-// stored the quote without its author, and a media message as its placeholder
-// alone ("> Sent image"). Who wrote the quoted message and what it says come
-// from the original in the store ("me" for the account's own; a media
-// message's caption, a document's file name); without it, the quote sync
-// stored and the quoted sender's name (a contact's, else the number).
-func withQuotes(ctx context.Context, a *app.App, db *store.DB, msgs []store.Message) []store.Message {
+// jidNamer names a chat member as the archive knows them: a contact's alias or
+// name, else the number. Lookups are cached per call.
+func jidNamer(ctx context.Context, a *app.App, db *store.DB) func(string) string {
 	names := map[string]string{}
-	name := func(jid string) string {
+	return func(jid string) string {
 		jid = strings.TrimSpace(jid)
 		if n, ok := names[jid]; ok || jid == "" {
 			return n
@@ -106,6 +102,12 @@ func withQuotes(ctx context.Context, a *app.App, db *store.DB, msgs []store.Mess
 		names[jid] = n
 		return n
 	}
+}
+
+// Fill missing quote authors and captions from the original message.
+// Keep the stored quote if the original is no longer available.
+func withQuotes(ctx context.Context, a *app.App, db *store.DB, msgs []store.Message) []store.Message {
+	name := jidNamer(ctx, a, db)
 	for i := range msgs {
 		m := &msgs[i]
 		if m.Revoked || m.DeletedForMe {
@@ -215,11 +217,12 @@ func getMessageByChatFilter(db *store.DB, chatJIDs []string, id string) (store.M
 	for _, chatJID := range chatJIDs {
 		m, err := db.GetMessage(chatJID, id)
 		if err == nil {
-			// GetMessage reads its own columns, so the delivery state has to be
-			// filled in here for `show` to agree with `list`.
-			if counts, cerr := db.MessageReceipts(m.ChatJID, m.MsgID); cerr == nil {
-				m.DeliveredTo = counts.Delivered
-				m.ReadBy = counts.Read
+			if m.FromMe {
+				receipts, err := db.MessageReceipts(m.ChatJID, m.MsgID)
+				if err != nil {
+					return store.Message{}, err
+				}
+				m.DeliveredTo, m.ReadBy, m.Receipts = receipts.Delivered, receipts.Read, receipts.Recipients
 			}
 			return m, nil
 		}

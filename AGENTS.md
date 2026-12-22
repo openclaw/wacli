@@ -5,25 +5,25 @@
 - `internal/app/`: core app, whatsmeow event handling, backfill, sync idle logic.
 - `internal/store/`: SQLite schema, migrations, FTS5 search, chats/contacts/groups/messages/media queries.
 - `internal/wa/`: whatsmeow client wrapper, JID resolution, message parsing (text, business, media, context).
-- `internal/config/`: store-dir resolution (`WACLI_STORE_DIR` env → XDG state dir on Linux → `~/.wacli`).
-- `internal/lock/`: platform-specific LOCK-file locking; acquired before all write commands.
-- `internal/out/`: JSON + table output helpers; all human text goes through here.
+- `internal/config/`: account registry and store paths.
+- `internal/lock/`: platform-specific locking for stores and account configuration.
+- `internal/out/`: JSON envelopes, NDJSON events and text sanitization.
 - `internal/fsutil/`: enforces 0700/0600 owner-only permissions on store files.
-- `internal/pathutil/`: sanitises StorePath; rejects `?` and `#` to prevent URI injection.
-- `internal/sqliteutil/`: sqlite file helpers.
+- `internal/pathutil/`: sanitizes media filenames and path segments.
+- `internal/sqliteutil/`: SQLite file URIs and permissions.
 - Tests sit next to the code they cover (`*_test.go`).
 
 ## Key Architectural Facts
 - **Two databases**: `session.db` (managed by whatsmeow) + `wacli.db` (app data, FTS5 search).
 - **FTS5 table** is a separate trigger-synced table in `wacli.db`; requires `-tags sqlite_fts5` at build time.
-- **Store lock**: a `LOCK` file in the store dir is acquired before any write operation; `--lock-wait` controls the wait timeout.
-- **Read-only mode**: `--read-only` flag or `WACLI_READONLY=1` env; write commands exit immediately with a clear error.
-- **Send retry**: bounded 45 s attempt timeout (file and voice sends add 1 s per 64 KiB for the upload); retries once after reconnect for stale-session / usync-timeout errors.
-- **Store path precedence**: `--store` flag → `WACLI_STORE_DIR` env → XDG `~/.local/state/wacli` on Linux (legacy `~/.wacli` fallback) → `~/.wacli` elsewhere.
+- A writer owns `LOCK` in the selected store. `--lock-wait` bounds the wait. Supported commands delegate to `sync --follow` when it owns the lock. See [the architecture guide](docs/spec.md).
+- `--read-only` or `WACLI_READONLY=1` protects the store. A media download with explicit `--output` can still write that file.
+- Allow 45 seconds per attempt plus one second per full 64 KiB for file and voice uploads. Retry once after reconnect for pre-send lookup failures. A generic disconnect can follow transmission and retrying may duplicate a message.
+- `--store` and `--account` are mutually exclusive. Without either flag, check `WACLI_STORE_DIR`, the configured default account and finally the platform default. See [Accounts](docs/accounts.md) for `WACLI_CONFIG` and the Linux fallback.
 
 ## Build, Test, and Development Commands
 - Build: `pnpm build` — compiles with `-tags sqlite_fts5` and `CGO_CFLAGS=-Wno-error=missing-braces` (required for GCC 15+).
-- Run: `pnpm wacli -- <args>` — rebuilds then runs.
+- Run: `./dist/wacli --help` after building.
 - Test: `pnpm test` — runs plain and FTS Go tests, the Windows lock/store test cross-compiles, cgo-required build check, and Node documentation/release-script tests.
 - Lint: `pnpm lint` — `go vet ./...`; `make lint` also runs vulnerability checks and `pnpm lint:deadcode` for production and test reachability.
 - Format fix: `pnpm format` — `gofmt -w .`.
@@ -32,7 +32,7 @@
 
 ## Coding Style
 - Standard `gofmt` formatting; run `pnpm format` before committing.
-- Output: send structured data to stdout (`--json` / table); send human hints, progress, and errors to stderr via `internal/out`.
+- Output: send structured data to stdout (`--json` / table); send hints, progress and errors to stderr.
 - Prefer explicit error returns over panics; write short, early-return functions.
 - No build-time CGO beyond sqlite3; keep the dependency tree minimal.
 
@@ -53,7 +53,6 @@
 
 ## Agent Notes
 - This repo uses `AGENTS.md` as its agent-instruction source; `CLAUDE.md` is explicitly ignored.
-- For agent-safe execution, pass `--read-only` (or set `WACLI_READONLY=1`) to prevent writes.
 - Prefer `--json` output for machine-readable parsing.
 - Do not add dependencies or change build tooling without confirming with the maintainer.
 

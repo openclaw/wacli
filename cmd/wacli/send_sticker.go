@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/openclaw/wacli/internal/app"
 	"github.com/openclaw/wacli/internal/store"
 	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/whatsmeow"
@@ -37,10 +36,7 @@ type webPStickerMetadata struct {
 	animated bool
 }
 
-func sendSticker(ctx context.Context, a interface {
-	WA() app.WAClient
-	DB() *store.DB
-}, to types.JID, filePath string, opts sendStickerOptions) (sendFileOutcome, error) {
+func sendSticker(ctx context.Context, a sendApp, to types.JID, filePath string, opts sendStickerOptions) (sendFileOutcome, error) {
 	data, err := readSendFileData(filePath)
 	if err != nil {
 		return sendFileOutcome{}, err
@@ -78,21 +74,23 @@ func sendSticker(ctx context.Context, a interface {
 		storeErr = fmt.Errorf("chat update: %w", err)
 	}
 	if err := a.DB().UpsertMessage(store.UpsertMessageParams{
-		ChatJID:       to.String(),
-		ChatName:      chatName,
-		MsgID:         id,
-		SenderJID:     "",
-		SenderName:    "me",
-		Timestamp:     now,
-		FromMe:        true,
-		MediaType:     "sticker",
-		Filename:      name,
-		MimeType:      sendStickerMIME,
-		DirectPath:    up.DirectPath,
-		MediaKey:      up.MediaKey,
-		FileSHA256:    up.FileSHA256,
-		FileEncSHA256: up.FileEncSHA256,
-		FileLength:    up.FileLength,
+		ChatJID:         to.String(),
+		ChatName:        chatName,
+		MsgID:           id,
+		SenderJID:       "",
+		SenderName:      "me",
+		Timestamp:       now,
+		FromMe:          true,
+		MediaType:       "sticker",
+		Filename:        name,
+		MimeType:        sendStickerMIME,
+		DirectPath:      up.DirectPath,
+		MediaKey:        up.MediaKey,
+		FileSHA256:      up.FileSHA256,
+		FileEncSHA256:   up.FileEncSHA256,
+		FileLength:      up.FileLength,
+		QuotedMsgID:     replyContext.GetStanzaID(),
+		QuotedSenderJID: canonicalOutboundQuoteSender(ctx, a.WA(), replyContext.GetParticipant()),
 	}); err != nil {
 		storeErr = errors.Join(storeErr, fmt.Errorf("message update: %w", err))
 	}

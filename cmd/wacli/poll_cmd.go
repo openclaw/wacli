@@ -37,12 +37,6 @@ func newPollsCmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
-// ---- vote -----------------------------------------------------------------
-
-type pollVoteSender interface {
-	SendPollVote(ctx context.Context, pollInfo *types.MessageInfo, options []string) (types.MessageID, error)
-}
-
 type pollVoteApp interface {
 	DB() *store.DB
 	WA() app.WAClient
@@ -87,7 +81,7 @@ func newPollVoteCmdWithApp(flags *rootFlags, open func(context.Context) (pollVot
 
 			a, close, err := open(ctx)
 			if err != nil {
-				resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{
+				return delegateSendAndPrint(ctx, flags, err, sendDelegateRequest{
 					Kind:           "poll_vote",
 					To:             to,
 					Pick:           pick,
@@ -96,13 +90,6 @@ func newPollVoteCmdWithApp(flags *rootFlags, open func(context.Context) (pollVot
 					Options:        cleaned,
 					PostSendWaitMS: durationMillis(postSendWait),
 				})
-				if delegated {
-					if delegateErr != nil {
-						return delegateErr
-					}
-					return writeDelegatedSendOutput(flags, "poll_vote", resp)
-				}
-				return err
 			}
 			defer close()
 
@@ -118,44 +105,23 @@ func newPollVoteCmdWithApp(flags *rootFlags, open func(context.Context) (pollVot
 			}
 			toJID = warmupRecipient(ctx, a.WA(), toJID, os.Stderr)
 
-			info, knownOptions, selectableCount, pollChatJID, err := buildPollVoteInfo(ctx, a, toJID, msgID, senderOverride)
+			vote, err := sendPollVote(ctx, a, toJID, msgID, senderOverride, cleaned)
 			if err != nil {
 				return err
 			}
-			if knownOptions != nil {
-				if err := requirePollOptionsExist(knownOptions, cleaned); err != nil {
-					return err
-				}
-				if err := requirePollSelectableCount(selectableCount, cleaned); err != nil {
-					return err
-				}
-			}
-			if err := warnRapidSendIfNeeded(a.StoreDir(), time.Now().UTC(), os.Stderr); err != nil {
-				return err
-			}
-
-			sentID, err := runSendOperation(ctx, reconnectForSend(a), func(ctx context.Context) (types.MessageID, error) {
-				return a.WA().SendPollVote(ctx, info, cleaned)
-			})
-			if err != nil {
-				return err
-			}
-
-			now := time.Now().UTC()
-			storeErr := persistOutboundVote(ctx, a, toJID, pollChatJID, msgID, string(sentID), cleaned, now)
-			warnSendStoreFailure(os.Stderr, string(sentID), storeErr)
+			warnSendStoreFailure(os.Stderr, string(vote.id), vote.storeErr)
 			waitForPostSendRetryReceipts(ctx, postSendWait)
 
 			if flags.asJSON {
 				return out.WriteJSON(os.Stdout, addStoreWarning(map[string]any{
 					"sent":     true,
 					"to":       toJID.String(),
-					"id":       string(sentID),
+					"id":       string(vote.id),
 					"target":   msgID,
 					"selected": cleaned,
-				}, storeErr))
+				}, vote.storeErr))
 			}
-			fmt.Fprintf(os.Stdout, "Voted on %s in %s (id %s)\n", msgID, toJID.String(), sentID)
+			fmt.Fprintf(os.Stdout, "Voted on %s in %s (id %s)\n", msgID, toJID.String(), vote.id)
 			return nil
 		},
 	}
@@ -222,7 +188,7 @@ func buildPollVoteInfoForChats(ctx context.Context, a pollVoteApp, chat types.JI
 		chatJID = chatJIDs[0]
 	}
 	if chatJID == "" {
-		chatJID = canonicalMessageFilterJID(chat).String()
+		chatJID = canonicalCLIJID(chat).String()
 	}
 
 	var (
@@ -241,25 +207,12 @@ func buildPollVoteInfoForChats(ctx context.Context, a pollVoteApp, chat types.JI
 	}
 
 	fromMe := false
-	var poll store.Poll
-	pollFound := false
-	for _, candidate := range chatJIDs {
-		p, err := a.DB().GetPoll(candidate, pollMsgID)
-		switch {
-		case err == nil:
-			poll = p
-			pollFound = true
-			chatJID = poll.ChatJID
-		case errors.Is(err, sql.ErrNoRows):
-			continue
-		default:
-			return nil, nil, 0, "", fmt.Errorf("lookup poll: %w", err)
-		}
-		if pollFound {
-			break
-		}
+	poll, err := pollForChats(a.DB(), chatJIDs, pollMsgID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, 0, "", fmt.Errorf("lookup poll: %w", err)
 	}
-	if pollFound {
+	if err == nil {
+		chatJID = poll.ChatJID
 		knownOptions = append([]string(nil), poll.Options...)
 		selectableCount = poll.SelectableCount
 		if senderJID.IsEmpty() && strings.TrimSpace(poll.SenderJID) != "" {
@@ -337,14 +290,14 @@ func pollChatJIDCandidates(ctx context.Context, a pollVoteApp, jid types.JID) []
 			resolver, _ := a.LocalResolver()
 			if resolver != nil {
 				resolved := resolver.ResolveLIDToPN(ctx, jid)
-				jids = append(jids, canonicalMessageFilterJID(resolved))
+				jids = append(jids, canonicalCLIJID(resolved))
 				if resolved.Server == types.DefaultUserServer {
-					jids = append(jids, canonicalMessageFilterJID(resolver.ResolvePNToLID(ctx, resolved)))
+					jids = append(jids, canonicalCLIJID(resolver.ResolvePNToLID(ctx, resolved)))
 				}
 			}
 		}
 	}
-	jids = append(jids, canonicalMessageFilterJID(jid))
+	jids = append(jids, canonicalCLIJID(jid))
 	return jidStrings(jids)
 }
 
@@ -386,6 +339,39 @@ func persistOutboundVote(ctx context.Context, a pollVoteApp, chat types.JID, cha
 	return storeErr
 }
 
+type sentPollVote struct {
+	id       types.MessageID
+	storeErr error
+}
+
+// A successful send must not be retried if recording it locally fails.
+func sendPollVote(ctx context.Context, a pollVoteApp, toJID types.JID, msgID, sender string, cleaned []string) (sentPollVote, error) {
+	info, knownOptions, selectableCount, pollChatJID, err := buildPollVoteInfo(ctx, a, toJID, msgID, sender)
+	if err != nil {
+		return sentPollVote{}, err
+	}
+	if knownOptions != nil {
+		if err := requirePollOptionsExist(knownOptions, cleaned); err != nil {
+			return sentPollVote{}, err
+		}
+		if err := requirePollSelectableCount(selectableCount, cleaned); err != nil {
+			return sentPollVote{}, err
+		}
+	}
+	if err := warnRapidSendIfNeeded(a.StoreDir(), time.Now().UTC(), os.Stderr); err != nil {
+		return sentPollVote{}, err
+	}
+	sentID, err := runSendOperation(ctx, reconnectForSend(a), func(ctx context.Context) (types.MessageID, error) {
+		return a.WA().SendPollVote(ctx, info, cleaned)
+	})
+	if err != nil {
+		return sentPollVote{}, err
+	}
+	now := time.Now().UTC()
+	storeErr := persistOutboundVote(ctx, a, toJID, pollChatJID, msgID, string(sentID), cleaned, now)
+	return sentPollVote{id: sentID, storeErr: storeErr}, nil
+}
+
 func executeDelegatedPollVote(ctx context.Context, a pollVoteApp, req sendDelegateRequest) (sendDelegateResponse, error) {
 	if strings.TrimSpace(req.To) == "" || strings.TrimSpace(req.ID) == "" {
 		return sendDelegateResponse{}, fmt.Errorf("poll vote requires --to and --id")
@@ -399,45 +385,24 @@ func executeDelegatedPollVote(ctx context.Context, a pollVoteApp, req sendDelega
 		return sendDelegateResponse{}, err
 	}
 	toJID = warmupRecipient(ctx, a.WA(), toJID, os.Stderr)
-	info, knownOptions, selectableCount, pollChatJID, err := buildPollVoteInfo(ctx, a, toJID, req.ID, req.Sender)
+	vote, err := sendPollVote(ctx, a, toJID, req.ID, req.Sender, cleaned)
 	if err != nil {
 		return sendDelegateResponse{}, err
 	}
-	if knownOptions != nil {
-		if err := requirePollOptionsExist(knownOptions, cleaned); err != nil {
-			return sendDelegateResponse{}, err
-		}
-		if err := requirePollSelectableCount(selectableCount, cleaned); err != nil {
-			return sendDelegateResponse{}, err
-		}
-	}
-	if err := warnRapidSendIfNeeded(a.StoreDir(), time.Now().UTC(), os.Stderr); err != nil {
-		return sendDelegateResponse{}, err
-	}
-	sentID, err := runSendOperation(ctx, reconnectForSend(a), func(ctx context.Context) (types.MessageID, error) {
-		return a.WA().SendPollVote(ctx, info, cleaned)
-	})
-	if err != nil {
-		return sendDelegateResponse{}, err
-	}
-	now := time.Now().UTC()
-	storeErr := persistOutboundVote(ctx, a, toJID, pollChatJID, req.ID, string(sentID), cleaned, now)
 	waitForPostSendRetryReceipts(ctx, millisDuration(req.PostSendWaitMS, 0))
 	resp := sendDelegateResponse{
 		OK:       true,
 		Sent:     true,
 		To:       toJID.String(),
-		ID:       string(sentID),
+		ID:       string(vote.id),
 		Target:   req.ID,
 		Selected: cleaned,
 	}
-	if storeErr != nil {
-		resp.StoreWarning = storeErr.Error()
+	if vote.storeErr != nil {
+		resp.StoreWarning = vote.storeErr.Error()
 	}
 	return resp, nil
 }
-
-// ---- show -----------------------------------------------------------------
 
 func newPollShowCmd(flags *rootFlags) *cobra.Command {
 	var to string
@@ -489,23 +454,27 @@ func newPollShowCmd(flags *rootFlags) *cobra.Command {
 }
 
 func getPollForShow(ctx context.Context, a *app.App, chat types.JID, msgID string) (store.Poll, []store.PollVote, error) {
-	var lastErr error = sql.ErrNoRows
-	for _, chatJID := range pollChatJIDCandidates(ctx, a, chat) {
-		poll, err := a.DB().GetPoll(chatJID, msgID)
-		if err != nil {
-			lastErr = err
-			if errors.Is(err, sql.ErrNoRows) {
-				continue
-			}
-			return store.Poll{}, nil, err
-		}
-		votes, err := a.DB().ListPollVotes(poll.ChatJID, msgID)
-		if err != nil {
-			return store.Poll{}, nil, err
-		}
-		return poll, votes, nil
+	poll, err := pollForChats(a.DB(), pollChatJIDCandidates(ctx, a, chat), msgID)
+	if err != nil {
+		return store.Poll{}, nil, err
 	}
-	return store.Poll{}, nil, lastErr
+	votes, err := a.DB().ListPollVotes(poll.ChatJID, msgID)
+	if err != nil {
+		return store.Poll{}, nil, err
+	}
+	return poll, votes, nil
+}
+
+func pollForChats(db *store.DB, chats []string, id string) (store.Poll, error) {
+	var lastErr error = sql.ErrNoRows
+	for _, chat := range chats {
+		poll, err := db.GetPoll(chat, id)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return poll, err
+		}
+		lastErr = err
+	}
+	return store.Poll{}, lastErr
 }
 
 func aggregatePollVotes(options []string, votes []store.PollVote) map[string]int {
@@ -620,8 +589,6 @@ func renderPollShow(w *os.File, a *app.App, ctx context.Context, poll store.Poll
 		fmt.Fprintf(w, "  %s — %s [%s]\n", sanitize(who), strings.Join(selected, ", "), v.VotedAt.Format(time.RFC3339))
 	}
 }
-
-// ---- list -----------------------------------------------------------------
 
 func newPollsListCmd(flags *rootFlags) *cobra.Command {
 	var chat string
