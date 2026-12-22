@@ -1,0 +1,697 @@
+package wa_test
+
+import (
+	"bytes"
+	"compress/zlib"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/openclaw/wacli/internal/app"
+	"github.com/openclaw/wacli/internal/sqliteutil"
+	"github.com/openclaw/wacli/internal/wa"
+	"go.mau.fi/libsignal/signalerror"
+	"go.mau.fi/whatsmeow"
+	waBinary "go.mau.fi/whatsmeow/binary"
+	"go.mau.fi/whatsmeow/proto/waCommon"
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/proto/waHistorySync"
+	"go.mau.fi/whatsmeow/proto/waWeb"
+	waStore "go.mau.fi/whatsmeow/store"
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
+	"go.mau.fi/whatsmeow/util/keys"
+	"google.golang.org/protobuf/proto"
+)
+
+// The loopback server models retention: it resends the original encrypted
+// envelopes on each login until it reads an ack or receipt from the SDK.
+type replayServer struct {
+	*httptest.Server
+	pending []waBinary.Node
+	next    chan *replayAttempt
+}
+
+type replayAttempt struct {
+	dir       string
+	limit     int
+	holdSend  bool
+	done      chan struct{}
+	confirmed chan struct{}
+	receipts  int
+	history   int
+	sends     int
+	early     []string
+}
+
+var replayRecipient = types.NewJID("777111", types.HiddenUserServer)
+
+// Answer discovery and prekey requests for a single synthetic DM recipient.
+func recipientIQ(n *waBinary.Node) []waBinary.Node {
+	if _, ok := n.GetOptionalChildByTag("usync"); ok {
+		device := waBinary.Node{Tag: "device", Attrs: waBinary.Attrs{"id": "0"}}
+		devices := waBinary.Node{Tag: "devices", Content: []waBinary.Node{{Tag: "device-list", Content: []waBinary.Node{device}}}}
+		user := waBinary.Node{Tag: "user", Attrs: waBinary.Attrs{"jid": replayRecipient}, Content: []waBinary.Node{devices}}
+		return []waBinary.Node{{Tag: "usync", Content: []waBinary.Node{{Tag: "list", Content: []waBinary.Node{user}}}}}
+	}
+	if _, ok := n.GetOptionalChildByTag("key", "user"); ok {
+		identity := keys.NewKeyPair()
+		pre := identity.CreateSignedPreKey(1)
+		user := waBinary.Node{Tag: "user", Attrs: waBinary.Attrs{"jid": replayRecipient}, Content: []waBinary.Node{
+			{Tag: "registration", Content: []byte{0, 0, 0, 1}},
+			{Tag: "identity", Content: identity.Pub[:]},
+			{Tag: "skey", Content: []waBinary.Node{
+				{Tag: "id", Content: []byte{0, 0, 1}}, {Tag: "value", Content: pre.Pub[:]}, {Tag: "signature", Content: pre.Signature[:]},
+			}},
+		}}
+		return []waBinary.Node{{Tag: "list", Content: []waBinary.Node{user}}}
+	}
+	return nil
+}
+
+func newReplayServer(t *testing.T) *replayServer {
+	t.Helper()
+	fixture := newTransportFixture(t)
+	s := &replayServer{next: make(chan *replayAttempt, 1)}
+	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var a *replayAttempt
+		select {
+		case a = <-s.next:
+		case <-t.Context().Done():
+			return
+		}
+		defer close(a.done)
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.CloseNow()
+		peer, err := ownTransportHandshake(ctx, conn, fixture.static, fixture.cert)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		db, err := sql.Open("sqlite3", sqliteutil.FileURI(filepath.Join(a.dir, "wacli.db"), "mode=ro&_busy_timeout=5000"))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer db.Close()
+		if err := peer.write(ctx, waBinary.Node{Tag: "success", Attrs: waBinary.Attrs{"t": time.Now().Unix(), "lid": types.NewJID("555444", types.HiddenUserServer)}}); err != nil {
+			t.Error(err)
+			return
+		}
+		var deliveries sync.WaitGroup
+		defer deliveries.Wait()
+		var delivered bool
+		accepted := map[string]bool{}
+		defer func() {
+			remaining := s.pending[:0]
+			for _, n := range s.pending {
+				if !accepted[n.Attrs["id"].(string)] {
+					remaining = append(remaining, n)
+				}
+			}
+			s.pending = remaining
+		}()
+		for {
+			n, err := peer.read(ctx)
+			if err != nil {
+				return
+			}
+			id, _ := n.Attrs["id"].(string)
+			switch n.Tag {
+			case "iq":
+				reply := waBinary.Node{Tag: "iq", Content: recipientIQ(n), Attrs: waBinary.Attrs{"id": id, "type": "result", "from": types.ServerJID}}
+				if collection, ok := n.GetOptionalChildByTag("sync", "collection"); ok {
+					reply.Content = []waBinary.Node{{Tag: "sync", Content: []waBinary.Node{{Tag: "collection", Attrs: waBinary.Attrs{"name": collection.Attrs["name"], "has_more_patches": "false"}}}}}
+				}
+				if err := peer.write(ctx, reply); err != nil {
+					return
+				}
+				if n.Attrs["xmlns"] == "passive" && !delivered {
+					delivered = true
+					// Answer outgoing sends concurrently, without waiting for replay.
+					nodes := append([]waBinary.Node(nil), s.pending...)
+					deliveries.Go(func() {
+						count := len(nodes)
+						if peer.write(ctx, waBinary.Node{Tag: "ib", Content: []waBinary.Node{{Tag: "offline_preview", Attrs: waBinary.Attrs{"count": count, "message": count}}}}) != nil {
+							return
+						}
+						for i, n := range nodes {
+							if a.limit > 0 && i >= a.limit {
+								return
+							}
+							if peer.write(ctx, n) != nil {
+								return
+							}
+						}
+						_ = peer.write(ctx, waBinary.Node{Tag: "ib", Content: []waBinary.Node{{Tag: "offline", Attrs: waBinary.Attrs{"count": count}}}})
+					})
+				}
+			case "message":
+				a.sends++
+				if _, ok := n.GetOptionalChildByTag("participants", "to", "enc"); !ok || n.Attrs["to"] != replayRecipient {
+					t.Error("expected an encrypted DM to the synthetic recipient")
+				}
+				if !a.holdSend {
+					if peer.write(ctx, waBinary.Node{Tag: "ack", Attrs: waBinary.Attrs{"class": "message", "id": id, "from": n.Attrs["to"], "t": time.Now().Unix()}}) != nil {
+						return
+					}
+				}
+			case "receipt", "ack":
+				if !strings.HasPrefix(id, "queued-") {
+					continue
+				}
+				if n.Attrs["type"] == string(types.ReceiptTypeHistorySync) {
+					a.history++
+				}
+				target := id
+				if id == "queued-history" {
+					target = "nested"
+				}
+				var rows int
+				if err := db.QueryRow("SELECT count(*) FROM messages WHERE msg_id=?", target).Scan(&rows); err != nil || rows != 1 {
+					a.early = append(a.early, fmt.Sprintf("%s/%v %s rows=%d err=%v", n.Tag, n.Attrs["type"], id, rows, err))
+				}
+				if a.receipts == 0 {
+					close(a.confirmed)
+				}
+				a.receipts++
+				accepted[id] = true
+			}
+		}
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+func (s *replayServer) offer(dir string, limit int, hold bool) *replayAttempt {
+	a := &replayAttempt{dir: dir, limit: limit, holdSend: hold, done: make(chan struct{}), confirmed: make(chan struct{})}
+	s.next <- a
+	return a
+}
+
+func (a *replayAttempt) check(t *testing.T, want int) {
+	t.Helper()
+	select {
+	case <-a.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not see disconnect")
+	}
+	if len(a.early) != 0 {
+		t.Fatalf("confirmed before storage: %s (%d total)", a.early[0], len(a.early))
+	}
+	if a.receipts != want {
+		t.Fatalf("wire confirmations=%d want=%d", a.receipts, want)
+	}
+}
+
+var replayChat = types.NewJID("5551230000", types.DefaultUserServer)
+
+func (s *replayServer) queue(t *testing.T, dir string, count int) {
+	t.Helper()
+	s.pending = nil
+	wa.PairedSessionStoreAt(t, filepath.Join(dir, "session.db"))
+	a, err := app.New(app.Options{StoreDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if err = a.OpenWA(); err != nil {
+		t.Fatal(err)
+	}
+	device := wa.RawClient(a.WA().(*wa.Client)).Store
+	send := newTransportSender(t, t.Context(), device, replayChat)
+	for i := range count {
+		id := fmt.Sprintf("queued-%04d", i)
+		s.pending = append(s.pending, send(id, replayChat, time.Now(), "", "synthetic "+id))
+	}
+}
+
+func (s *replayServer) client(t *testing.T, dir string) (*app.App, *whatsmeow.Client) {
+	t.Helper()
+	a, err := app.New(app.Options{StoreDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.Close)
+	if err = a.OpenWA(); err != nil {
+		t.Fatal(err)
+	}
+	cli := wa.RawClient(a.WA().(*wa.Client))
+	cli.EnableAutoReconnect = false
+	cli.MessengerConfig = &whatsmeow.MessengerConfig{WebsocketURL: "ws" + strings.TrimPrefix(s.URL, "http"), BaseURL: s.URL}
+	cli.SetWebsocketHTTPClient(s.Client())
+	return a, cli
+}
+
+func replayCount(t *testing.T, dir, file, query string) int {
+	t.Helper()
+	db, err := sql.Open("sqlite3", sqliteutil.FileURI(filepath.Join(dir, file), "mode=ro"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow(query).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func expectReplayRows(t *testing.T, dir string, want int) {
+	t.Helper()
+	n := replayCount(t, dir, "wacli.db", "SELECT count(*) FROM messages WHERE msg_id LIKE 'queued-%' AND text = 'synthetic ' || msg_id")
+	if n != want {
+		t.Fatalf("readable replay rows=%d, want %d", n, want)
+	}
+}
+
+type pauseBuffer struct {
+	waStore.EventBuffer
+	entered chan struct{}
+}
+
+func (b pauseBuffer) GetBufferedEvent(ctx context.Context, hash [32]byte) (*waStore.BufferedEvent, error) {
+	close(b.entered)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+type pausedContacts struct {
+	waStore.ContactStore
+	entered chan struct{}
+	crash   bool
+	once    sync.Once
+}
+
+func (c *pausedContacts) GetContact(ctx context.Context, j types.JID) (types.ContactInfo, error) {
+	if j == replayChat {
+		c.once.Do(func() {
+			close(c.entered)
+			if c.crash {
+				panic("synthetic ingestion failure")
+			}
+			<-ctx.Done()
+		})
+	}
+	return c.ContactStore.GetContact(ctx, j)
+}
+
+func observeReplayEnd(cli *whatsmeow.Client, done chan struct{}) {
+	cli.AddEventHandler(func(e any) {
+		if _, ok := e.(*events.OfflineSyncCompleted); ok {
+			close(done)
+		}
+	})
+}
+
+func TestBacklogRetryRealTransport(t *testing.T) {
+	for _, mode := range []string{"cut-before-decrypt", "cut-during-store", "locked", "panic", "new-lid", "sender-lid"} {
+		t.Run(mode, func(t *testing.T) {
+			s := newReplayServer(t)
+			dir := t.TempDir()
+			s.queue(t, dir, 1)
+			a, cli := s.client(t, dir)
+			entered := make(chan struct{})
+			var lock *sql.DB
+			switch mode {
+			case "cut-before-decrypt":
+				cli.Store.EventBuffer = pauseBuffer{cli.Store.EventBuffer, entered}
+			case "cut-during-store", "panic", "new-lid", "sender-lid":
+				cli.Store.Contacts = &pausedContacts{ContactStore: cli.Store.Contacts, entered: entered, crash: mode == "panic"}
+			case "locked":
+				db, err := sql.Open("sqlite3", filepath.Join(dir, "wacli.db"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer db.Close()
+				if _, err = db.Exec("BEGIN IMMEDIATE"); err != nil {
+					t.Fatal(err)
+				}
+				lock = db
+			}
+			done := make(chan struct{})
+			observeReplayEnd(cli, done)
+			// A successful dispatch can start an asynchronous receipt on the old
+			// client. Give it a chance to reach the wire before disconnecting.
+			admitted := make(chan struct{})
+			cli.AddEventHandler(func(e any) {
+				if _, ok := e.(*events.Message); ok {
+					close(admitted)
+				}
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			started := time.Now()
+			first := s.offer(dir, 0, false)
+			if err := a.Connect(ctx, false, nil); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-entered:
+				if mode == "panic" {
+					select {
+					case <-done:
+					case <-ctx.Done():
+						t.Fatal(ctx.Err())
+					}
+				}
+			case <-done:
+				if mode != "locked" {
+					t.Error("expected interruption point was never reached")
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			select {
+			case <-admitted:
+				select {
+				case <-first.confirmed:
+				case <-time.After(time.Second):
+				}
+			default:
+			}
+			a.WA().Disconnect()
+			cancel()
+			a.Close()
+			if lock != nil {
+				if _, err := lock.Exec("ROLLBACK"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			first.check(t, 0)
+			if mode == "locked" && time.Since(started) > 2*time.Second {
+				t.Fatal("standalone ingestion waited for the default five-second SQLite busy timeout")
+			}
+			expectReplayRows(t, dir, 0)
+			if len(s.pending) != 1 {
+				t.Fatal("server lost unconfirmed message")
+			}
+			buffered := replayCount(t, dir, "session.db", "SELECT count(*) FROM whatsmeow_event_buffer WHERE plaintext IS NOT NULL")
+			if (mode == "cut-before-decrypt" && buffered != 0) || (mode != "cut-before-decrypt" && buffered != 1) {
+				t.Fatalf("pending plaintext count=%d", buffered)
+			}
+			t.Logf("first connection: 0 confirmations, 0 rows, %d buffered", buffered)
+			if mode == "sender-lid" {
+				// The same encrypted stanza gains sender metadata on retry.
+				s.pending[0].Attrs["sender_lid"] = types.NewJID("998899", types.HiddenUserServer)
+			}
+			if mode == "new-lid" {
+				mappingApp, mappingCLI := s.client(t, dir)
+				lid := types.NewJID("998899", types.HiddenUserServer)
+				if err := mappingCLI.Store.LIDs.PutLIDMapping(t.Context(), lid, replayChat); err != nil {
+					t.Fatal(err)
+				}
+				got, err := mappingCLI.Store.LIDs.GetLIDForPN(t.Context(), replayChat)
+				if err != nil || got != lid {
+					t.Fatalf("mapping unavailable: %v", err)
+				}
+				mappingApp.Close()
+			}
+			s.retry(t, dir, 1, mode == "new-lid" || mode == "sender-lid")
+		})
+	}
+}
+
+// Observe the real transaction outcome without changing its error or contents.
+type observedReplayBuffer struct {
+	waStore.EventBuffer
+	oldCounter atomic.Bool
+	miss       atomic.Bool
+}
+
+func (b *observedReplayBuffer) DoDecryptionTxn(ctx context.Context, fn func(context.Context) error) error {
+	err := b.EventBuffer.DoDecryptionTxn(ctx, fn)
+	b.oldCounter.Store(errors.Is(err, signalerror.ErrOldCounter))
+	return err
+}
+
+func (b *observedReplayBuffer) GetBufferedEvent(ctx context.Context, hash [32]byte) (*waStore.BufferedEvent, error) {
+	event, err := b.EventBuffer.GetBufferedEvent(ctx, hash)
+	b.miss.Store(event == nil && err == nil)
+	return event, err
+}
+
+func (s *replayServer) retry(t *testing.T, dir string, want int, identityChanged bool) {
+	t.Helper()
+	a, cli := s.client(t, dir)
+	buf := &observedReplayBuffer{EventBuffer: cli.Store.EventBuffer}
+	cli.Store.EventBuffer = buf
+	expected := len(s.pending)
+	var dispatched atomic.Int64
+	cli.AddEventHandler(func(evt any) {
+		if _, ok := evt.(*events.Message); ok {
+			dispatched.Add(1)
+		}
+	})
+	attempt := s.offer(dir, 0, false)
+	done := make(chan struct{})
+	observeReplayEnd(cli, done)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	if err := a.Connect(ctx, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	a.Close()
+	select {
+	case <-attempt.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no disconnect")
+	}
+	buffered := replayCount(t, dir, "session.db", "SELECT count(*) FROM whatsmeow_event_buffer WHERE plaintext IS NOT NULL")
+	rows := replayCount(t, dir, "wacli.db", "SELECT count(*) FROM messages WHERE msg_id LIKE 'queued-%'")
+	t.Logf("replay: miss=%v old_counter=%v callbacks=%d confirmations=%d buffered=%d rows=%d server_pending=%d", buf.miss.Load(), buf.oldCounter.Load(), dispatched.Load(), attempt.receipts, buffered, rows, len(s.pending))
+	if identityChanged {
+		// The pinned SDK can miss the buffered plaintext and confirm a retry
+		// without dispatch when it learns the sender's linked identity.
+		if !buf.miss.Load() || !buf.oldCounter.Load() || dispatched.Load() != 0 ||
+			attempt.receipts != 1 || len(attempt.early) != 1 || buffered != 1 || rows != 0 || len(s.pending) != 0 {
+			t.Fatal("SDK identity-change behavior changed. Check whether replay now works and update the documented limit.")
+		}
+		return
+	}
+	attempt.check(t, expected)
+	if len(s.pending) != 0 {
+		t.Fatalf("still pending: %d", len(s.pending))
+	}
+	expectReplayRows(t, dir, want)
+	if n := replayCount(t, dir, "session.db", "SELECT count(*) FROM whatsmeow_event_buffer WHERE plaintext IS NOT NULL"); n != 0 {
+		t.Fatalf("plaintext still pending: %d", n)
+	}
+	t.Logf("reconnect: %d redeliveries, %d confirmations, %d total rows", expected, attempt.receipts, want)
+}
+
+// Build the actual command with only the socket destination and synthetic
+// certificate root supplied by an overlay. No production test switches.
+func (s *replayServer) buildCLI(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	file, err := filepath.Abs("session.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const init = "c.client = whatsmeow.NewClient(deviceStore, logger)"
+	if bytes.Count(source, []byte(init)) != 1 {
+		t.Fatal("client initializer changed")
+	}
+	config := fmt.Sprintf(`%s
+ whatsmeow.WACertPubKey = %#v
+ c.client.MessengerConfig = &whatsmeow.MessengerConfig{WebsocketURL:%q,BaseURL:%q}
+ c.client.EnableAutoReconnect=false`, init, whatsmeow.WACertPubKey, "ws"+strings.TrimPrefix(s.URL, "http"), s.URL)
+	replacement := filepath.Join(dir, "session.go")
+	if err = os.WriteFile(replacement, bytes.Replace(source, []byte(init), []byte(config), 1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	overlay := filepath.Join(dir, "overlay.json")
+	raw, err := json.Marshal(map[string]any{"Replace": map[string]string{file: replacement}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(overlay, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "wacli")
+	args := []string{"build", "-overlay", overlay, "-o", path}
+	// Use the same SQLite features as the process that seeds the test store.
+	a, err := app.New(app.Options{StoreDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.DB().HasFTS() {
+		args = append(args, "-tags", "sqlite_fts5")
+	}
+	a.Close()
+	cmd := exec.CommandContext(t.Context(), "go", append(args, "../../cmd/wacli")...)
+	if data, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v: %s", err, data)
+	}
+	return path
+}
+
+func TestBacklogSendCLIRealTransport(t *testing.T) {
+	s := newReplayServer(t)
+	binary := s.buildCLI(t)
+	for _, tc := range []struct {
+		name         string
+		count, limit int
+	}{{"normal", 3, 0}, {"large", 256, 0}, {"timeout", 64, 8}} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			s.queue(t, dir, tc.count)
+			timeout := "10s"
+			want := tc.count
+			if tc.limit != 0 {
+				timeout = "1500ms"
+				want = tc.limit
+			}
+			a := s.offer(dir, tc.limit, tc.limit != 0)
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, binary, "--store", dir, "--json", "--timeout", timeout, "send", "text", "--to", replayRecipient.String(), "--message", "synthetic", "--no-preview")
+			cmd.Env = append(os.Environ(), "HOME="+dir, "WACLI_CONFIG="+filepath.Join(dir, "config.json"))
+			start := time.Now()
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			err := cmd.Run()
+			elapsed := time.Since(start)
+			if ctx.Err() != nil || cmd.ProcessState == nil {
+				t.Fatalf("CLI failed to exit: %v", err)
+			}
+			if tc.limit == 0 && (err != nil || !strings.Contains(stdout.String(), `"sent":true`)) ||
+				tc.limit != 0 && (cmd.ProcessState.ExitCode() != 1 || !strings.Contains(stdout.String()+stderr.String(), "deadline exceeded")) {
+				t.Fatalf("CLI: %v %s %s", err, stdout.String(), stderr.String())
+			}
+			a.check(t, want)
+			if a.sends != 1 || strings.Contains(stderr.String(), "Synced ") {
+				t.Fatalf("sends=%d stderr=%s", a.sends, stderr.String())
+			}
+			if elapsed > 6*time.Second || (tc.limit > 0 && elapsed > 3*time.Second) {
+				t.Fatalf("slow command: %v", elapsed)
+			}
+			expectReplayRows(t, dir, want)
+			t.Logf("exit=%d elapsed=%v confirmations=%d rows=%d pending=%d", cmd.ProcessState.ExitCode(), elapsed, a.receipts, want, len(s.pending))
+			if tc.limit != 0 {
+				s.retry(t, dir, tc.count, false)
+			}
+		})
+	}
+}
+
+func TestBacklogHistoryRealTransport(t *testing.T) {
+	s := newReplayServer(t)
+	dir := t.TempDir()
+	wa.PairedSessionStoreAt(t, filepath.Join(dir, "session.db"))
+	a, cli := s.client(t, dir)
+	own := cli.Store.ID.ToNonAD()
+	send := newTransportPayloadSender(t, t.Context(), cli.Store, own)
+	nested := &waWeb.WebMessageInfo{
+		Key:              &waCommon.MessageKey{RemoteJID: proto.String(replayChat.String()), ID: proto.String("nested")},
+		MessageTimestamp: proto.Uint64(uint64(time.Now().Unix())),
+		Message:          &waE2E.Message{Conversation: proto.String("from history")},
+	}
+	raw, err := proto.Marshal(&waHistorySync.HistorySync{
+		SyncType:      waHistorySync.HistorySync_RECENT.Enum(),
+		Conversations: []*waHistorySync.Conversation{{ID: proto.String(replayChat.String()), Messages: []*waHistorySync.HistorySyncMsg{{Message: nested}}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var blob bytes.Buffer
+	z := zlib.NewWriter(&blob)
+	if _, err = z.Write(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err = z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	msg := &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
+		Type:                    waE2E.ProtocolMessage_HISTORY_SYNC_NOTIFICATION.Enum(),
+		HistorySyncNotification: &waE2E.HistorySyncNotification{SyncType: waE2E.HistorySyncType_RECENT.Enum(), InitialHistBootstrapInlinePayload: blob.Bytes()},
+	}}
+	s.pending = []waBinary.Node{send("queued-history", own, time.Now(), "", msg)}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	observeReplayEnd(cli, done)
+	first := s.offer(dir, 0, false)
+	if err = a.Connect(ctx, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	a.Close()
+	first.check(t, 0)
+	db, err := sql.Open("sqlite3", filepath.Join(dir, "wacli.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, fail := range []bool{true, false} {
+		if len(s.pending) != 1 {
+			t.Fatal("expected history redelivery")
+		}
+		sqlStmt := "CREATE TRIGGER reject_history BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'synthetic failed insert'); END"
+		if !fail {
+			sqlStmt = "DROP TRIGGER reject_history"
+		}
+		if _, err = db.Exec(sqlStmt); err != nil {
+			t.Fatal(err)
+		}
+		a, cli := s.client(t, dir)
+		done := make(chan struct{})
+		observeReplayEnd(cli, done)
+		attempt := s.offer(dir, 0, false)
+		_, err = a.Sync(ctx, app.SyncOptions{Mode: app.SyncModeOnce, PresenceMode: app.SyncPresenceModeQuiet, IdleExit: time.Millisecond,
+			AfterConnect: func(ctx context.Context) error {
+				select {
+				case <-done:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Close()
+		if fail {
+			attempt.check(t, 0)
+		} else {
+			attempt.check(t, 2)
+			if attempt.history != 1 || len(s.pending) != 0 {
+				t.Fatalf("history receipts=%d pending=%d", attempt.history, len(s.pending))
+			}
+		}
+	}
+}

@@ -33,6 +33,7 @@ type Options struct {
 
 type Client struct {
 	healthGeneration    atomic.Uint64
+	phoneRecovery       atomic.Pointer[phoneRecoveryWait]
 	healthProbeInFlight atomic.Bool
 	opts                Options
 
@@ -388,6 +389,24 @@ func (c *Client) AddEventHandler(handler func(any)) uint32 {
 	return cli.AddEventHandler(handler)
 }
 
+// AddEventHandlerWithSuccessStatus registers a handler whose false return makes
+// whatsmeow withhold the delivery receipt, allowing the server to redeliver the event.
+func (c *Client) AddEventHandlerWithSuccessStatus(handler func(any) bool) uint32 {
+	c.mu.Lock()
+	cli := c.client
+	c.mu.Unlock()
+	if cli == nil {
+		return 0
+	}
+	return cli.AddEventHandlerWithSuccessStatus(func(evt any) bool {
+		ok := handler(evt)
+		if ok {
+			c.observePhoneRecovery(evt)
+		}
+		return ok
+	})
+}
+
 func (c *Client) RemoveEventHandler(id uint32) {
 	c.mu.Lock()
 	cli := c.client
@@ -449,12 +468,12 @@ func (c *Client) ParseWebMessage(chatJID types.JID, webMsg *waWeb.WebMessageInfo
 	return cli.ParseWebMessage(chatJID, webMsg)
 }
 
-func (c *Client) SetManualHistorySyncDownload(enabled bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.client != nil {
-		c.client.ManualHistorySyncDownload = enabled
+func (c *Client) SendHistorySyncReceipt(ctx context.Context, id types.MessageID) error {
+	cli := c.connectedClient()
+	if cli == nil {
+		return fmt.Errorf("not connected")
 	}
+	return cli.SendProtocolMessageReceipt(ctx, id, types.ReceiptTypeHistorySync)
 }
 
 func (c *Client) DownloadHistorySync(ctx context.Context, notif *waE2E.HistorySyncNotification) (*waHistorySync.HistorySync, error) {

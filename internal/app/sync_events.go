@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/openclaw/wacli/internal/store"
 	"github.com/openclaw/wacli/internal/wa"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
@@ -52,7 +52,7 @@ type syncPresence struct {
 	cleanupStarted bool
 }
 
-func (a *App) addSyncEventHandler(ctx context.Context, opts SyncOptions, messagesStored, lastEvent *atomic.Int64, disconnected chan<- struct{}, loggedOut chan<- struct{}, staleReconnect chan<- staleReconnectRequest, enqueueMedia func(string, string), enqueueWebhook func(syncWebhookEvent), limits *syncStorageLimits, ps *syncPresence, mediaQ *mediaQueue) (uint32, *sync.Map) {
+func (a *App) newSyncEventHandler(ctx context.Context, opts SyncOptions, messagesStored, lastEvent *atomic.Int64, disconnected chan<- struct{}, loggedOut chan<- struct{}, staleReconnect chan<- staleReconnectRequest, enqueueMedia func(string, string), enqueueWebhook func(syncWebhookEvent), limits *syncStorageLimits, ps *syncPresence, mediaQ *mediaQueue) (func(any) bool, *sync.Map) {
 	var panicCount atomic.Int64
 	var appStateRecoveries sync.Map
 	var unattributedReceiptsReported atomic.Bool
@@ -63,21 +63,17 @@ func (a *App) addSyncEventHandler(ctx context.Context, opts SyncOptions, message
 	if !opts.WebhookEvents.Enabled(SyncWebhookEventMessage) {
 		enqueueWebhookMessage = func(wa.ParsedMessage) {}
 	}
-	handlerID := a.wa.AddEventHandler(func(evt any) {
-		if mediaQ != nil {
-			if !mediaQ.beginProducer() {
-				return
-			}
-			defer mediaQ.endProducer()
-		}
-		if opts.Mode == SyncModeFollow && syncActivityEvent(evt) {
-			a.writeHeartbeat()
-		}
-
-		// Recover from panics so unexpected message structures do not crash the
-		// process. Include event type, stack trace, and a running counter.
+	handler := func(evt any) (ok bool) {
+		ok = true
+		_, isMessage := evt.(*events.Message)
+		_, isHistory := evt.(*events.HistorySync)
+		// whatsmeow treats a handler panic as success. Catch it here so a
+		// failed message stays pending in the decrypted event buffer.
 		defer func() {
 			if r := recover(); r != nil {
+				if isMessage {
+					ok = false
+				}
 				if limits != nil {
 					limits.persistenceFailed.Store(true)
 				}
@@ -95,13 +91,70 @@ func (a *App) addSyncEventHandler(ctx context.Context, opts SyncOptions, message
 				}
 			}
 		}()
+		if limits != nil {
+			if isMessage || isHistory {
+				defer limits.stopIfLimited()
+			}
+			defer func() {
+				if !ok {
+					limits.persistenceFailed.Store(true)
+				}
+			}()
+		}
+		if opts.standalone && !isMessage {
+			// With synchronous acks, primary-device recovery would take the
+			// foreground send lock. Leave the unreadable stanza for sync.
+			if _, unreadable := evt.(*events.UndecryptableMessage); unreadable {
+				return false
+			}
+			// Chat-state commands already register ordered app-state persistence.
+			if a.chatStateHandlers.Load() == 0 {
+				switch evt.(type) {
+				case *events.MarkChatAsRead, *events.DeleteForMe, *events.Star:
+					if err := a.persistAppStateEvent(ctx, evt, nil); err != nil {
+						for _, collection := range appStateCollectionsForEvent(evt) {
+							if markErr := a.messageDB(ctx).MarkAppStateRecoveryRequired(string(collection)); markErr != nil {
+								a.emitWarning("app_state_recovery_marker_failed", markErr.Error(), nil)
+							}
+						}
+						return false
+					}
+				}
+			}
+			if receipt, ok := evt.(*events.Receipt); ok && ctx.Err() == nil {
+				a.handleReceiptPersistenceEvent(ctx, receipt)
+			}
+			return true
+		}
+		if isMessage && ctx.Err() != nil {
+			return false
+		}
+		if mediaQ != nil {
+			if !mediaQ.beginProducer() {
+				return !isMessage // shutting down: a message that is not stored is not acked
+			}
+			defer mediaQ.endProducer()
+		}
+		if opts.Mode == SyncModeFollow && syncActivityEvent(evt) {
+			a.writeHeartbeat()
+		}
+
 		switch v := evt.(type) {
 		case *events.Message:
 			lastEvent.Store(nowUTC().UnixNano())
-			if notif := historySyncNotificationFromMessage(v); notif != nil && notif.GetSyncType() != waE2E.HistorySyncType_ON_DEMAND {
-				a.downloadAndHandleHistorySync(ctx, opts, notif, messagesStored, lastEvent, enqueueMedia, limits)
+			if !a.handleLiveSyncMessage(ctx, opts, v, messagesStored, enqueueMedia, enqueueWebhookMessage, limits) {
+				return false
 			}
-			a.handleLiveSyncMessage(ctx, opts, v, messagesStored, enqueueMedia, enqueueWebhookMessage, limits)
+			// Only the linked account can supply history. Mixed visible content
+			// from any other sender was already handled above.
+			if notif := historySyncNotificationFromMessage(v); notif != nil && v.Info.IsFromMe {
+				// Sync can also receive a late reply to a previous backfill.
+				if opts.standalone {
+					return false
+				}
+				return a.downloadAndHandleHistorySync(ctx, opts, v, notif, messagesStored, lastEvent, enqueueMedia, limits)
+			}
+			return true
 		case *events.CallOffer, *events.CallAccept, *events.CallPreAccept, *events.CallTransport,
 			*events.CallOfferNotice, *events.CallRelayLatency, *events.CallTerminate, *events.CallReject:
 			lastEvent.Store(nowUTC().UnixNano())
@@ -123,9 +176,9 @@ func (a *App) addSyncEventHandler(ctx context.Context, opts SyncOptions, message
 			})
 		case *events.HistorySync:
 			lastEvent.Store(nowUTC().UnixNano())
-			a.handleHistorySync(ctx, opts, v, messagesStored, lastEvent, enqueueMedia, limits)
+			ok = a.handleHistorySync(ctx, opts, v, messagesStored, lastEvent, enqueueMedia, limits)
 			// Backfill checks local anchors as soon as it receives this response.
-			if opts.afterHistorySync != nil {
+			if ok && opts.afterHistorySync != nil {
 				opts.afterHistorySync(v)
 			}
 		case *events.Receipt:
@@ -273,8 +326,9 @@ func (a *App) addSyncEventHandler(ctx context.Context, opts SyncOptions, message
 			default:
 			}
 		}
-	})
-	return handlerID, &appStateRecoveries
+		return ok
+	}
+	return handler, &appStateRecoveries
 }
 
 func (a *App) handleKeepAliveTimeout(opts SyncOptions, evt *events.KeepAliveTimeout, staleReconnect chan<- staleReconnectRequest) {
@@ -484,11 +538,8 @@ func readByThisAccountElsewhere(evt *events.Receipt) bool {
 func (a *App) handleReceiptEvent(ctx context.Context, evt *events.Receipt) {
 	chat := a.canonicalStoreJID(ctx, evt.Chat)
 	chatJID := canonicalJIDString(chat)
-	through, ids, err := a.receiptReadPosition(chatJID, evt)
-	if err == nil {
-		err = a.clearChatUnreadFromEvent(chatJID, through, ids)
-	}
-	if err != nil {
+	db := a.messageDB(ctx)
+	if err := clearChatUnreadFromEvent(db, chatJID, evt.Timestamp, evt.MessageIDs, evt.Timestamp); err != nil {
 		a.emitWarning(
 			"receipt_read_self_store_failed",
 			fmt.Sprintf("warning: failed to clear unread count from read-self receipt for chat %s: %v", chat, err),
@@ -503,7 +554,12 @@ func (a *App) handleDeleteForMeEvent(ctx context.Context, evt *events.DeleteForM
 	}
 	chat := a.canonicalStoreJID(ctx, evt.ChatJID)
 	chatJID := canonicalJIDString(chat)
-	if err := a.db.UpsertChat(chatJID, chatKind(chat), a.wa.ResolveChatName(ctx, chat, ""), evt.Timestamp); err != nil {
+	db := a.messageDB(ctx)
+	var name string
+	if db == a.db {
+		name = a.wa.ResolveChatName(ctx, chat, "")
+	}
+	if err := db.UpsertChat(chatJID, chatKind(chat), name, evt.Timestamp); err != nil {
 		a.emitWarning(
 			"delete_for_me_chat_store_failed",
 			fmt.Sprintf("warning: failed to store chat for delete-for-me message %s: %v", evt.MessageID, err),
@@ -521,7 +577,7 @@ func (a *App) handleDeleteForMeEvent(ctx context.Context, evt *events.DeleteForM
 			senderJID = chatJID
 		}
 	}
-	if err := a.db.MarkMessageDeletedForMe(chatJID, evt.MessageID, senderJID, evt.IsFromMe, evt.Timestamp); err != nil {
+	if err := db.MarkMessageDeletedForMe(chatJID, evt.MessageID, senderJID, evt.IsFromMe, evt.Timestamp); err != nil {
 		a.emitWarning(
 			"delete_for_me_store_failed",
 			fmt.Sprintf("warning: failed to store delete-for-me state for message %s: %v", evt.MessageID, err),
@@ -604,7 +660,7 @@ func (a *App) handleStarEvent(ctx context.Context, evt *events.Star) error {
 	if !evt.SenderJID.IsEmpty() {
 		senderJID = canonicalJIDString(a.canonicalStoreJID(ctx, evt.SenderJID))
 	}
-	if err := a.db.SetStarred(store.SetStarredParams{
+	if err := a.messageDB(ctx).SetStarred(store.SetStarredParams{
 		ChatJID:   canonicalJIDString(a.canonicalStoreJID(ctx, evt.ChatJID)),
 		MsgID:     evt.MessageID,
 		SenderJID: senderJID,
@@ -658,35 +714,36 @@ func (a *App) hdAuthorMatches(ctx context.Context, pm *wa.ParsedMessage, partici
 	return a.sameCanonicalIdentity(ctx, sender, author)
 }
 
-func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *events.Message, messagesStored *atomic.Int64, enqueueMedia func(string, string), enqueueWebhook func(wa.ParsedMessage), limits ...*syncStorageLimits) {
+func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *events.Message, messagesStored *atomic.Int64, enqueueMedia func(string, string), enqueueWebhook func(wa.ParsedMessage), limits ...*syncStorageLimits) bool {
 	observedArchiveMS, observedSettingMS, archiveDisabled := a.observedArchiveBoundary(ctx, v.Info.Chat)
 	var ok bool
 	v, ok = a.decryptSecretEdit(ctx, v)
-	if !ok {
-		return
+	if v == nil {
+		return ok
 	}
 	pm := wa.ParseLiveMessage(v)
-	if a.handleHousekeeping(ctx, pm, limits...) {
-		return
+	if pm.Housekeeping {
+		return a.handleHousekeeping(ctx, pm, limits...)
 	}
+	contentReady := true
 	if v.Message.GetEncCommentMessage() != nil {
-		a.decryptComment(ctx, &pm, v)
+		contentReady = a.decryptComment(ctx, &pm, v)
 	}
-	if pm.ReactionToID != "" && pm.ReactionEmoji == "" && v.Message != nil && v.Message.GetEncReactionMessage() != nil {
-		a.decryptEncryptedReaction(ctx, &pm, v)
+	if pm.ReactionToID != "" && pm.ReactionEmoji == "" && v.Message.GetEncReactionMessage() != nil {
+		contentReady = a.decryptEncryptedReaction(ctx, &pm, v) && contentReady
 	}
 	// Protocol retries can share an ID with decoded content. Preserve useful
 	// payloads so a later retry cannot look like a first unread transition.
 	// An explicit empty edit is a content update, not a protocol retry.
 	if !pm.Edited && !pm.HasContent() && pm.ID != "" && !pm.Chat.IsEmpty() && pm.Chat != types.StatusBroadcastJID {
 		chat := canonicalJIDString(a.canonicalStoreJID(ctx, pm.Chat))
-		if existing, err := a.db.GetMessage(chat, pm.ID); err == nil && !liveUnreadPlaceholder(existing) {
-			return
+		if existing, err := a.db.GetMessage(chat, pm.ID); err == nil && !existing.IsUnreadPlaceholder() {
+			return contentReady
 		}
 	}
 	a.validateHDParent(ctx, &pm)
 	incrementUnread := a.shouldIncrementLiveUnread(ctx, pm)
-	storeOptions := messageStoreOptions{archiveIncoming: incrementUnread && !pm.Edited && !archiveDisabled, archiveObservedMS: observedArchiveMS, archiveSettingObservedMS: observedSettingMS}
+	storeOptions := messageStoreOptions{localOnly: opts.standalone, incrementUnread: incrementUnread, archiveIncoming: incrementUnread && !pm.Edited && !archiveDisabled, archiveObservedMS: observedArchiveMS, archiveSettingObservedMS: observedSettingMS}
 	stored := false
 	if storeOptions.archiveIncoming {
 		if ticket, queued := a.appStatePersist.reserveAfterPending(); queued {
@@ -710,37 +767,78 @@ func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *ev
 			}()
 		}
 	}
-	if err := a.storeParsedMessageForSync(ctx, pm, storeOptions, limits...); err == nil {
-		stored = true
-		if incrementUnread {
-			a.incrementLiveUnread(ctx, pm)
+	err := a.storeParsedMessageForSync(ctx, pm, storeOptions, limits...)
+	if err != nil {
+		if !errors.Is(err, errSyncStorageLimitReached) && ctx.Err() == nil {
+			a.emitStoreFailed(pm.ID, pm.Chat.String(), err)
 		}
+		return false
+	}
+	stored = true
+	if !contentReady {
+		return false
+	}
+	sideEffectCtx := ctx
+	if ctx.Err() != nil {
+		sideEffectCtx = context.WithoutCancel(ctx)
+	}
+	if !a.handlePollSideEffects(sideEffectCtx, pm, v, storeOptions) {
+		return false
+	}
+	if !opts.standalone {
 		a.emitSyncProgress(messagesStored.Add(1))
-		if enqueueWebhook != nil {
-			enqueueWebhook(pm)
-		}
-		sideEffectCtx := ctx
-		if ctx.Err() != nil {
-			sideEffectCtx = context.WithoutCancel(ctx)
-		}
-		a.handlePollSideEffects(sideEffectCtx, pm, v)
+	}
+	if enqueueWebhook != nil {
+		enqueueWebhook(pm)
 	}
 	if opts.DownloadMedia && pm.Media != nil && pm.ID != "" {
 		enqueueMedia(canonicalJIDString(a.canonicalStoreJID(ctx, pm.Chat)), pm.ID)
 	}
+	return true
 }
 
-func (a *App) downloadAndHandleHistorySync(ctx context.Context, opts SyncOptions, notif *waE2E.HistorySyncNotification, messagesStored, lastEvent *atomic.Int64, enqueueMedia func(string, string), limits ...*syncStorageLimits) {
+func (a *App) emitStoreFailed(msgID, chat string, err error) {
+	a.emitOrPrint("store_failed", map[string]any{
+		"message_id": msgID,
+		"chat":       chat,
+		"error":      err.Error(),
+	}, "\nwarning: failed to store message %s in %s: %v (fix the storage error and restart sync to allow redelivery)\n", msgID, chat, err)
+}
+
+func (a *App) downloadAndHandleHistorySync(ctx context.Context, opts SyncOptions, evt *events.Message, notif *waE2E.HistorySyncNotification, messagesStored, lastEvent *atomic.Int64, enqueueMedia func(string, string), limits ...*syncStorageLimits) bool {
+	onDemand := notif.GetSyncType() == waE2E.HistorySyncType_ON_DEMAND
 	data, err := a.wa.DownloadHistorySync(ctx, notif)
-	if err != nil {
-		a.emitWarning(
-			"history_download_failed",
-			fmt.Sprintf("warning: failed to download history sync: %v", err),
-			map[string]any{"error": err.Error()},
-		)
-		return
+	if err == nil && (data == nil || (onDemand && data.GetSyncType() != waHistorySync.HistorySync_ON_DEMAND)) {
+		err = errors.New("missing or mismatched history chunk")
 	}
-	a.handleHistorySync(ctx, opts, &events.HistorySync{Data: data}, messagesStored, lastEvent, enqueueMedia, limits...)
+	if err != nil {
+		code, what := "history_download_failed", "history sync"
+		if onDemand {
+			code, what = "on_demand_history_download_failed", "on-demand history sync"
+		}
+		a.emitWarning(code, fmt.Sprintf("warning: failed to download %s: %v", what, err), map[string]any{"error": err.Error()})
+		return false
+	}
+	hs := &events.HistorySync{Data: data}
+	opts.historySource = &evt.Info
+	if !a.handleHistorySync(ctx, opts, hs, messagesStored, lastEvent, enqueueMedia, limits...) {
+		return false
+	}
+	// Backfill waits for the page in SQLite. A failed network receipt
+	// leaves the envelope pending without repeating the local request.
+	if onDemand && opts.afterHistorySync != nil {
+		defer opts.afterHistorySync(hs)
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	if err := a.wa.SendHistorySyncReceipt(ctx, evt.Info.ID); err != nil {
+		a.emitWarning("history_receipt_failed", err.Error(), nil)
+		return false
+	}
+	if onDemand {
+		return true
+	}
 	if err := a.wa.DeleteHistorySyncMedia(ctx, notif); err != nil {
 		a.emitWarning(
 			"history_delete_failed",
@@ -748,6 +846,7 @@ func (a *App) downloadAndHandleHistorySync(ctx context.Context, opts SyncOptions
 			map[string]any{"error": err.Error()},
 		)
 	}
+	return true
 }
 
 func historySyncNotificationFromMessage(v *events.Message) *waE2E.HistorySyncNotification {
@@ -803,7 +902,8 @@ func (w *historyUnhandledPayloadWarnings) flush(a *App) {
 	)
 }
 
-func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events.HistorySync, messagesStored, lastEvent *atomic.Int64, enqueueMedia func(string, string), limits ...*syncStorageLimits) {
+// Keep the history blob and withhold receipts for an incomplete chunk.
+func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events.HistorySync, messagesStored, lastEvent *atomic.Int64, enqueueMedia func(string, string), limits ...*syncStorageLimits) bool {
 	var unhandledWarnings historyUnhandledPayloadWarnings
 	defer unhandledWarnings.flush(a)
 	fields := map[string]any{"conversations": len(v.Data.Conversations)}
@@ -821,15 +921,18 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 		detail += fmt.Sprintf(", progress %d", v.Data.GetProgress())
 	}
 	a.emitOrPrint("history_sync", fields, "\nProcessing history sync (%s)...\n", detail)
-	a.storeHistoryCallLogRecords(ctx, v, lastEvent)
+	complete := a.storeHistoryCallLogRecords(ctx, v, lastEvent)
 	for _, conv := range v.Data.Conversations {
 		lastEvent.Store(nowUTC().UnixNano())
 		chatID := strings.TrimSpace(conv.GetID())
 		if chatID == "" {
 			continue
 		}
-		a.reportMemberLabelError(a.storeHistoryMemberLabels(ctx, conv), limits...)
-		a.storeHistoryUnreadCount(ctx, chatID, conv)
+		conversationReady := true
+		if err := a.storeHistoryMemberLabels(ctx, conv); err != nil {
+			a.reportMemberLabelError(err, limits...)
+			conversationReady = false
+		}
 		var pendingPolls []historyPollSideEffect
 		for _, m := range conv.Messages {
 			lastEvent.Store(nowUTC().UnixNano())
@@ -837,7 +940,11 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 				continue
 			}
 			pm := wa.ParseHistoryMessage(chatID, m.Message)
-			if a.handleHousekeeping(ctx, pm, limits...) || pm.ID == "" || pm.Chat.IsEmpty() {
+			if pm.Housekeeping {
+				conversationReady = a.handleHousekeeping(ctx, pm, limits...) && conversationReady
+				continue
+			}
+			if pm.ID == "" || pm.Chat.IsEmpty() {
 				continue
 			}
 			unwrapped := (&events.Message{RawMessage: m.Message.GetMessage()}).UnwrapRaw()
@@ -852,7 +959,8 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 					continue
 				}
 				evt, ok := a.decryptSecretEdit(ctx, evt)
-				if !ok {
+				if evt == nil {
+					conversationReady = conversationReady && ok
 					continue
 				}
 				pm = wa.ParseLiveMessage(evt)
@@ -871,7 +979,7 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 					}
 					// History can omit the group participant for our own messages.
 					pm.SenderJID = evt.Info.Sender.String()
-					a.decryptComment(ctx, &pm, evt)
+					conversationReady = a.decryptComment(ctx, &pm, evt) && conversationReady
 				}
 			}
 			var pollEvt *events.Message
@@ -888,7 +996,7 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 						map[string]any{"message_id": pm.ID, "error": err.Error()},
 					)
 				} else {
-					a.decryptEncryptedReaction(ctx, &pm, evt)
+					conversationReady = a.decryptEncryptedReaction(ctx, &pm, evt) && conversationReady
 				}
 			}
 			a.validateHDParent(ctx, &pm)
@@ -900,7 +1008,10 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 				}
 			} else if ctx.Err() != nil {
 				a.handleHistoryPollSideEffectsBatch(context.WithoutCancel(ctx), pendingPolls)
-				return
+				return false
+			} else {
+				a.emitStoreFailed(pm.ID, pm.Chat.String(), err)
+				conversationReady = false
 			}
 			if opts.DownloadMedia && pm.Media != nil && pm.ID != "" {
 				enqueueMedia(canonicalJIDString(a.canonicalStoreJID(ctx, pm.Chat)), pm.ID)
@@ -910,17 +1021,25 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 		if ctx.Err() != nil {
 			flushCtx = context.WithoutCancel(ctx)
 		}
-		a.handleHistoryPollSideEffectsBatch(flushCtx, pendingPolls)
+		conversationReady = a.handleHistoryPollSideEffectsBatch(flushCtx, pendingPolls) && conversationReady
+		// Don't apply a snapshot that counts rows an interrupted import
+		// hasn't saved yet. Those rows could next arrive as live messages.
+		if conversationReady && !a.storeHistoryUnreadCount(ctx, chatID, conv, opts.historySource) {
+			conversationReady = false
+		}
+		complete = complete && conversationReady
 	}
 	if !a.eventsEnabled() {
 		a.emitOrPrint("progress", map[string]any{"messages_synced": messagesStored.Load()}, "\rSynced %d messages...", messagesStored.Load())
 	}
+	return complete
 }
 
-func (a *App) storeHistoryCallLogRecords(ctx context.Context, v *events.HistorySync, lastEvent *atomic.Int64) {
+func (a *App) storeHistoryCallLogRecords(ctx context.Context, v *events.HistorySync, lastEvent *atomic.Int64) bool {
 	if v == nil || v.Data == nil {
-		return
+		return false
 	}
+	complete := true
 	identities := a.linkedIdentities()
 	self := types.JID{}
 	var alternateSelf []types.JID
@@ -935,6 +1054,7 @@ func (a *App) storeHistoryCallLogRecords(ctx context.Context, v *events.HistoryS
 			continue
 		}
 		if err := a.storeParsedCallEvent(ctx, call, "", ""); err != nil {
+			complete = false
 			a.emitWarning(
 				"history_call_log_store_failed",
 				fmt.Sprintf("warning: failed to store history call log %s: %v", call.CallID, err),
@@ -942,63 +1062,48 @@ func (a *App) storeHistoryCallLogRecords(ctx context.Context, v *events.HistoryS
 			)
 		}
 	}
+	return complete
 }
 
-func (a *App) incrementLiveUnread(ctx context.Context, pm wa.ParsedMessage) {
-	chat := a.canonicalStoreJID(ctx, pm.Chat)
-	if err := a.db.IncrementChatUnread(canonicalJIDString(chat)); err != nil {
-		a.emitWarning(
-			"live_unread_store_failed",
-			fmt.Sprintf("warning: failed to increment unread count for chat %s: %v", chat, err),
-			map[string]any{"chat_jid": chat.String(), "error": err.Error()},
-		)
-	}
+func readableMessage(pm wa.ParsedMessage) bool {
+	return pm.ID != "" && !pm.Chat.IsEmpty() && pm.Chat != types.StatusBroadcastJID &&
+		pm.HasContent() && !pm.Revoked && pm.ReactionToID == "" && pm.ReactionEmoji == ""
 }
 
 func (a *App) shouldIncrementLiveUnread(ctx context.Context, pm wa.ParsedMessage) bool {
-	if pm.FromMe || pm.ID == "" || pm.Chat.IsEmpty() || pm.Chat == types.StatusBroadcastJID ||
-		!pm.HasContent() || pm.Revoked || pm.ReactionToID != "" || pm.ReactionEmoji != "" {
+	if pm.FromMe || !readableMessage(pm) {
 		return false
 	}
 	chat := canonicalJIDString(a.canonicalStoreJID(ctx, pm.Chat))
 	if chat == "" {
 		return false
 	}
-	existing, err := a.db.GetMessage(chat, pm.ID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return true
-	}
-	return err == nil && liveUnreadPlaceholder(existing)
+	// This check also avoids queuing archive reconciliation for a duplicate.
+	// On a miss or read error, the writer decides under its transaction lock.
+	existing, err := a.messageDB(ctx).GetMessage(chat, pm.ID)
+	return err != nil || existing.IsUnreadPlaceholder()
 }
 
-// Contentless protocol rows never contributed unread content. Edits, deletion
-// tombstones and previously read payloads must remain duplicates even if empty.
-func liveUnreadPlaceholder(m store.Message) bool {
-	return m.DisplayText == "(message)" && strings.TrimSpace(m.Text) == "" &&
-		!m.FromMe && !m.Edited && !m.Revoked && !m.DeletedForMe &&
-		m.DeletedAt == nil && m.PayloadPurgedAt == nil &&
-		m.ReactionToID == "" && m.ReactionEmoji == "" &&
-		m.MediaType == "" && len(m.Buttons) == 0
-}
-
-func (a *App) storeHistoryUnreadCount(ctx context.Context, chatID string, conv *waHistorySync.Conversation) {
+func (a *App) storeHistoryUnreadCount(ctx context.Context, chatID string, conv *waHistorySync.Conversation, source *types.MessageInfo) bool {
 	if conv == nil || (conv.UnreadCount == nil && conv.MarkedAsUnread == nil) {
-		return
+		return true
 	}
 	chat, err := types.ParseJID(chatID)
 	if err != nil || chat.IsEmpty() {
-		return
+		return true
 	}
 	count := int(conv.GetUnreadCount())
 	chat = a.canonicalStoreJID(ctx, chat)
-	var storeErr error
-	if count > 0 {
-		storeErr = a.db.SetChatUnreadCount(canonicalJIDString(chat), count)
-	} else if conv.GetMarkedAsUnread() {
-		storeErr = a.db.SetChatUnread(canonicalJIDString(chat), true)
-	} else {
-		storeErr = a.db.SetChatUnreadCount(canonicalJIDString(chat), 0)
+	latest := conv.GetLastMsgTimestamp()
+	for _, m := range conv.GetMessages() {
+		latest = max(latest, m.GetMessage().GetMessageTimestamp())
 	}
+	var snapshotID string
+	var snapshotTS int64
+	if source != nil {
+		snapshotID, snapshotTS = source.ID, source.Timestamp.Unix()
+	}
+	storeErr := a.db.ApplyHistoryUnread(canonicalJIDString(chat), conv.UnreadCount, conv.GetMarkedAsUnread(), latest, snapshotID, snapshotTS)
 	if storeErr != nil {
 		a.emitWarning(
 			"history_unread_store_failed",
@@ -1006,6 +1111,7 @@ func (a *App) storeHistoryUnreadCount(ctx context.Context, chatID string, conv *
 			map[string]any{"chat_jid": chat.String(), "unread_count": count, "error": storeErr.Error()},
 		)
 	}
+	return storeErr == nil
 }
 
 func (a *App) emitSyncProgress(total int64) {
@@ -1022,7 +1128,7 @@ func (a *App) storeParsedMessageForSync(ctx context.Context, pm wa.ParsedMessage
 	return a.storeParsedMessage(ctx, pm, options)
 }
 
-func (a *App) decryptEncryptedReaction(ctx context.Context, pm *wa.ParsedMessage, msg *events.Message) {
+func (a *App) decryptEncryptedReaction(ctx context.Context, pm *wa.ParsedMessage, msg *events.Message) bool {
 	reaction, err := a.wa.DecryptReaction(ctx, msg)
 	if err != nil {
 		a.emitWarning(
@@ -1030,10 +1136,21 @@ func (a *App) decryptEncryptedReaction(ctx context.Context, pm *wa.ParsedMessage
 			fmt.Sprintf("warning: failed to decrypt reaction message %s: %v", pm.ID, err),
 			map[string]any{"message_id": pm.ID, "error": err.Error()},
 		)
-		return
+		if !errors.Is(err, whatsmeow.ErrOriginalMessageSecretNotFound) {
+			return !secretLookupFailed(err)
+		}
+		// The persisted fallback is also the retry marker across restarts.
+		// Don't hold a whole history chunk forever for a missing secret.
+		chat := canonicalJIDString(a.canonicalStoreJID(ctx, pm.Chat))
+		prev, lookupErr := a.messageDB(ctx).GetMessage(chat, pm.ID)
+		if lookupErr != nil || prev.ReactionToID != pm.ReactionToID {
+			return false
+		}
+		pm.ReactionEmoji = prev.ReactionEmoji
+		return true
 	}
 	if reaction == nil {
-		return
+		return true
 	}
 	pm.ReactionEmoji = reaction.GetText()
 	if pm.ReactionToID == "" {
@@ -1041,6 +1158,7 @@ func (a *App) decryptEncryptedReaction(ctx context.Context, pm *wa.ParsedMessage
 			pm.ReactionToID = key.GetID()
 		}
 	}
+	return true
 }
 
 // Failure events do not identify the exact retry path. Even typed unavailable

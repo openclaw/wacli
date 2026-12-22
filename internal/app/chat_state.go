@@ -41,6 +41,7 @@ func (a *App) AddChatStatePersistenceHandler(ctx context.Context) (func(), error
 		return nil, err
 	}
 	waClient := a.WA()
+	a.chatStateHandlers.Add(1)
 	handlerID := waClient.AddEventHandler(func(evt any) {
 		switch v := evt.(type) {
 		case *events.AppState, *events.Star, *events.DeleteForMe,
@@ -55,6 +56,7 @@ func (a *App) AddChatStatePersistenceHandler(ctx context.Context) (func(), error
 	return func() {
 		once.Do(func() {
 			waClient.RemoveEventHandler(handlerID)
+			a.chatStateHandlers.Add(-1)
 		})
 	}, nil
 }
@@ -907,9 +909,9 @@ func (a *App) handleChatStateEvent(ctx context.Context, evt any) error {
 		var err error
 		if v.Action.GetRead() {
 			through, ids := markChatAsReadPosition(v)
-			err = a.clearChatUnreadFromEvent(canonicalJIDString(chat), through, ids)
+			err = clearChatUnreadFromEvent(a.messageDB(ctx), canonicalJIDString(chat), through, ids, v.Timestamp)
 		} else {
-			err = a.db.SetChatUnread(canonicalJIDString(chat), true)
+			err = a.messageDB(ctx).MarkChatUnreadAt(canonicalJIDString(chat), v.Timestamp)
 		}
 		if err != nil {
 			a.emitChatStateWarning("mark_read", v.JID, err)

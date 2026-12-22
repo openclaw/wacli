@@ -139,18 +139,21 @@ func (d *DB) SetChatMutedUntil(jid string, mutedUntil int64) error {
 
 func (d *DB) SetChatUnread(jid string, unread bool) error {
 	if unread {
-		_, err := d.sql.ExecContext(storeCtx(), `
-			INSERT INTO chats(jid, kind, unread)
-			VALUES(?, 'unknown', 1)
-			ON CONFLICT(jid) DO UPDATE SET unread=1
-		`, jid)
-		return err
+		return d.MarkChatUnreadAt(jid, nowUTC())
+	}
+	return d.SetChatUnreadCount(jid, 0)
+}
+
+func (d *DB) MarkChatUnreadAt(jid string, at time.Time) error {
+	if at.IsZero() {
+		at = nowUTC()
 	}
 	_, err := d.sql.ExecContext(storeCtx(), `
-		INSERT INTO chats(jid, kind, unread, unread_count)
-		VALUES(?, 'unknown', 0, 0)
-		ON CONFLICT(jid) DO UPDATE SET unread=0, unread_count=0
-	`, jid)
+		INSERT INTO chats(jid, kind, unread, history_read_at)
+		VALUES(?, 'unknown', 1, ?)
+		ON CONFLICT(jid) DO UPDATE SET unread=1, history_read_at=excluded.history_read_at
+		WHERE MAX(COALESCE(history_read_at,0),COALESCE(history_unread_ts,0)) <= excluded.history_read_at
+	`, jid, unix(at))
 	return err
 }
 
@@ -165,19 +168,69 @@ func (d *DB) SetChatUnreadCount(jid string, count int) error {
 	_, err := d.sql.ExecContext(storeCtx(), `
 		INSERT INTO chats(jid, kind, unread, unread_count)
 		VALUES(?, 'unknown', ?, ?)
-		ON CONFLICT(jid) DO UPDATE SET unread=excluded.unread, unread_count=excluded.unread_count
+		ON CONFLICT(jid) DO UPDATE SET unread=excluded.unread, unread_count=excluded.unread_count,
+			history_read_at=CASE WHEN excluded.unread=0 THEN unixepoch() ELSE history_read_at END
 	`, jid, unread, count)
 	return err
 }
 
-func (d *DB) IncrementChatUnread(jid string) error {
+// ApplyHistoryUnread runs after importing the conversation's messages.
+// Add only the still-unread arrivals after the snapshot. A read boundary
+// applies to snapshot time, not the latest message. A read can cover only a
+// prefix, and the phone can update its marker without sending a message.
+// Remember every notification ID in the newest second only. A retry of
+// the first of two chunks in that second must not undo the second.
+func (d *DB) ApplyHistoryUnread(jid string, reported *uint32, marked bool, latest uint64, snapshotID string, snapshotTS int64) error {
+	var count uint32
+	if reported != nil {
+		count = *reported
+	}
+	// An empty snapshot can update existing counts, but its notification
+	// time is not proof that a missing message has already been counted.
+	cutoff := latest
+	if cutoff == 0 && snapshotTS > 0 {
+		cutoff = uint64(snapshotTS)
+	}
 	_, err := d.sql.ExecContext(storeCtx(), `
+		WITH newer AS (SELECT COUNT(*) AS n FROM messages WHERE `+receiptEligible+` AND ts > ?),
+		suffix AS (SELECT COUNT(*) AS n FROM messages WHERE `+receiptEligible+`
+			AND ts > (SELECT read_through_ts FROM chats WHERE jid=?) AND ts <= ?)
+		INSERT INTO chats(jid, kind, unread, unread_count, history_unread_ts, history_unread_ids, history_covered_ts)
+		VALUES(?, 'unknown', ?, ?, :snapshot, json_array(:id), CASE WHEN :reported THEN :latest ELSE 0 END)
+		ON CONFLICT(jid) DO UPDATE SET
+			history_covered_ts=MAX(COALESCE(chats.history_covered_ts,0), excluded.history_covered_ts),
+			history_unread_ts=excluded.history_unread_ts,
+			history_unread_ids=CASE WHEN chats.history_unread_ts=excluded.history_unread_ts
+				THEN json_insert(chats.history_unread_ids,'$[#]',:id) ELSE excluded.history_unread_ids END,
+			unread=excluded.unread OR (chats.unread_count>0 AND (NOT :reported OR (SELECT n FROM newer)>0)),
+			unread_count=CASE
+				WHEN NOT :reported THEN chats.unread_count
+				WHEN chats.history_read_at >= excluded.history_unread_ts THEN
+					MAX(chats.unread_count, MIN(excluded.unread_count,(SELECT n FROM suffix))
+						+ MIN(chats.unread_count,(SELECT n FROM newer)))
+				ELSE excluded.unread_count + MIN(chats.unread_count,(SELECT n FROM newer)) END
+		WHERE (chats.history_read_at IS NULL OR chats.history_read_at < excluded.history_unread_ts
+			OR (excluded.unread_count > 0 AND chats.read_through_ts IS NOT NULL AND (SELECT n FROM suffix)>0))
+			AND (chats.history_unread_ts IS NULL OR chats.history_unread_ts < excluded.history_unread_ts
+				OR (chats.history_unread_ts=excluded.history_unread_ts AND NOT EXISTS (
+					SELECT 1 FROM json_each(chats.history_unread_ids) WHERE value = :id)))
+	`, jid, cutoff, jid, jid, cutoff, jid, boolToInt(count > 0 || marked), count,
+		sql.Named("snapshot", max(snapshotTS, int64(latest))), sql.Named("id", snapshotID),
+		sql.Named("reported", reported != nil), sql.Named("latest", latest))
+	return err
+}
+
+// A redelivery can fill a hole covered by a read or a snapshot. Keep
+// same-second arrivals eligible because they can follow the read boundary.
+func incrementChatUnread(db storedb.DBTX, jid string, ts time.Time) error {
+	_, err := db.ExecContext(storeCtx(), `
 		INSERT INTO chats(jid, kind, unread, unread_count)
 		VALUES(?, 'unknown', 1, 1)
 		ON CONFLICT(jid) DO UPDATE SET
 			unread=1,
 			unread_count=COALESCE(chats.unread_count, 0) + 1
-	`, jid)
+		WHERE MAX(COALESCE(chats.read_through_ts,0),COALESCE(chats.history_covered_ts,0)) <= ?
+	`, jid, unix(ts))
 	return err
 }
 

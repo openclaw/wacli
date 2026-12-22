@@ -2812,6 +2812,7 @@ func TestSyncDownloadsHistoryNotificationBeforeProcessing(t *testing.T) {
 	syncType := waE2E.HistorySyncType_INITIAL_BOOTSTRAP
 	notif := &waE2E.HistorySyncNotification{SyncType: &syncType}
 	f.connectEvents = []any{&events.Message{
+		Info: types.MessageInfo{MessageSource: types.MessageSource{IsFromMe: true}},
 		Message: &waProto.Message{
 			ProtocolMessage: &waProto.ProtocolMessage{
 				HistorySyncNotification: notif,
@@ -2843,9 +2844,6 @@ func TestSyncDownloadsHistoryNotificationBeforeProcessing(t *testing.T) {
 	}
 	if got := f.deleteHistoryCalls; len(got) != 1 || got[0] != notif {
 		t.Fatalf("delete history calls = %v, want notification %p", got, notif)
-	}
-	if got := f.manualHistorySyncCalls; len(got) != 2 || !got[0] || got[1] {
-		t.Fatalf("manual history calls = %v", got)
 	}
 }
 

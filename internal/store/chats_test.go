@@ -144,7 +144,7 @@ func TestChatStateColumnsAndFilters(t *testing.T) {
 	if !chats[1].Muted() || !chats[1].Unread || chats[1].UnreadCount != 4 {
 		t.Fatalf("expected muted/unread state on second chat, got %+v", chats[1])
 	}
-	if err := db.IncrementChatUnread("b@g.us"); err != nil {
+	if err := incrementChatUnread(db.sql, "b@g.us", nowUTC()); err != nil {
 		t.Fatalf("IncrementChatUnread: %v", err)
 	}
 	c, err := db.GetChat("b@g.us")
@@ -215,7 +215,7 @@ func TestMarkerOnlyUnreadHasNoUnreadCount(t *testing.T) {
 		t.Fatalf("no-unread filter chats = %+v, want only read chat", chats)
 	}
 
-	if err := db.IncrementChatUnread("marker@s.whatsapp.net"); err != nil {
+	if err := incrementChatUnread(db.sql, "marker@s.whatsapp.net", nowUTC()); err != nil {
 		t.Fatalf("IncrementChatUnread marker: %v", err)
 	}
 	c, err = db.GetChat("marker@s.whatsapp.net")

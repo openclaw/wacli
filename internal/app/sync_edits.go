@@ -2,10 +2,12 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/openclaw/wacli/internal/wa"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
@@ -101,6 +103,7 @@ func containsNestedProtocolMutation(msg *waE2E.Message) bool {
 		containsNestedProtocolMutation(msg.GetCommentMessage().GetMessage())
 }
 
+// A nil message denotes a rejected edit. The status tells the caller whether to confirm it.
 func (a *App) decryptSecretEdit(ctx context.Context, evt *events.Message) (*events.Message, bool) {
 	if evt == nil || !isSecretEdit(evt.Message) {
 		return evt, true
@@ -114,7 +117,7 @@ func (a *App) decryptSecretEdit(ctx context.Context, evt *events.Message) (*even
 			fmt.Sprintf("warning: encrypted edit %s has no target message ID", messageID),
 			map[string]any{"message_id": messageID},
 		)
-		return nil, false
+		return nil, true
 	}
 	decrypted, err := a.wa.DecryptSecretEncryptedMessage(ctx, evt)
 	if err != nil {
@@ -123,7 +126,15 @@ func (a *App) decryptSecretEdit(ctx context.Context, evt *events.Message) (*even
 			fmt.Sprintf("warning: failed to decrypt message edit %s: %v", messageID, err),
 			map[string]any{"message_id": messageID, "error": err.Error()},
 		)
-		return nil, false
+		if errors.Is(err, whatsmeow.ErrOriginalMessageSecretNotFound) {
+			chat := canonicalJIDString(a.canonicalStoreJID(ctx, evt.Info.Chat))
+			retry, saveErr := a.messageDB(ctx).DeferEncryptedEdit(chat, messageID)
+			if saveErr != nil {
+				a.emitStoreFailed(messageID, chat, saveErr)
+			}
+			return nil, saveErr == nil && !retry
+		}
+		return nil, !secretLookupFailed(err)
 	}
 	protocol := decrypted.GetProtocolMessage()
 	if protocol.GetType() != waE2E.ProtocolMessage_MESSAGE_EDIT || protocol.GetEditedMessage() == nil {
@@ -132,7 +143,7 @@ func (a *App) decryptSecretEdit(ctx context.Context, evt *events.Message) (*even
 			fmt.Sprintf("warning: encrypted edit %s decrypted to an unexpected payload", messageID),
 			map[string]any{"message_id": messageID},
 		)
-		return nil, false
+		return nil, true
 	}
 	if decryptedTarget := strings.TrimSpace(protocol.GetKey().GetID()); decryptedTarget != "" && decryptedTarget != target.GetID() {
 		a.emitWarning(
@@ -140,7 +151,7 @@ func (a *App) decryptSecretEdit(ctx context.Context, evt *events.Message) (*even
 			fmt.Sprintf("warning: encrypted edit %s target does not match decrypted payload", messageID),
 			map[string]any{"message_id": messageID},
 		)
-		return nil, false
+		return nil, true
 	}
 	if !a.messageKeyChatMatches(ctx, evt.Info.Chat, evt.Info.IsFromMe, target) {
 		a.emitWarning(
@@ -148,7 +159,7 @@ func (a *App) decryptSecretEdit(ctx context.Context, evt *events.Message) (*even
 			fmt.Sprintf("warning: encrypted edit %s target chat does not match the authenticated chat", messageID),
 			map[string]any{"message_id": messageID},
 		)
-		return nil, false
+		return nil, true
 	}
 	if !a.secretEditSenderMatches(ctx, evt, target) {
 		a.emitWarning(
@@ -156,7 +167,7 @@ func (a *App) decryptSecretEdit(ctx context.Context, evt *events.Message) (*even
 			fmt.Sprintf("warning: encrypted edit %s sender does not own the target message", messageID),
 			map[string]any{"message_id": messageID},
 		)
-		return nil, false
+		return nil, true
 	}
 	if containsNestedProtocolMutation(protocol.GetEditedMessage()) {
 		a.emitWarning(
@@ -164,7 +175,7 @@ func (a *App) decryptSecretEdit(ctx context.Context, evt *events.Message) (*even
 			fmt.Sprintf("warning: encrypted edit %s contains a nested protocol mutation", messageID),
 			map[string]any{"message_id": messageID},
 		)
-		return nil, false
+		return nil, true
 	}
 	protocol.Key = normalizedSecretEditTarget(evt, target.GetID())
 	parsed := wa.ParseLiveMessage(&events.Message{Info: evt.Info, Message: decrypted})
@@ -178,7 +189,7 @@ func (a *App) decryptSecretEdit(ctx context.Context, evt *events.Message) (*even
 			fmt.Sprintf("warning: encrypted edit %s contains unsupported payload %s", messageID, payload),
 			map[string]any{"message_id": messageID, "payload": payload},
 		)
-		return nil, false
+		return nil, true
 	}
 	parsedSender, err := types.ParseJID(strings.TrimSpace(parsed.SenderJID))
 	if err != nil || !parsed.Edited || parsed.Revoked || parsed.ID != target.GetID() || parsed.FromMe != evt.Info.IsFromMe ||
@@ -189,7 +200,7 @@ func (a *App) decryptSecretEdit(ctx context.Context, evt *events.Message) (*even
 			fmt.Sprintf("warning: encrypted edit %s changed identity while parsing", messageID),
 			map[string]any{"message_id": messageID},
 		)
-		return nil, false
+		return nil, true
 	}
 	return &events.Message{Info: evt.Info, Message: decrypted}, true
 }

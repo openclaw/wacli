@@ -55,6 +55,31 @@ var schemaMigrations = []migration{
 	{version: 45, name: "bounded message edit history", up: migrateEditHistory},
 	{version: 46, name: "message arrival journal and send provenance", up: migrateArrivals},
 	{version: 47, name: "HD media parent links", up: migrateHDParents},
+	{version: 48, name: "message delivery replay state", up: migrateDeliveryState},
+}
+
+func migrateDeliveryState(d *DB) error {
+	if exists, err := d.tableExists("messages"); err != nil {
+		return err
+	} else if exists {
+		if err := d.addMissingColumns("messages",
+			schemaColumn{"poll_retries", `ALTER TABLE messages ADD COLUMN poll_retries INTEGER NOT NULL DEFAULT 0`},
+			schemaColumn{"awaiting_original", `ALTER TABLE messages ADD COLUMN awaiting_original INTEGER NOT NULL DEFAULT 0`},
+		); err != nil {
+			return err
+		}
+	}
+	if exists, err := d.tableExists("chats"); err != nil || !exists {
+		return err
+	}
+	return d.addMissingColumns("chats",
+		schemaColumn{"pending_read_ids", `ALTER TABLE chats ADD COLUMN pending_read_ids TEXT`},
+		schemaColumn{"read_through_ts", `ALTER TABLE chats ADD COLUMN read_through_ts INTEGER`},
+		schemaColumn{"history_read_at", `ALTER TABLE chats ADD COLUMN history_read_at INTEGER`},
+		schemaColumn{"history_covered_ts", `ALTER TABLE chats ADD COLUMN history_covered_ts INTEGER`},
+		schemaColumn{"history_unread_ts", `ALTER TABLE chats ADD COLUMN history_unread_ts INTEGER`},
+		schemaColumn{"history_unread_ids", `ALTER TABLE chats ADD COLUMN history_unread_ids TEXT`},
+	)
 }
 
 // Zero leaves legacy rows' existing timestamp as their freshness watermark.

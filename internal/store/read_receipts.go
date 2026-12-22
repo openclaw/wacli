@@ -118,6 +118,7 @@ func (d *DB) readReceiptCandidates(jid, throughID string, limit int) ([]MessageI
 // to acknowledge. Recheck eligibility atomically so an arrival after selection
 // keeps its count or marker. No message read boundary or network state changes.
 func (d *DB) ClearChatUnreadMarker(jid string) error {
-	_, err := d.sql.ExecContext(storeCtx(), "UPDATE chats SET unread = 0, unread_count = 0 WHERE jid = ? AND NOT EXISTS (SELECT 1 FROM messages WHERE "+receiptEligible+")", jid, jid)
+	_, err := d.sql.ExecContext(storeCtx(), `UPDATE chats SET unread = 0, unread_count = 0, history_read_at=unixepoch()
+		WHERE jid = ? AND NOT EXISTS (SELECT 1 FROM messages WHERE `+receiptEligible+`)`, jid, jid)
 	return err
 }

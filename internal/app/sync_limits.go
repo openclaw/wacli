@@ -32,8 +32,18 @@ func (l *syncStorageLimits) StoreParsedMessage(ctx context.Context, pm wa.Parsed
 		}
 		return err
 	}
-	if err := l.app.checkSyncStorageLimits(l.opts); err != nil {
+	before := l.opts
+	if options.historySync && before.MaxMessages > 0 {
+		// The tail of a chunk may be entirely duplicates after the last
+		// new row filled the cap. The byte limit still applies to updates.
+		chat := canonicalJIDString(l.app.canonicalStoreJID(ctx, pm.Chat))
+		if _, err := l.app.db.GetMessage(chat, pm.ID); err == nil {
+			before.MaxMessages = 0
+		}
+	}
+	if err := l.app.checkSyncStorageLimits(before); err != nil {
 		l.setErr(err)
+		l.stopIfLimited()
 		return err
 	}
 	if err := l.app.storeParsedMessage(ctx, pm, options); err != nil {
@@ -62,9 +72,14 @@ func (l *syncStorageLimits) setErr(err error) {
 	l.mu.Lock()
 	if l.err == nil {
 		l.err = err
-		if l.cancel != nil {
-			l.cancel()
-		}
 	}
 	l.mu.Unlock()
+}
+
+// A post-write cap still permits the last message and its history receipt
+// to finish. A pre-write rejection stops the partial chunk immediately.
+func (l *syncStorageLimits) stopIfLimited() {
+	if l.cancel != nil && l.Err() != nil {
+		l.cancel()
+	}
 }
