@@ -64,6 +64,25 @@ test('release caller maps every required repository secret', () => {
   assert.match(releaseWorkflow, /TAP_TOKEN: \$\{\{ secrets\.HOMEBREW_TAP_TOKEN \}\}/);
 });
 
+test('Windows signing uses the protected environment in the shared workflow', () => {
+  assert.match(releaseWorkflow, /^      sign-windows: prepare$/m);
+  assert.match(releaseWorkflow, /^      sign-windows: required$/m);
+  assert.match(releaseWorkflow, /sign-go-cli-windows\.yml@v1/);
+  assert.match(releaseWorkflow, /!cancelled\(\) && !failure\(\) && !inputs\.dry_run && needs\.prepare\.result == 'success'/);
+  assert.match(releaseWorkflow, /!cancelled\(\) && !failure\(\) && \(inputs\.dry_run \|\|/);
+  assert.match(releaseWorkflow, /fromJSON\(needs\.prepare\.outputs\.windows-build\)\.unsignedId/);
+  assert.match(releaseWorkflow, /windows-build: \$\{\{ needs\.prepare\.outputs\.windows-build \}\}/);
+  assert.match(releaseWorkflow, /windows-signed-id: \$\{\{ needs\.sign-windows\.outputs\.signed-id \}\}/);
+  assert.match(releaseWorkflow, /needs\.prepare\.result == 'success' && needs\.sign-windows\.result == 'success'/);
+  assert.equal(releaseWorkflow.match(/id-token: write/g).length, 1);
+  assert.match(releaseWorkflow, /^      id-token: write$/m);
+  assert.match(releaseWorkflow, /dry-run: \$\{\{ inputs\.dry_run \}\}/);
+  for (const name of ['AZURE_CLIENT_ID', 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID']) {
+    assert.ok(releaseWorkflow.includes(`${name}: \${{ secrets.${name} }}`));
+  }
+  assert.doesNotMatch(releaseWorkflow, /secrets: inherit|environment:/);
+});
+
 test('shared workflow owns universal assembly and native verification', () => {
   assert.doesNotMatch(darwinConfig, /^universal_binaries:/m);
   assert.equal(existsSync(`${root}/.github/workflows/release-verify.yml`), false);

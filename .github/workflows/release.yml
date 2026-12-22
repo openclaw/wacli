@@ -16,8 +16,9 @@ on:
 permissions: {}
 
 jobs:
-  release:
-    permissions:
+  prepare:
+    if: ${{ !inputs.dry_run }}
+    permissions: &release-permissions
       actions: read
       checks: read
       contents: write
@@ -38,10 +39,51 @@ jobs:
       ci-check-events: '["push","pull_request"]'
       reproducible-rebuild: non-darwin
       strict-checks: false
-    secrets:
+      sign-windows: prepare
+    secrets: &release-secrets
       MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
       MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
       ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
       ASC_PRIVATE_KEY_P8: ${{ secrets.ASC_PRIVATE_KEY_P8 }}
       TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+
+  sign-windows:
+    needs: prepare
+    if: ${{ !cancelled() && !failure() && !inputs.dry_run && needs.prepare.result == 'success' }}
+    permissions:
+      id-token: write
+    uses: openclaw/release-workflows/.github/workflows/sign-go-cli-windows.yml@v1
+    with:
+      dry-run: ${{ inputs.dry_run }}
+      unsigned-id: ${{ fromJSON(needs.prepare.outputs.windows-build).unsignedId }}
+    secrets:
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+  release:
+    needs: [prepare, sign-windows]
+    if: >-
+      ${{ !cancelled() && !failure() && (inputs.dry_run ||
+          (needs.prepare.result == 'success' && needs.sign-windows.result == 'success')) }}
+    permissions: *release-permissions
+    uses: openclaw/release-workflows/.github/workflows/release-go-cli.yml@v1
+    with:
+      version: ${{ inputs.version }}
+      dry-run: ${{ inputs.dry_run }}
+      repository-type: openclaw
+      homebrew-tap: openclaw/homebrew-tap
+      homebrew-formula: wacli
+      archive-files: '["LICENSE","README.md"]'
+      checksum-filename: checksums.txt
+      nfpm: disabled
+      split-goreleaser-config: .goreleaser-linux-windows.yaml
+      stable-identifier: org.openclaw.wacli
+      ci-check-events: '["push","pull_request"]'
+      reproducible-rebuild: non-darwin
+      strict-checks: false
+      sign-windows: required
+      windows-build: ${{ needs.prepare.outputs.windows-build }}
+      windows-signed-id: ${{ needs.sign-windows.outputs.signed-id }}
+    secrets: *release-secrets
