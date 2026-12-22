@@ -701,6 +701,11 @@ func testBacklogHistory(t *testing.T, peer bool) {
 		t.Log(first.early[0])
 		return
 	}
+	// The history sender also supplies a session with the synthetic primary.
+	// Seed its preference so replay tests only history acknowledgements.
+	if err := a.DB().SetChatArchiveSetting(false, time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
 	a.Close()
 	first.check(t, 0)
 	db, err := sql.Open("sqlite3", filepath.Join(dir, "wacli.db"))
