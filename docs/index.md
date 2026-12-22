@@ -1,14 +1,12 @@
 ---
 title: Overview
 permalink: /
-description: "wacli is a single Go CLI that pairs as a linked WhatsApp Web device, mirrors message history into local SQLite with FTS5 search, and exposes send, media, contact, and group workflows for terminals, scripts, and coding agents."
+description: "Pair wacli as a linked device, keep a searchable copy of your messages on your own machine, and send from the command line or a script."
 ---
-
-# wacli
 
 `wacli` links to WhatsApp through [whatsmeow](https://github.com/tulir/whatsmeow). Run `wacli auth` to pair, then `wacli sync --follow` to keep a local SQLite archive up to date. You can [search messages](messages.md) offline, [send files](send.md) and [manage chats](chats.md) from the terminal.
 
-## Pick your path
+## Find a guide
 
 - **Trying it.** Read [Install](install.md), then [Quickstart](quickstart.md).
 - **Using multiple WhatsApp accounts.** Read [Accounts](accounts.md) for named account stores and `--account`.
