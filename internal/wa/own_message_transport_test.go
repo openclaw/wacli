@@ -91,6 +91,31 @@ func TestOwnReplyRealTransport(t *testing.T) {
 	})
 }
 
+func TestHousekeepingReceiptRealTransport(t *testing.T) {
+	fixture := newTransportFixture(t)
+	dir := t.TempDir()
+	wa.PairedSessionStoreAt(t, filepath.Join(dir, "session.db"))
+	fixture.sync(t, dir, func(ctx context.Context, s transportSync) error {
+		chat := s.device.ID.ToNonAD()
+		send := newTransportPayloadSender(t, ctx, s.device, chat)
+		control := &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
+			Type:                   waE2E.ProtocolMessage_APP_STATE_SYNC_KEY_REQUEST.Enum(),
+			AppStateSyncKeyRequest: &waE2E.AppStateSyncKeyRequest{},
+		}}
+		// deliver waits for both SDK dispatch and the actual sender receipt.
+		s.deliver(t, ctx, "keys", send("keys", chat, time.Now(), "", control))
+		if n, err := s.app.DB().CountMessages(); err != nil || n != 0 {
+			t.Fatalf("after control receipt: messages=%d err=%v", n, err)
+		}
+		control.Conversation = proto.String("visible")
+		s.deliver(t, ctx, "mixed", send("mixed", chat, time.Now(), "", control))
+		if m, err := s.app.DB().GetMessage(chat.String(), "mixed"); err != nil || m.Text != "visible" {
+			t.Fatalf("after mixed receipt: text=%q err=%v", m.Text, err)
+		}
+		return nil
+	})
+}
+
 type transportFixture struct {
 	static *keys.KeyPair
 	cert   []byte
@@ -236,6 +261,17 @@ func (fixture transportFixture) sync(t *testing.T, dir string, run func(context.
 
 func newTransportSender(t *testing.T, ctx context.Context, receiver *waStore.Device, from types.JID) transportSender {
 	t.Helper()
+	send := newTransportPayloadSender(t, ctx, receiver, from)
+	return func(id string, chat types.JID, at time.Time, notify, text string) waBinary.Node {
+		t.Helper()
+		return send(id, chat, at, notify, &waE2E.Message{Conversation: proto.String(text)})
+	}
+}
+
+type transportPayloadSender func(id string, chat types.JID, at time.Time, notify string, message *waE2E.Message) waBinary.Node
+
+func newTransportPayloadSender(t *testing.T, ctx context.Context, receiver *waStore.Device, from types.JID) transportPayloadSender {
+	t.Helper()
 	container, err := sqlstore.New(ctx, "sqlite3", sqliteutil.FileURI(filepath.Join(t.TempDir(), "peer.db"), "_foreign_keys=on"), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -254,9 +290,9 @@ func newTransportSender(t *testing.T, ctx context.Context, receiver *waStore.Dev
 		t.Fatal(err)
 	}
 	cipher := session.NewCipher(builder, receiver.ID.SignalAddress())
-	return func(id string, chat types.JID, at time.Time, notify, text string) waBinary.Node {
+	return func(id string, chat types.JID, at time.Time, notify string, message *waE2E.Message) waBinary.Node {
 		t.Helper()
-		plain, err := proto.Marshal(&waE2E.Message{Conversation: proto.String(text)})
+		plain, err := proto.Marshal(message)
 		if err != nil {
 			t.Fatal(err)
 		}

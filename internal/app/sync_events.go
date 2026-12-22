@@ -98,12 +98,8 @@ func (a *App) addSyncEventHandler(ctx context.Context, opts SyncOptions, message
 		switch v := evt.(type) {
 		case *events.Message:
 			lastEvent.Store(nowUTC().UnixNano())
-			if notif := historySyncNotificationFromMessage(v); notif != nil {
-				if notif.GetSyncType() == waE2E.HistorySyncType_ON_DEMAND {
-					return
-				}
+			if notif := historySyncNotificationFromMessage(v); notif != nil && notif.GetSyncType() != waE2E.HistorySyncType_ON_DEMAND {
 				a.downloadAndHandleHistorySync(ctx, opts, notif, messagesStored, lastEvent, enqueueMedia, limits)
-				return
 			}
 			a.handleLiveSyncMessage(ctx, opts, v, messagesStored, enqueueMedia, enqueueWebhookMessage, limits)
 		case *events.CallOffer, *events.CallAccept, *events.CallPreAccept, *events.CallTransport,
@@ -663,9 +659,6 @@ func (a *App) hdAuthorMatches(ctx context.Context, pm *wa.ParsedMessage, partici
 }
 
 func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *events.Message, messagesStored *atomic.Int64, enqueueMedia func(string, string), enqueueWebhook func(wa.ParsedMessage), limits ...*syncStorageLimits) {
-	if historySyncNotificationFromMessage(v) != nil {
-		return
-	}
 	observedArchiveMS, observedSettingMS, archiveDisabled := a.observedArchiveBoundary(ctx, v.Info.Chat)
 	var ok bool
 	v, ok = a.decryptSecretEdit(ctx, v)
@@ -673,6 +666,9 @@ func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *ev
 		return
 	}
 	pm := wa.ParseLiveMessage(v)
+	if a.handleHousekeeping(ctx, pm, limits...) {
+		return
+	}
 	if v.Message.GetEncCommentMessage() != nil {
 		a.decryptComment(ctx, &pm, v)
 	}
@@ -832,14 +828,7 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 		if chatID == "" {
 			continue
 		}
-		if err := a.storeHistoryMemberLabels(ctx, conv); err != nil {
-			a.emitWarning("member_label_store_failed", err.Error(), nil)
-			for _, limit := range limits {
-				if limit != nil {
-					limit.persistenceFailed.Store(true)
-				}
-			}
-		}
+		a.reportMemberLabelError(a.storeHistoryMemberLabels(ctx, conv), limits...)
 		a.storeHistoryUnreadCount(ctx, chatID, conv)
 		var pendingPolls []historyPollSideEffect
 		for _, m := range conv.Messages {
@@ -848,7 +837,7 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 				continue
 			}
 			pm := wa.ParseHistoryMessage(chatID, m.Message)
-			if pm.ID == "" || pm.Chat.IsEmpty() {
+			if a.handleHousekeeping(ctx, pm, limits...) || pm.ID == "" || pm.Chat.IsEmpty() {
 				continue
 			}
 			unwrapped := (&events.Message{RawMessage: m.Message.GetMessage()}).UnwrapRaw()
