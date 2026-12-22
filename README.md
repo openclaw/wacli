@@ -1,6 +1,7 @@
-# wacli — WhatsApp from your terminal
-
-![wacli banner](docs/assets/readme-banner.jpg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-banner-dark.png">
+  <img src="docs/assets/readme-banner-light.png" alt="wacli: WhatsApp in your terminal. A group chat about a boat trip, and wacli messages search harbor finding the matching messages.">
+</picture>
 
 [![CI](https://img.shields.io/github/actions/workflow/status/openclaw/wacli/ci.yml?branch=main&style=flat-square&label=ci)](https://github.com/openclaw/wacli/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/openclaw/wacli?style=flat-square)](https://github.com/openclaw/wacli/releases/latest)
@@ -9,7 +10,9 @@
 [![Homebrew](https://img.shields.io/badge/Homebrew-openclaw%2Ftap-orange?style=flat-square)](https://github.com/openclaw/homebrew-tap)
 [![Docs](https://img.shields.io/badge/docs-wacli.sh-blue?style=flat-square)](https://wacli.sh)
 
-`wacli` is a scriptable WhatsApp client for people and tools that work from the command line. It pairs as a linked device, mirrors messages into a local SQLite store, and supports search, sending, and chat management.
+**wacli** is a WhatsApp client for the command line. It pairs as a linked device, keeps a searchable copy of your messages on your own machine, and sends text, files and replies from a terminal or a script.
+
+[Install](#install) · [Quick start](#quick-start) · [Commands](#commands) · [Documentation](https://wacli.sh) · [Changelog](CHANGELOG.md)
 
 > `wacli` uses the WhatsApp Web protocol through [`whatsmeow`](https://github.com/tulir/whatsmeow). It is not affiliated with WhatsApp or Meta.
 

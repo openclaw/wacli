@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { css, faviconSvg, js, socialCardSvg, themeBootstrapScript, themeToggleMarkup } from "./docs-site-assets.mjs";
+import { css, faviconSvg, homeDemoHtml, js, themeBootstrapScript, themeToggleMarkup } from "./docs-site-assets.mjs";
 import { escapeAttr, escapeHtml, renderMarkdown, tocFromHeadings, validateLinks } from "./docs-site-render.mjs";
 
 const root = process.cwd();
@@ -16,7 +16,7 @@ const siteBase = cname ? `https://${cname}` : "";
 const productName = "wacli";
 const productTagline = "WhatsApp in your terminal";
 const productDescription =
-  "A single Go CLI that pairs as a linked WhatsApp Web device, mirrors message history into local SQLite with FTS5 search, and exposes send, media, contact, and group workflows for terminals, scripts, and coding agents.";
+  "Pair wacli as a linked device, keep a searchable copy of your messages on your own machine, and send from the command line or a script.";
 const brewInstall = "brew install openclaw/tap/wacli";
 
 const sections = [
@@ -71,7 +71,10 @@ for (const page of pages) {
 }
 
 fs.writeFileSync(path.join(outDir, "favicon.svg"), faviconSvg(), "utf8");
-fs.writeFileSync(path.join(outDir, "social-card.svg"), socialCardSvg(), "utf8");
+for (const name of ["social-card.png", "social-card.svg"]) {
+  const source = path.join(docsDir, name);
+  if (fs.existsSync(source)) fs.copyFileSync(source, path.join(outDir, name));
+}
 fs.writeFileSync(path.join(outDir, ".nojekyll"), "", "utf8");
 if (cname) fs.writeFileSync(path.join(outDir, "CNAME"), cname, "utf8");
 validateLinks(outDir);
@@ -139,6 +142,8 @@ function parseFrontmatter(raw) {
 function stripStrayDirectives(body) {
   return body
     .replace(/\r\n/g, "\n")
+    // Notes that tell maintainers and agents which guide to open; not for readers.
+    .replace(/^Read when: .*\n(?:\S.*\n)*\n?/m, "")
     .split("\n")
     .filter((line) => !/^\s*\{:\s*[^}]*\}\s*$/.test(line))
     .map((line) => line.replace(/\s*\{:\s*[^}]*\}\s*$/, ""))
@@ -210,29 +215,30 @@ function isHomePage(page) {
 
 function homeHero(page) {
   const description = page.frontmatter.description || productDescription;
-  const installRel = pageMap.get("install.md")?.outRel
-    ? hrefToOutRel(pageMap.get("install.md").outRel, page.outRel)
-    : "install.html";
-  const quickstartRel = pageMap.get("quickstart.md")?.outRel
-    ? hrefToOutRel(pageMap.get("quickstart.md").outRel, page.outRel)
-    : "quickstart.html";
-  const features = ["Pair", "Sync", "Search", "Send", "Media", "Contacts", "Chats", "Groups", "History", "Presence", "Doctor"];
+  const href = (rel) => hrefToOutRel(pageMap.get(rel).outRel, page.outRel);
+  const link = (rel, className, text) => (pageMap.has(rel) ? `<a class="${className}" href="${href(rel)}">${text}</a>` : "");
+  const paths = [
+    ["quickstart.md", "Get started", "Pair as a linked device with a QR code."],
+    ["messages.md", "Search messages", "Find and export chats, even offline."],
+    ["send.md", "Send from scripts", "Text, files, replies and reactions."],
+    ["integrations.md", "Build on it", "JSON, webhooks and read-only SQLite."],
+  ].filter(([rel]) => pageMap.has(rel));
   return `<header class="home-hero">
-        <p class="eyebrow">WhatsApp · One CLI</p>
         <h1>${escapeHtml(productTagline)}</h1>
         <p class="lede">${escapeHtml(description)}</p>
         <div class="home-cta">
-          <a class="btn btn-primary" href="${quickstartRel}">Quickstart</a>
+          ${link("quickstart.md", "btn btn-primary", "Quickstart")}
           <a class="btn btn-ghost" href="${repoBase}" rel="noopener">GitHub</a>
           <div class="home-install" aria-label="Install with Homebrew">
             <span class="prompt" aria-hidden="true">$</span>
             <code>${escapeHtml(brewInstall)}</code>
           </div>
+          ${link("install.md", "home-more", "Other ways to install")}
         </div>
-        <div class="home-services" aria-label="Capabilities">
-          ${features.map((s) => `<span>${escapeHtml(s)}</span>`).join("")}
-        </div>
-        <p class="muted"><a href="${installRel}">Other install options →</a></p>
+        ${homeDemoHtml()}
+        <nav class="home-paths" aria-label="Pick your path">
+          ${paths.map(([rel, title, text]) => `<a href="${href(rel)}"><strong>${escapeHtml(title)}</strong><span>${escapeHtml(text)}</span></a>`).join("\n          ")}
+        </nav>
       </header>`;
 }
 
@@ -261,7 +267,7 @@ function layout({ page, html, toc, prev, next, sectionName }) {
   const titleSuffix = home ? `${productName} — ${productTagline}` : `${page.title} — ${productName}`;
   const description = page.frontmatter.description || (home ? productDescription : `${page.title} — ${productName} CLI documentation.`);
   const canonicalUrl = siteBase ? `${siteBase}/${pagePath(page.outRel)}` : page.outRel;
-  const socialImage = siteBase ? `${siteBase}/social-card.svg` : `${rootPrefix}social-card.svg`;
+  const socialImage = siteBase ? `${siteBase}/social-card.png` : `${rootPrefix}social-card.png`;
   const socialMeta = [
     ["link", "rel", "canonical", "href", canonicalUrl],
     ["meta", "property", "og:type", "content", "website"],
@@ -300,10 +306,8 @@ function layout({ page, html, toc, prev, next, sectionName }) {
     <aside class="sidebar">
       <div class="sidebar-head">
         <a class="brand" href="${hrefToOutRel("index.html", page.outRel)}" aria-label="${productName} docs home">
-          <span class="mark" aria-hidden="true">
-            <svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg" width="28" height="28" role="presentation"><path d="M16 3a13 13 0 0 0-11.18 19.6L3 29l6.6-1.74A13 13 0 1 0 16 3Zm7.6 18.43c-.32.9-1.86 1.7-2.6 1.78-.66.07-1.5.1-2.43-.15a13.5 13.5 0 0 1-2.2-.83c-3.88-1.68-6.4-5.6-6.6-5.85-.18-.26-1.55-2.06-1.55-3.93 0-1.86.98-2.78 1.32-3.16.34-.38.74-.47.99-.47.25 0 .5 0 .71.01.23.01.54-.09.84.64.32.79 1.07 2.66 1.16 2.86.1.2.16.43.03.69-.13.26-.2.42-.4.65-.2.23-.42.5-.6.68-.2.2-.41.4-.18.79.23.39 1.04 1.71 2.23 2.77 1.53 1.36 2.83 1.78 3.22 1.97.39.2.62.16.84-.1.23-.27.97-1.13 1.23-1.52.26-.39.52-.32.88-.2.36.13 2.27 1.07 2.66 1.27.39.2.65.3.74.46.1.17.1.96-.22 1.86Z" fill="#25d366"/></svg>
-          </span>
-          <span><strong>${escapeHtml(productName)}</strong><small>WhatsApp CLI docs</small></span>
+          <span class="mark" aria-hidden="true">${faviconSvg()}</span>
+          <span><strong>${escapeHtml(productName)}</strong><small>Documentation</small></span>
         </a>
         ${themeToggleMarkup()}
       </div>

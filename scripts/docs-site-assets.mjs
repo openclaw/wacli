@@ -1,7 +1,7 @@
 export function css() {
   return `
-:root{color-scheme:light;--ink:#0b1411;--text:#1f2a26;--muted:#5d6b66;--subtle:#8d9a95;--bg:#f6faf8;--paper:#ffffff;--accent:#128c7e;--accent-soft:rgba(18,140,126,.1);--accent-strong:#0e6b5f;--accent-on:#ffffff;--wa-green:#25d366;--wa-teal:#075e54;--wa-mint:#dcf8c6;--wa-blue:#34b7f1;--line:#e3ebe7;--line-soft:#eef4f1;--code-bg:#0c1f1a;--code-fg:#e6f3ed;--code-border:#14302a;--code-scroll:#1f4a40;--brand-mark-bg:#dcf8c6;--prompt:#62847b;--shadow-soft:0 4px 14px rgba(15,17,21,.08);--shadow-mobile:0 18px 40px rgba(15,17,21,.18)}
-:root[data-theme="dark"]{color-scheme:dark;--ink:#ecf2ee;--text:#c8d3ce;--muted:#8a978f;--subtle:#5d6b66;--bg:#0a1411;--paper:#0f1a16;--accent:#25d366;--accent-soft:rgba(37,211,102,.14);--accent-strong:#3ee07a;--accent-on:#062018;--line:#1d2a25;--line-soft:#16201c;--code-bg:#04100c;--code-fg:#d6e5dd;--code-border:#1d3a32;--code-scroll:#27554a;--brand-mark-bg:rgba(37,211,102,.18);--prompt:#7ba398;--shadow-soft:0 4px 18px rgba(0,0,0,.45);--shadow-mobile:0 18px 40px rgba(0,0,0,.6)}
+:root{color-scheme:light;--ink:#0b1411;--text:#1f2a26;--muted:#5d6b66;--subtle:#8d9a95;--bg:#f6faf8;--paper:#ffffff;--accent:#128c7e;--accent-soft:rgba(18,140,126,.1);--accent-strong:#0e6b5f;--accent-on:#ffffff;--wa-green:#25d366;--wa-teal:#075e54;--wa-mint:#dcf8c6;--wa-blue:#34b7f1;--line:#e3ebe7;--line-soft:#eef4f1;--code-bg:#0c1f1a;--code-fg:#e6f3ed;--code-border:#14302a;--code-scroll:#1f4a40;--prompt:#62847b;--shadow-soft:0 4px 14px rgba(15,17,21,.08);--shadow-mobile:0 18px 40px rgba(15,17,21,.18)}
+:root[data-theme="dark"]{color-scheme:dark;--ink:#ecf2ee;--text:#c8d3ce;--muted:#8a978f;--subtle:#5d6b66;--bg:#0a1411;--paper:#0f1a16;--accent:#25d366;--accent-soft:rgba(37,211,102,.14);--accent-strong:#3ee07a;--accent-on:#062018;--line:#1d2a25;--line-soft:#16201c;--code-bg:#04100c;--code-fg:#d6e5dd;--code-border:#1d3a32;--code-scroll:#27554a;--prompt:#7ba398;--shadow-soft:0 4px 18px rgba(0,0,0,.45);--shadow-mobile:0 18px 40px rgba(0,0,0,.6)}
 *{box-sizing:border-box}
 html{scroll-behavior:smooth;scroll-padding-top:24px}
 body{margin:0;background:var(--bg);color:var(--text);font-family:"Inter",ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif;line-height:1.65;overflow-x:hidden;-webkit-font-smoothing:antialiased;font-feature-settings:"cv02","cv03","cv04","cv11";transition:background .2s,color .2s}
@@ -15,7 +15,7 @@ a:hover{text-decoration:underline;text-underline-offset:.2em}
 .sidebar-head{display:flex;align-items:center;gap:10px;margin-bottom:24px}
 .brand{display:flex;align-items:center;gap:11px;color:var(--ink);text-decoration:none;flex:1 1 auto;min-width:0}
 .brand:hover{text-decoration:none}
-.brand .mark{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:8px;background:var(--brand-mark-bg);flex:0 0 32px;transition:background .2s}
+.brand .mark{display:inline-flex;width:32px;height:32px;flex:0 0 32px}
 .brand .mark svg{display:block}
 .brand strong{display:block;font-size:1.05rem;line-height:1.1;font-weight:600;letter-spacing:0;color:var(--ink)}
 .brand small{display:block;color:var(--muted);font-size:.74rem;margin-top:3px;font-weight:400}
@@ -45,7 +45,7 @@ main{min-width:0;padding:32px clamp(20px,4.5vw,56px) 80px;max-width:1180px;margi
 .repo:hover,.edit:hover,.btn-ghost:hover{border-color:var(--ink);color:var(--ink);text-decoration:none}
 .edit{color:var(--muted)}
 .home-hero{padding:14px 0 28px;margin-bottom:8px;border-bottom:1px solid var(--line)}
-.home-hero h1{font-size:3.25rem;line-height:1.04;letter-spacing:0;margin:0 0 .35em;font-weight:700;color:var(--ink)}
+.home-hero h1{font-size:3.25rem;line-height:1.04;letter-spacing:-.025em;text-wrap:balance;margin:0 0 .35em;font-weight:700;color:var(--ink)}
 .home-hero .lede{font-size:1.18rem;line-height:1.55;color:var(--text);margin:0 0 1.2em;max-width:60ch}
 .home-cta{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 18px}
 .home-cta .btn{display:inline-flex;align-items:center;gap:7px;min-height:46px;border-radius:8px;padding:0 16px;font-weight:600;font-size:.92rem;text-decoration:none;transition:background .15s,border-color .15s,color .15s,transform .12s}
@@ -54,9 +54,24 @@ main{min-width:0;padding:32px clamp(20px,4.5vw,56px) 80px;max-width:1180px;margi
 .home-cta .btn-ghost{padding:0 16px}
 .home-install{display:flex;align-items:center;gap:14px;min-height:46px;background:var(--code-bg);color:var(--code-fg);border-radius:10px;padding:5px 10px 5px 18px;font:500 .95rem/1.2 "JetBrains Mono","SF Mono",ui-monospace,monospace;max-width:34em;border:1px solid var(--code-border)}
 .home-install .prompt{color:var(--prompt);user-select:none;flex:0 0 auto}
-.home-install code{flex:1 1 auto;background:transparent;border:0;color:var(--code-fg);font:inherit;padding:0;white-space:pre;overflow:auto}
-.home-services{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 18px}
-.home-services span{display:inline-block;padding:3px 9px;border:1px solid var(--line);border-radius:999px;font-size:.78rem;color:var(--muted);background:var(--paper)}
+.home-install code{flex:1 1 auto;background:transparent;border:0;color:var(--code-fg);font:inherit;padding:0;white-space:pre;overflow:auto;scrollbar-width:none}
+.home-more{font-size:.9rem;padding:0 4px}
+.demo{display:grid;grid-template-columns:250px minmax(0,1fr);gap:20px;margin:26px 0 0}
+.demo-chat{display:flex;flex-direction:column;gap:9px;justify-content:center}
+.demo-chat p{align-self:flex-start;max-width:230px;margin:0;padding:9px 14px;border-radius:15px 15px 15px 4px;background:var(--paper);border:1px solid var(--line);font-size:.92rem;line-height:1.4;color:var(--text)}
+.demo-chat p.me{align-self:flex-end;border-radius:15px 15px 4px 15px;background:var(--accent-soft)}
+.demo-chat strong{display:block;font-size:.78rem;color:var(--accent)}
+.demo-chat b{color:var(--accent);font-weight:600}
+.demo-term{display:flex;align-items:center;min-width:0;overflow-x:auto;padding:16px 20px;border:1px solid var(--code-border);border-radius:12px;background:var(--code-bg);color:#c7d8d0;font:400 .76rem/1.95 "JetBrains Mono","SF Mono",ui-monospace,monospace;scrollbar-width:thin;scrollbar-color:var(--code-scroll) transparent}
+.demo-term pre{margin:0;font:inherit;width:max-content}
+.demo-term b{color:#7ff0b8;font-weight:600}
+.demo-term .p,.demo-term .h{color:#7d958b}
+.home-paths{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:20px 0 0}
+.home-paths a{display:block;padding:15px 16px;border:1px solid var(--line);border-radius:10px;background:var(--paper);color:var(--muted);font-size:.88rem;line-height:1.45;transition:border-color .15s}
+.home-paths a:hover{border-color:var(--accent);text-decoration:none}
+.home-paths strong{display:block;margin-bottom:3px;color:var(--ink);font-size:.95rem;font-weight:600}
+@media(max-width:1180px){.demo{grid-template-columns:minmax(0,1fr)}.demo-chat{max-width:340px}.home-paths{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:520px){.demo-term{margin:0 -14px;border-radius:0;border-left:0;border-right:0;padding:14px;font-size:.72rem}.home-paths{grid-template-columns:minmax(0,1fr)}}
 .doc-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:48px;margin-top:24px}
 .doc-grid-home{margin-top:8px}
 @media(min-width:1180px){.doc-grid{grid-template-columns:minmax(0,72ch) 200px;justify-content:start}.doc-grid-home{grid-template-columns:minmax(0,76ch);justify-content:start}}
@@ -129,8 +144,8 @@ body:not(.home) .doc>h1:first-child{display:none}
 .nav-toggle[aria-expanded="true"] span:nth-child(3){transform:translateY(-8px) rotate(-45deg)}
 @media(max-width:900px){
   .shell{display:block}
-  .sidebar{position:fixed;inset:0 30% 0 0;max-width:320px;height:100vh;z-index:15;transform:translateX(-100%);transition:transform .25s ease,background .2s,border-color .2s;box-shadow:var(--shadow-mobile);background:var(--paper);pointer-events:none}
-  .sidebar.open{transform:translateX(0);pointer-events:auto}
+  .sidebar{position:fixed;inset:0 30% 0 0;max-width:320px;height:100vh;z-index:15;transform:translateX(-100%);transition:transform .25s ease,background .2s,border-color .2s;background:var(--paper);pointer-events:none}
+  .sidebar.open{transform:translateX(0);pointer-events:auto;box-shadow:var(--shadow-mobile)}
   .nav-toggle{display:flex}
   main{padding:64px 18px 56px}
   .hero{padding-top:6px}
@@ -146,7 +161,7 @@ body:not(.home) .doc>h1:first-child{display:none}
 @media(max-width:520px){
   main{padding:60px 14px 48px}
   .doc pre{margin-left:-14px;margin-right:-14px;border-radius:0;border-left:0;border-right:0}
-  .home-install{flex-wrap:wrap;padding:14px 16px}
+  .home-install{width:100%;gap:10px;padding-left:13px;font-size:.84rem}
   .home-install .copy{margin-left:0}
 }
 `;
@@ -253,35 +268,23 @@ function copyIconMarkup() {
 
 export function faviconSvg() {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="wacli">
-<rect width="64" height="64" rx="14" fill="#075e54"/>
-<path d="M32 12a20 20 0 0 0-17.2 30.16L12 54l12.2-2.8A20 20 0 1 0 32 12Zm11.7 28.36c-.5 1.4-2.86 2.62-4 2.74-1 .12-2.3.16-3.74-.22a20.7 20.7 0 0 1-3.4-1.28c-5.96-2.58-9.84-8.62-10.14-9-.3-.4-2.4-3.18-2.4-6.06s1.5-4.28 2.04-4.86c.52-.58 1.14-.72 1.52-.72.38 0 .76 0 1.1.02.36.02.84-.14 1.3.98.5 1.22 1.66 4.1 1.8 4.4.16.3.26.66.04 1.06-.2.4-.32.66-.62 1-.32.36-.66.78-.94 1.04-.3.3-.62.62-.26 1.22.36.6 1.6 2.64 3.44 4.28 2.36 2.1 4.36 2.74 4.96 3.04.6.3.96.26 1.32-.16.34-.4 1.5-1.74 1.9-2.34.4-.6.8-.5 1.36-.3.56.2 3.5 1.66 4.1 1.96.6.3 1 .46 1.14.72.16.26.16 1.5-.32 2.86Z" fill="#25d366"/>
+<rect width="64" height="64" rx="15" fill="#12362c"/><path d="M18 13h28a8 8 0 0 1 8 8v17a8 8 0 0 1-8 8H29l-9.2 7.4c-1 .8-2.4.1-2.4-1.2V46A8 8 0 0 1 10 38V21a8 8 0 0 1 8-8z" fill="#7ff0b8"/><path d="M20 22.5l7.5 7-7.5 7M32 36.5h12" fill="none" stroke="#12362c" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>`;
 }
 
-export function socialCardSvg() {
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-labelledby="title desc">
-  <title id="title">wacli documentation</title>
-  <desc id="desc">WhatsApp in your terminal</desc>
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#06120f"/>
-      <stop offset="0.52" stop-color="#0f2b22"/>
-      <stop offset="1" stop-color="#102c3a"/>
-    </linearGradient>
-  </defs>
-  <rect width="1200" height="630" fill="url(#bg)"/>
-  <rect x="70" y="70" width="1060" height="490" rx="32" fill="#f7fbf8" fill-opacity="0.06" stroke="#d8f5df" stroke-opacity="0.18"/>
-  <g transform="translate(114 112)">
-    <rect width="128" height="128" rx="28" fill="#12231d"/>
-    <path d="M64 22a42 42 0 0 0-36.08 63.38L22 106l21.38-5.63A42 42 0 1 0 64 22Zm24.6 59.55c-1.03 2.9-6.01 5.5-8.4 5.76-2.14.23-4.85.32-7.86-.48a43.5 43.5 0 0 1-7.12-2.67C52.68 78.72 44.53 66.03 43.88 65.23c-.57-.84-5-6.68-5-12.73 0-6.01 3.17-8.97 4.27-10.2 1.1-1.22 2.39-1.53 3.2-1.53.8 0 1.62 0 2.29.04.76.04 1.76-.29 2.73 2.06 1.03 2.56 3.47 8.59 3.76 9.26.32.65.52 1.39.1 2.23-.42.84-.65 1.35-1.3 2.1-.65.74-1.36 1.62-1.95 2.2-.65.65-1.34 1.3-.57 2.56.74 1.26 3.36 5.53 7.21 8.94 4.96 4.39 9.16 5.76 10.42 6.37 1.26.65 2 .52 2.71-.32.74-.88 3.13-3.65 3.97-4.9.84-1.26 1.68-1.03 2.86-.65 1.15.42 7.35 3.47 8.59 4.1 1.28.65 2.1.97 2.39 1.49.32.55.32 3.11-.71 6.01Z" fill="#25d366"/>
-  </g>
-  <text x="114" y="315" fill="#ffffff" font-family="Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="104" font-weight="700">wacli</text>
-  <text x="114" y="388" fill="#dcfce7" font-family="Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="44" font-weight="600">WhatsApp in your terminal</text>
-  <text x="114" y="468" fill="#b7c8c0" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="32">$ brew install openclaw/tap/wacli</text>
-  <g fill="#9af1b7" font-family="Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="28" font-weight="600">
-    <text x="742" y="150">sync</text>
-    <text x="857" y="150">search</text>
-    <text x="1002" y="150">send</text>
-  </g>
-</svg>`;
+// Messages are invented; the table is real output of `wacli messages search harbor` on a local test store.
+export function homeDemoHtml() {
+  const hit = "<b>[harbor]</b>";
+  return `<div class="demo">
+          <div class="demo-chat" role="img" aria-label="Example group chat about a boat trip">
+            <p><strong>Ada</strong>Boat leaves the <b>harbor</b> at 7:40 on Saturday</p>
+            <p><strong>Grace</strong>I'll bring coffee</p>
+            <p class="me">See you at the <b>harbor</b>!</p>
+          </div>
+          <div class="demo-term" role="region" aria-label="Example wacli output" tabindex="0"><pre><span class="p">$ </span><b>wacli</b> messages search harbor
+<span class="h">TIME                 CHAT          FROM   ID      MATCH</span>
+2026-12-20 18:06:00  Sailing crew  me     3EB0A3  See you at the ${hit}!
+2026-12-18 09:15:00  Grace         Grace  3EB0A4  Is there parking near the ${hit}?
+2026-12-20 18:02:00  Sailing crew  Ada    3EB0A1  Boat leaves the ${hit} at 7:40 on Saturday</pre></div>
+        </div>`;
 }

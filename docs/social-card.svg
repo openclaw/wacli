@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-label="wacli: WhatsApp in your terminal">
+<rect width="1200" height="630" fill="#e9f4ee"/>
+<g transform="translate(64 60) scale(1.8750)"><rect width="64" height="64" rx="15" fill="#12362c"/><path d="M18 13h28a8 8 0 0 1 8 8v17a8 8 0 0 1-8 8H29l-9.2 7.4c-1 .8-2.4.1-2.4-1.2V46A8 8 0 0 1 10 38V21a8 8 0 0 1 8-8z" fill="#7ff0b8"/><path d="M20 22.5l7.5 7-7.5 7M32 36.5h12" fill="none" stroke="#12362c" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text x="216" y="152" font-family="'Helvetica Neue', Inter, Helvetica, Arial, sans-serif" font-size="104" font-weight="700" letter-spacing="-4" fill="#0e211b">wacli</text>
+<text x="1136" y="112" text-anchor="end" font-family="'Helvetica Neue', Inter, Helvetica, Arial, sans-serif" font-size="38" font-weight="700" letter-spacing="-.6" fill="#0e211b">WhatsApp in your terminal</text>
+<text x="1136" y="156" text-anchor="end" font-family="'Helvetica Neue', Inter, Helvetica, Arial, sans-serif" font-size="25" fill="#50695f">wacli.sh</text>
+<rect x="64" y="236" width="478" height="76" rx="22" fill="#fff"/><path d="M72 292l-14 20h34z" fill="#fff"/>
+<text x="92" y="284" font-family="'Helvetica Neue', Inter, Helvetica, Arial, sans-serif" font-size="28" fill="#12261f">Boat leaves the <tspan font-weight="700" fill="#1f7a5c">harbor</tspan> at 7:40</text>
+<rect x="762" y="236" width="374" height="76" rx="22" fill="#bfead4"/><path d="M1128 292l14 20h-34z" fill="#bfead4"/>
+<text x="790" y="284" font-family="'Helvetica Neue', Inter, Helvetica, Arial, sans-serif" font-size="28" fill="#12261f">See you at the <tspan font-weight="700" fill="#1f7a5c">harbor</tspan>!</text>
+<rect x="64" y="348" width="1072" height="218" rx="18" fill="#0f201a"/>
+<text x="98" y="402" font-family="Menlo, 'SF Mono', 'JetBrains Mono', monospace" font-size="21" xml:space="preserve"><tspan fill="#5f7a70">$ </tspan><tspan fill="#7ff0b8" font-weight="700">wacli</tspan><tspan fill="#eef7f2"> messages search harbor --json | jq -r '.data.messages[].Snippet'</tspan></text>
+<text x="98" y="446" font-family="Menlo, 'SF Mono', 'JetBrains Mono', monospace" font-size="22" fill="#c7d8d0" xml:space="preserve">See you at the <tspan fill="#7ff0b8" font-weight="700">[harbor]</tspan>!</text>
+<text x="98" y="484" font-family="Menlo, 'SF Mono', 'JetBrains Mono', monospace" font-size="22" fill="#c7d8d0" xml:space="preserve">Is there parking near the <tspan fill="#7ff0b8" font-weight="700">[harbor]</tspan>?</text>
+<text x="98" y="522" font-family="Menlo, 'SF Mono', 'JetBrains Mono', monospace" font-size="22" fill="#c7d8d0" xml:space="preserve">Boat leaves the <tspan fill="#7ff0b8" font-weight="700">[harbor]</tspan> at 7:40 on Saturday</text>
+</svg>

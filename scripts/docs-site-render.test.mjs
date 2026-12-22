@@ -126,3 +126,22 @@ test("docs site build renders structured heading facts into the generated page",
   assert.match(page, /href="#img-onerror-alert-1-https-example-com">&lt;img onerror=alert\(1\)&gt;<\/a>/);
   assert.equal(page.includes("<img onerror="), false);
 });
+
+test("docs site keeps maintainer notes off pages and shares a raster preview image", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wacli-docs-notes-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, "docs"));
+  fs.writeFileSync(path.join(dir, "docs", "index.md"), "# Reference\n");
+  fs.writeFileSync(
+    path.join(dir, "docs", "sync.md"),
+    "# sync\n\nRead when: changing sync\nor its limits.\n\nVisible introduction.\n",
+  );
+
+  const script = path.join(process.cwd(), "scripts", "build-docs-site.mjs");
+  const result = spawnSync(process.execPath, [script], { cwd: dir, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  const html = fs.readFileSync(path.join(dir, "dist", "docs-site", "sync.html"), "utf8");
+  assert.doesNotMatch(html, /Read when|or its limits/);
+  assert.match(html, /Visible introduction\./);
+  assert.match(html, /property="og:image" content="[^"]*social-card\.png"/);
+});
