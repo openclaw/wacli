@@ -239,6 +239,7 @@ func (a *App) OpenWA() error {
 }
 
 func (a *App) Close() {
+	a.ingestion.finishBacklog()
 	a.appStateRecoveryMu.Lock()
 	a.appStateRecoveryClosing = true
 	if a.lateRecoveryStop != nil {

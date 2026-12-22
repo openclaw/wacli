@@ -158,6 +158,11 @@ func newReplayServer(t *testing.T) *replayServer {
 							if a.limit > 0 && i >= a.limit {
 								return
 							}
+							// Let the large backlog outlast the default post-send wait,
+							// even on a fast machine. The outgoing ack is independent.
+							if count == 256 && i%16 == 0 && i > 0 {
+								time.Sleep(160 * time.Millisecond)
+							}
 							if peer.write(ctx, n) != nil {
 								return
 							}
@@ -606,6 +611,14 @@ func TestBacklogSendCLIRealTransport(t *testing.T) {
 }
 
 func TestBacklogHistoryRealTransport(t *testing.T) {
+	testBacklogHistory(t, false)
+}
+
+func TestBacklogPeerHistoryRealTransport(t *testing.T) {
+	testBacklogHistory(t, true)
+}
+
+func testBacklogHistory(t *testing.T, peer bool) {
 	s := newReplayServer(t)
 	dir := t.TempDir()
 	wa.PairedSessionStoreAt(t, filepath.Join(dir, "session.db"))
@@ -637,6 +650,9 @@ func TestBacklogHistoryRealTransport(t *testing.T) {
 		HistorySyncNotification: &waE2E.HistorySyncNotification{SyncType: waE2E.HistorySyncType_RECENT.Enum(), InitialHistBootstrapInlinePayload: blob.Bytes()},
 	}}
 	s.pending = []waBinary.Node{send("queued-history", own, time.Now(), "", msg)}
+	if peer {
+		s.pending[0].Attrs["category"] = "peer"
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	done := make(chan struct{})
@@ -649,6 +665,22 @@ func TestBacklogHistoryRealTransport(t *testing.T) {
 	case <-done:
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
+	}
+	if peer {
+		// The pinned SDK sends peer_msg independently of hist_sync.
+		select {
+		case <-first.confirmed:
+		case <-ctx.Done():
+			t.Fatal("check whether the SDK now defers peer receipts")
+		}
+		a.Close()
+		<-first.done
+		if first.receipts != 1 || first.history != 0 || len(first.early) != 1 ||
+			!strings.HasPrefix(first.early[0], "receipt/peer_msg queued-history rows=0 err=<nil>") {
+			t.Fatalf("peer history receipts changed: %d history=%d early=%v", first.receipts, first.history, first.early)
+		}
+		t.Log(first.early[0])
+		return
 	}
 	a.Close()
 	first.check(t, 0)

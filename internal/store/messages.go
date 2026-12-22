@@ -173,25 +173,44 @@ func (d *DB) UpsertMessage(p UpsertMessageParams) error {
 		if err := tx.QueryRow(`SELECT NOT EXISTS(SELECT 1 FROM messages WHERE chat_jid=? AND msg_id=? AND `+resolvedReadAnchor+`)`, p.ChatJID, p.MsgID).Scan(&awaitingOriginal); err != nil {
 			return err
 		}
+		// An edit can be the only readable copy. Show a marker without
+		// claiming a receipt position until we have the original.
+		if awaitingOriginal && p.IncrementUnread {
+			if _, err := tx.Exec(`INSERT INTO chats(jid,kind,unread)
+				SELECT ?, 'unknown', 1 WHERE NOT EXISTS (
+					SELECT 1 FROM messages WHERE chat_jid=? AND msg_id=? AND awaiting_original!=0)
+				ON CONFLICT(jid) DO UPDATE SET unread=1 WHERE NOT EXISTS (
+					SELECT 1 FROM json_each(chats.pending_read_ids) WHERE key=?)`,
+				p.ChatJID, p.ChatJID, p.MsgID, p.MsgID); err != nil {
+				return err
+			}
+		}
 	}
 	// The delivery receipt covers both the row and its unread transition.
 	// Recheck under the writer lock in case another delivery won the race.
-	var pendingReadAt int64
+	var pendingReadAt, pendingOrder int64
 	// Edits share the target ID but do not provide the original position.
 	if !p.Edited && (p.IncrementUnread || p.ResolvePendingRead) {
 		// Either a live retry or a history import can supply the missing anchor.
-		if err := tx.QueryRow(`SELECT COALESCE(MAX(value),0) FROM chats, json_each(chats.pending_read_ids)
-			WHERE jid=? AND key=?`, p.ChatJID, p.MsgID).Scan(&pendingReadAt); err != nil {
+		if err := tx.QueryRow(`SELECT COALESCE(MAX(value->>0),0), COALESCE(MAX(value->>1),0) FROM chats, json_each(chats.pending_read_ids)
+			WHERE jid=? AND key=?`, p.ChatJID, p.MsgID).Scan(&pendingReadAt, &pendingOrder); err != nil {
 			return err
 		}
 	}
-	if p.IncrementUnread && pendingReadAt == 0 {
+	var countedLive bool
+	if p.IncrementUnread && !p.Edited && pendingReadAt == 0 {
 		row, err := d.q.WithTx(tx).GetMessage(storeCtx(), storedb.GetMessageParams{ChatJid: p.ChatJID, MsgID: p.MsgID})
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if err != nil || messageFromGetRow(row).IsUnreadPlaceholder() {
-			if err := incrementChatUnread(tx, p.ChatJID, p.Timestamp); err != nil {
+		first := err != nil || messageFromGetRow(row).IsUnreadPlaceholder()
+		if !first && messageFromGetRow(row).Edited {
+			if err := tx.QueryRow(`SELECT awaiting_original FROM messages WHERE chat_jid=? AND msg_id=?`, p.ChatJID, p.MsgID).Scan(&first); err != nil {
+				return err
+			}
+		}
+		if first {
+			if countedLive, err = incrementChatUnread(tx, p.ChatJID, p.Timestamp); err != nil {
 				return err
 			}
 		}
@@ -208,26 +227,17 @@ func (d *DB) UpsertMessage(p UpsertMessageParams) error {
 			return err
 		}
 	}
-	if pendingReadAt != 0 {
-		// Resolving the anchor advances coverage even when a newer manual
-		// marker or read action prevents changing the displayed count.
-		if _, err := tx.Exec(`UPDATE chats SET
-			read_through_ts=MAX(COALESCE(read_through_ts,0),?),
-			pending_read_ids=(SELECT json_group_object(key,value) FROM json_each(pending_read_ids) WHERE key!=?)
-			WHERE jid=?`, unix(p.Timestamp), p.MsgID, p.ChatJID); err != nil {
-			return err
-		}
-		// Recount before inserting the recovered anchor. Its new row ID
-		// cannot order other messages from the same second.
-		if err := clearChatUnreadThrough(tx, p.ChatJID, p.Timestamp, nil, true, time.Unix(pendingReadAt, 0), p.MsgID); err != nil {
-			return err
-		}
-	}
 	if err := d.q.WithTx(tx).UpsertMessage(storeCtx(), params); err != nil {
 		return err
 	}
-	if awaitingOriginal || p.ResolvePendingRead {
-		if _, err := tx.Exec(`UPDATE messages SET awaiting_original=? WHERE chat_jid=? AND msg_id=? AND awaiting_original!=?`, awaitingOriginal, p.ChatJID, p.MsgID, awaitingOriginal); err != nil {
+	if awaitingOriginal || p.ResolvePendingRead || countedLive {
+		if _, err := tx.Exec(`UPDATE messages SET awaiting_original=?, counted_live=counted_live OR ?
+			WHERE chat_jid=? AND msg_id=? AND (awaiting_original!=? OR ?)`, awaitingOriginal, countedLive, p.ChatJID, p.MsgID, awaitingOriginal, countedLive); err != nil {
+			return err
+		}
+	}
+	if pendingReadAt != 0 {
+		if err := resolvePendingRead(tx, p.ChatJID, p.MsgID, p.Timestamp, pendingReadAt, pendingOrder); err != nil {
 			return err
 		}
 	}
@@ -240,7 +250,7 @@ func (d *DB) UpsertMessage(p UpsertMessageParams) error {
 		return err
 	}
 	if markRead {
-		if err := clearChatUnreadThrough(tx, p.ChatJID, p.Timestamp, []string{p.MsgID}, true, time.Time{}, ""); err != nil {
+		if err := clearChatUnreadThrough(tx, p.ChatJID, p.Timestamp, []string{p.MsgID}, true, time.Time{}, "", time.Now().UnixNano()); err != nil {
 			return err
 		}
 	}

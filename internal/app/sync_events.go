@@ -110,7 +110,9 @@ func (a *App) newSyncEventHandler(ctx context.Context, opts SyncOptions, message
 			// Chat-state commands already register ordered app-state persistence.
 			if a.chatStateHandlers.Load() == 0 {
 				switch evt.(type) {
-				case *events.MarkChatAsRead, *events.DeleteForMe, *events.Star:
+				case *events.Archive, *events.UnarchiveChatsSetting, *events.MarkChatAsRead, *events.DeleteForMe, *events.Star:
+					// Write in dispatch order with the standalone writer's short busy timeout.
+					a.observeArchiveEvent(ctx, evt, false)
 					if err := a.persistAppStateEvent(ctx, evt, nil); err != nil {
 						for _, collection := range appStateCollectionsForEvent(evt) {
 							if markErr := a.messageDB(ctx).MarkAppStateRecoveryRequired(string(collection)); markErr != nil {
@@ -148,6 +150,10 @@ func (a *App) newSyncEventHandler(ctx context.Context, opts SyncOptions, message
 			// Only the linked account can supply history. Mixed visible content
 			// from any other sender was already handled above.
 			if notif := historySyncNotificationFromMessage(v); notif != nil && v.Info.IsFromMe {
+				if err := a.messageDB(ctx).BeginHistoryDelivery(v.Info.ID); err != nil {
+					a.emitStoreFailed(v.Info.ID, v.Info.Chat.String(), err)
+					return false
+				}
 				// Sync can also receive a late reply to a previous backfill.
 				if opts.standalone {
 					return false
@@ -827,7 +833,7 @@ func (a *App) downloadAndHandleHistorySync(ctx context.Context, opts SyncOptions
 	// Backfill waits for the page in SQLite. A failed network receipt
 	// leaves the envelope pending without repeating the local request.
 	if onDemand && opts.afterHistorySync != nil {
-		defer opts.afterHistorySync(hs)
+		opts.afterHistorySync(hs)
 	}
 	if ctx.Err() != nil {
 		return false
@@ -835,6 +841,9 @@ func (a *App) downloadAndHandleHistorySync(ctx context.Context, opts SyncOptions
 	if err := a.wa.SendHistorySyncReceipt(ctx, evt.Info.ID); err != nil {
 		a.emitWarning("history_receipt_failed", err.Error(), nil)
 		return false
+	}
+	if err := a.db.FinishHistoryDelivery(evt.Info.ID); err != nil {
+		a.emitWarning("history_order_cleanup_failed", err.Error(), nil)
 	}
 	if onDemand {
 		return true
@@ -1081,6 +1090,9 @@ func (a *App) shouldIncrementLiveUnread(ctx context.Context, pm wa.ParsedMessage
 	// This check also avoids queuing archive reconciliation for a duplicate.
 	// On a miss or read error, the writer decides under its transaction lock.
 	existing, err := a.messageDB(ctx).GetMessage(chat, pm.ID)
+	if err == nil && existing.Edited && !pm.Edited {
+		_, err = a.messageDB(ctx).ReceiptAnchorTimestamp(chat, pm.ID)
+	}
 	return err != nil || existing.IsUnreadPlaceholder()
 }
 
@@ -1095,15 +1107,27 @@ func (a *App) storeHistoryUnreadCount(ctx context.Context, chatID string, conv *
 	count := int(conv.GetUnreadCount())
 	chat = a.canonicalStoreJID(ctx, chat)
 	latest := conv.GetLastMsgTimestamp()
+	var latestIDs []string
 	for _, m := range conv.GetMessages() {
-		latest = max(latest, m.GetMessage().GetMessageTimestamp())
+		msg := m.GetMessage()
+		if ts := msg.GetMessageTimestamp(); ts > latest {
+			latest, latestIDs = ts, latestIDs[:0]
+		}
+		if id := msg.GetKey().GetID(); id != "" && latest != 0 && msg.GetMessageTimestamp() == latest {
+			latestIDs = append(latestIDs, id)
+		}
 	}
 	var snapshotID string
 	var snapshotTS int64
 	if source != nil {
 		snapshotID, snapshotTS = source.ID, source.Timestamp.Unix()
 	}
-	storeErr := a.db.ApplyHistoryUnread(canonicalJIDString(chat), conv.UnreadCount, conv.GetMarkedAsUnread(), latest, snapshotID, snapshotTS)
+	reported := conv.UnreadCount
+	if reported == nil && !conv.GetMarkedAsUnread() {
+		// With both fields absent we returned above. An explicit false clears the count.
+		reported = new(uint32)
+	}
+	storeErr := a.db.ApplyHistoryUnread(canonicalJIDString(chat), reported, conv.GetMarkedAsUnread(), latest, snapshotID, snapshotTS, latestIDs...)
 	if storeErr != nil {
 		a.emitWarning(
 			"history_unread_store_failed",

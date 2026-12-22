@@ -295,6 +295,23 @@ func TestStandaloneDeliveryDefersPrimaryRecovery(t *testing.T) {
 	}
 }
 
+func TestFirstSeenEditUnreadUntilOriginal(t *testing.T) {
+	a, f, _, _ := ackTestHandler(t, ackTestSetup{})
+	original := ackTestMessage("target")
+	edit := ackTestMessage("edit")
+	edit.Info.Timestamp = original.Info.Timestamp.Add(time.Minute)
+	edit.Message = secretEditEnvelope(ackTestChat(), "target")
+	f.decryptSecretFunc = func(*events.Message) (*waE2E.Message, error) { return decryptedProtocolEdit("updated"), nil }
+	if !f.emitForAck(edit) || !f.emitForAck(edit) {
+		t.Fatal("edit refused")
+	}
+	requireUnread(t, a, ackTestChat(), true, 0)
+	if !f.emitForAck(original) || !f.emitForAck(original) {
+		t.Fatal("original refused")
+	}
+	requireUnread(t, a, ackTestChat(), true, 1)
+}
+
 func TestSyncHandlerEditDoesNotResolveMissingReadAnchor(t *testing.T) {
 	a, f, _, _ := ackTestHandler(t, ackTestSetup{})
 	msg := ackTestMessage("target")
@@ -496,12 +513,24 @@ func TestSyncHandlerDeferredCommentDoesNotDoubleCountSnapshot(t *testing.T) {
 func TestSyncHandlerPendingReadPreservesSameSecondArrival(t *testing.T) {
 	a, f, _, _ := ackTestHandler(t, ackTestSetup{})
 	anchor, other := ackTestMessage("anchor"), ackTestMessage("other")
-	if !f.emitForAck(&events.Receipt{MessageSource: types.MessageSource{Chat: ackTestChat()},
-		Type: types.ReceiptTypeReadSelf, MessageIDs: []types.MessageID{"anchor"}, Timestamp: anchor.Info.Timestamp.Add(time.Minute)}) ||
-		!f.emitForAck(other) || !f.emitForAck(anchor) {
+	receipt := &events.Receipt{MessageSource: types.MessageSource{Chat: ackTestChat()},
+		Type: types.ReceiptTypeReadSelf, MessageIDs: []types.MessageID{"anchor"}, Timestamp: anchor.Info.Timestamp.Add(time.Minute)}
+	if !f.emitForAck(receipt) || !f.emitForAck(other) || !f.emitForAck(anchor) {
 		t.Fatal("receipt or redelivery refused")
 	}
 	requireUnread(t, a, ackTestChat(), true, 1)
+	if !f.emitForAck(receipt) {
+		t.Fatal("replayed receipt refused")
+	}
+	requireUnread(t, a, ackTestChat(), true, 1)
+	rows, err := a.db.ReadReceiptCandidates(ackTestChat().String(), 1)
+	if err != nil || len(rows) != 1 || rows[0].MsgID != "other" {
+		t.Fatalf("remaining receipt candidates: %v, %v", rows, err)
+	}
+	if err := a.db.ClearChatUnreadThrough(ackTestChat().String(), other.Info.Timestamp, []string{"other"}); err != nil {
+		t.Fatal(err)
+	}
+	requireUnread(t, a, ackTestChat(), false, 0)
 }
 
 func TestSyncHandlerMissingEditSecretIsBounded(t *testing.T) {
@@ -688,7 +717,14 @@ func TestSyncHandlerRefusesAMessageWhileShuttingDown(t *testing.T) {
 func TestSyncHandlerKeepsAHistoryChunkWhoseStoreFailed(t *testing.T) {
 	a, f, evbuf, _ := ackTestHandler(t, ackTestSetup{})
 	notif := ackTestHistoryNotification(t, f, "n1", "h1", "h2")
-	_ = a.db.Close()
+	db, err := sql.Open("sqlite3", filepath.Join(a.StoreDir(), "wacli.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec("CREATE TRIGGER reject_history BEFORE INSERT ON messages WHEN new.msg_id='h1' BEGIN SELECT RAISE(ABORT,'failed history insert'); END"); err != nil {
+		t.Fatal(err)
+	}
 	if f.emitForAck(notif) {
 		t.Fatal("history notification acked although its messages were not stored")
 	}
@@ -764,9 +800,14 @@ func TestSyncHandlerDeferredHistoryIncludesNewerUnread(t *testing.T) {
 
 func TestSyncHandlerReportsStoredBackfillEvenIfReceiptFails(t *testing.T) {
 	var completed int
+	var client *fakeWA
 	a, f, _, _ := ackTestHandler(t, ackTestSetup{opts: SyncOptions{afterHistorySync: func(*events.HistorySync) {
+		if len(client.historyReceipts) != 0 {
+			t.Error("backfill completion waited for the receipt write")
+		}
 		completed++
 	}}})
+	client = f
 	notif := ackTestHistoryNotification(t, f, "response")
 	historySyncNotificationFromMessage(notif).SyncType = waE2E.HistorySyncType_ON_DEMAND.Enum()
 	data := historySyncWithTextMessages(ackTestChat(), notif.Info.Timestamp, "page").Data
@@ -897,6 +938,206 @@ func TestSyncHandlerDeferredHistoryImportsUnreadSuffix(t *testing.T) {
 	requireUnread(t, a, ackTestChat(), true, 1)
 }
 
+func TestDeferredHistoryLiveAtBoundary(t *testing.T) {
+	for _, marker := range []bool{false, true} {
+		a, f, _, _ := ackTestHandler(t, ackTestSetup{})
+		m := ackTestMessage("live")
+		if !f.emitForAck(m) {
+			t.Fatal("live message refused")
+		}
+		at := m.Info.Timestamp
+		if marker {
+			at = at.Add(time.Minute)
+		}
+		data := historySyncWithTextMessages(ackTestChat(), at, "covered").Data
+		data.Conversations[0].UnreadCount = proto.Uint32(0)
+		data.Conversations[0].MarkedAsUnread = proto.Bool(marker)
+		f.downloadHistory = func(*waE2E.HistorySyncNotification) (*waHistorySync.HistorySync, error) { return data, nil }
+		notification := ackTestHistoryNotification(t, f, "deferred")
+		if !f.emitForAck(notification) || !f.emitForAck(notification) {
+			t.Fatal("snapshot refused")
+		}
+		requireUnread(t, a, ackTestChat(), true, 1)
+	}
+}
+
+func TestStandaloneArchiveWriterBusy(t *testing.T) {
+	a, f := newFakeSyncApp(t)
+	if err := a.Connect(t.Context(), false, nil); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite3", filepath.Join(a.StoreDir(), "wacli.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Exec("ROLLBACK")
+	start := time.Now()
+	f.emit(&events.Archive{JID: ackTestChat(), Timestamp: time.Now(), Action: &waSyncAction.ArchiveChatAction{Archived: proto.Bool(true)}})
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("standalone archive waited %s for busy writer", elapsed)
+	}
+}
+
+func TestStandaloneArchiveBeforeMessage(t *testing.T) {
+	a, f := newFakeSyncApp(t)
+	m := ackTestMessage("inbound")
+	base := m.Info.Timestamp.Add(-time.Minute)
+	if err := a.db.SetChatArchiveSetting(true, base); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.db.UpsertChat(m.Info.Chat.String(), "dm", "fixture", base); err != nil {
+		t.Fatal(err)
+	}
+	f.connectEvents = []any{
+		&events.Archive{JID: m.Info.Chat, Timestamp: base.Add(time.Second), Action: &waSyncAction.ArchiveChatAction{Archived: proto.Bool(true)}},
+		&events.UnarchiveChatsSetting{Timestamp: base.Add(2 * time.Second), Action: &waSyncAction.UnarchiveChatsSetting{UnarchiveChats: proto.Bool(false)}},
+		m,
+	}
+	if err := a.Connect(t.Context(), false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := a.db.GetChat(m.Info.Chat.String()); err != nil || !c.Archived {
+		t.Fatalf("expected archived chat: %v %v", c.Archived, err)
+	}
+}
+
+func TestPhoneReadAfterSameSecondMarker(t *testing.T) {
+	a, f, _, _ := ackTestHandler(t, ackTestSetup{})
+	m := ackTestMessage("anchor")
+	f.emit(m)
+	for i, read := range []bool{true, false, true} {
+		f.emit(&events.MarkChatAsRead{JID: m.Info.Chat, Timestamp: m.Info.Timestamp.Add(time.Duration(i+1) * time.Millisecond),
+			Action: &waSyncAction.MarkChatAsReadAction{Read: proto.Bool(read),
+				MessageRange: &waSyncAction.SyncActionMessageRange{
+					LastMessageTimestamp: proto.Int64(m.Info.Timestamp.Unix()),
+					Messages:             []*waSyncAction.SyncActionMessage{{Key: &waCommon.MessageKey{ID: proto.String("anchor")}}},
+				}}})
+		requireUnread(t, a, m.Info.Chat, !read, 0)
+	}
+}
+
+func TestSameSecondUnreadAfterNamedReceipt(t *testing.T) {
+	a, f, _, _ := ackTestHandler(t, ackTestSetup{})
+	msg := ackTestMessage("read")
+	at := msg.Info.Timestamp.Add(time.Second)
+	receipt := &events.Receipt{MessageSource: types.MessageSource{Chat: ackTestChat()},
+		Type: types.ReceiptTypeReadSelf, MessageIDs: []types.MessageID{"read"}, Timestamp: at}
+	f.emit(msg)
+	f.emit(receipt)
+	if err := a.db.MarkChatUnreadAt(ackTestChat().String(), at); err != nil {
+		t.Fatal(err)
+	}
+	f.emit(receipt)
+	requireUnread(t, a, ackTestChat(), true, 0)
+}
+
+func TestDeferredHistorySameSecondReadPosition(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		a, f, _, _ := ackTestHandler(t, ackTestSetup{})
+		first := ackTestMessage("first")
+		if !pending && !f.emitForAck(first) {
+			t.Fatal("live message refused")
+		}
+		notif := ackTestHistoryNotification(t, f, "deferred")
+		notif.Info.Timestamp = first.Info.Timestamp.Add(time.Minute)
+		read := func(id string) {
+			t.Helper()
+			if err := a.db.ClearChatUnreadThroughAt(ackTestChat().String(), first.Info.Timestamp, []string{id}, true, notif.Info.Timestamp.Add(time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		read("first")
+		data := historySyncWithTextMessages(ackTestChat(), first.Info.Timestamp, "first", "second").Data
+		conv := data.Conversations[0]
+		conv.Messages[1].Message.MessageTimestamp = conv.Messages[0].Message.MessageTimestamp
+		conv.UnreadCount = proto.Uint32(2)
+		f.downloadHistory = func(*waE2E.HistorySyncNotification) (*waHistorySync.HistorySync, error) { return data, nil }
+		if !f.emitForAck(notif) || !f.emitForAck(notif) {
+			t.Fatal("history refused")
+		}
+		requireUnread(t, a, ackTestChat(), true, 1)
+		read("second")
+		read("first")
+		notif.Info.ID = "another"
+		if !f.emitForAck(notif) {
+			t.Fatal("second snapshot refused")
+		}
+		requireUnread(t, a, ackTestChat(), false, 0)
+	}
+}
+
+func TestDeferredHistoryExplicitReadWithoutCount(t *testing.T) {
+	a, f, _, _ := ackTestHandler(t, ackTestSetup{})
+	msg := ackTestMessage("existing")
+	if !f.emitForAck(msg) {
+		t.Fatal("incoming message refused")
+	}
+	notif := ackTestHistoryNotification(t, f, "read")
+	notif.Info.Timestamp = msg.Info.Timestamp.Add(time.Minute)
+	data := historySyncWithTextMessages(ackTestChat(), msg.Info.Timestamp, msg.Info.ID).Data
+	f.downloadHistory = func(*waE2E.HistorySyncNotification) (*waHistorySync.HistorySync, error) { return data, nil }
+	if !f.emitForAck(notif) {
+		t.Fatal("snapshot without read state refused")
+	}
+	requireUnread(t, a, ackTestChat(), true, 1)
+	data.Conversations[0].MarkedAsUnread = proto.Bool(false)
+	if !f.emitForAck(notif) {
+		t.Fatal("explicit read refused")
+	}
+	requireUnread(t, a, ackTestChat(), false, 0)
+}
+
+func TestDeferredHistoryAfterManualUnread(t *testing.T) {
+	for _, count := range []uint32{0, 2} {
+		a, f, _, _ := ackTestHandler(t, ackTestSetup{})
+		notif := ackTestHistoryNotification(t, f, "deferred")
+		if err := a.db.MarkChatUnreadAt(ackTestChat().String(), notif.Info.Timestamp.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		data := historySyncWithTextMessages(ackTestChat(), notif.Info.Timestamp.Add(-time.Minute), "first", "second").Data
+		data.Conversations[0].UnreadCount = proto.Uint32(count)
+		f.downloadHistory = func(*waE2E.HistorySyncNotification) (*waHistorySync.HistorySync, error) { return data, nil }
+		if !f.emitForAck(notif) || !f.emitForAck(notif) {
+			t.Fatal("history refused")
+		}
+		requireUnread(t, a, ackTestChat(), true, int(count))
+		if err := a.db.ClearChatUnreadThroughAt(ackTestChat().String(), notif.Info.Timestamp.Add(-59*time.Second), []string{"second"}, true, notif.Info.Timestamp.Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		requireUnread(t, a, ackTestChat(), true, 0)
+		notif.Info.ID = "fresh"
+		notif.Info.Timestamp = notif.Info.Timestamp.Add(time.Hour)
+		data.Conversations[0].UnreadCount = proto.Uint32(0)
+		if !f.emitForAck(notif) {
+			t.Fatal("newer snapshot refused")
+		}
+		requireUnread(t, a, ackTestChat(), false, 0)
+	}
+}
+
+func TestPhoneReadBeforeDeletedOriginal(t *testing.T) {
+	a, f, _, _ := ackTestHandler(t, ackTestSetup{})
+	msg := ackTestMessage("unread")
+	if !f.emitForAck(msg) {
+		t.Fatal("live message refused")
+	}
+	chat := ackTestChat().String()
+	if err := a.db.MarkMessageDeletedForMe(chat, "gone", chat, false, msg.Info.Timestamp.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	f.emit(&events.MarkChatAsRead{JID: ackTestChat(), Timestamp: msg.Info.Timestamp.Add(time.Second),
+		Action: &waSyncAction.MarkChatAsReadAction{Read: proto.Bool(true),
+			MessageRange: &waSyncAction.SyncActionMessageRange{
+				LastMessageTimestamp: proto.Int64(msg.Info.Timestamp.Add(-time.Second).Unix()),
+				Messages:             []*waSyncAction.SyncActionMessage{{Key: &waCommon.MessageKey{ID: proto.String("gone")}}},
+			}}})
+	requireUnread(t, a, ackTestChat(), true, 1)
+}
+
 func TestSyncHandlerPhoneActionUsesStoredAnchorTime(t *testing.T) {
 	a, f, _, _ := ackTestHandler(t, ackTestSetup{})
 	msg := ackTestMessage("known")
@@ -973,6 +1214,38 @@ func TestSyncHandlerPartialHistoryThenLiveCopy(t *testing.T) {
 		t.Fatal("replay refused")
 	}
 	requireUnread(t, a, ackTestChat(), true, 1)
+}
+
+func TestDeferredHistorySameSecondFailedFirst(t *testing.T) {
+	a, f, _, _ := ackTestHandler(t, ackTestSetup{})
+	db, err := sql.Open("sqlite3", filepath.Join(a.StoreDir(), "wacli.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	first := ackTestHistoryNotification(t, f, "first")
+	next := ackTestHistoryNotification(t, f, "clear")
+	data := historySyncWithTextMessages(ackTestChat(), first.Info.Timestamp, "message").Data
+	f.downloadHistory = func(*waE2E.HistorySyncNotification) (*waHistorySync.HistorySync, error) { return data, nil }
+	if _, err := db.Exec("CREATE TRIGGER reject_history BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT,'failed insert'); END"); err != nil {
+		t.Fatal(err)
+	}
+	data.Conversations[0].UnreadCount = proto.Uint32(1)
+	if f.emitForAck(first) {
+		t.Fatal("failed import confirmed")
+	}
+	if _, err := db.Exec("DROP TRIGGER reject_history"); err != nil {
+		t.Fatal(err)
+	}
+	data.Conversations[0].UnreadCount = proto.Uint32(0)
+	if !f.emitForAck(next) {
+		t.Fatal("second snapshot refused")
+	}
+	data.Conversations[0].UnreadCount = proto.Uint32(1)
+	if !f.emitForAck(first) || !f.emitForAck(first) {
+		t.Fatal("redelivery refused")
+	}
+	requireUnread(t, a, ackTestChat(), false, 0)
 }
 
 func TestSyncHandlerSameSecondSnapshotReplay(t *testing.T) {
@@ -1251,6 +1524,57 @@ func TestSyncHandlerRefusesAHistoryChunkInterruptedByShutdown(t *testing.T) {
 	}
 	if len(f.deleteHistoryCalls) != 0 {
 		t.Fatal("history blob deleted although its messages were not stored")
+	}
+}
+
+func TestStandaloneHistoryOrderBeforeRead(t *testing.T) {
+	a, f := newFakeSyncApp(t)
+	msg := ackTestMessage("read")
+	notification := ackTestHistoryNotification(t, f, "before", "read")
+	data := historySyncWithTextMessages(ackTestChat(), msg.Info.Timestamp, "read").Data
+	data.Conversations[0].UnreadCount = proto.Uint32(1)
+	f.downloadHistory = func(*waE2E.HistorySyncNotification) (*waHistorySync.HistorySync, error) { return data, nil }
+	if err := a.Connect(t.Context(), false, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.emit(msg)
+	if f.emitForAck(notification) {
+		t.Fatal("standalone confirmed history")
+	}
+	f.emit(&events.Receipt{MessageSource: types.MessageSource{Chat: ackTestChat()}, Type: types.ReceiptTypeReadSelf,
+		MessageIDs: []types.MessageID{"read"}, Timestamp: msg.Info.Timestamp})
+	requireUnread(t, a, ackTestChat(), false, 0)
+	f.Disconnect()
+	f.connectEvents = []any{notification}
+	if _, err := a.Sync(t.Context(), SyncOptions{Mode: SyncModeOnce, IdleExit: time.Millisecond}); err != nil {
+		t.Fatal(err)
+	}
+	requireUnread(t, a, ackTestChat(), false, 0)
+}
+
+func TestStandaloneBacklogWaitStopsAtCommandDeadline(t *testing.T) {
+	a, f := newFakeSyncApp(t)
+	f.connectEvents = []any{&events.OfflineSyncPreview{Messages: 20}, ackTestMessage("first")}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := a.Connect(ctx, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		a.ingestion.finishBacklog()
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("active backlog was abandoned")
+	case <-time.After(10 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(250 * time.Millisecond):
+		t.Fatal("backlog wait ignored command cancellation")
 	}
 }
 

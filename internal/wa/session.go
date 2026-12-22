@@ -105,7 +105,8 @@ func (c *Client) init() (err error) {
 func applyDeliveryGuarantees(cli *whatsmeow.Client) {
 	cli.EnableDecryptedEventBuffer = true
 	// Defer newsletter acks too. The SDK still acks its own decryption
-	// panics and can send peer_msg independently for phone resends.
+	// panics and sends peer_msg independently for peer-routed phone
+	// resends and history notifications, even with hist_sync disabled.
 	cli.SynchronousAck = true
 	cli.ManualHistorySyncDownload = true
 	cli.DisableManualHistorySyncReceipt = true

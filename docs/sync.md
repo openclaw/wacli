@@ -16,11 +16,15 @@ Remote logout stops sync and emits `logged_out`; it retains the existing success
 
 Every command that connects stores readable chat messages before confirming delivery. A standalone command uses local metadata and saves attachment details without downloading files or posting webhooks. A later sync does not replay those side effects. Keep `sync --follow` running for continuous capture, downloads and webhook delivery.
 
+If WhatsApp has announced a backlog and messages are still arriving, a standalone command allows up to three extra seconds before disconnecting. It stops waiting when the backlog finishes, after half a second without a message, or when the command timeout expires, whichever comes first.
+
 If storage fails, `--events` reports `store_failed` with `chat`, `message_id` and `error`. Resolve the storage problem and restart sync. A message that exceeds a storage cap stays unconfirmed. A connection may end with backlog still queued. If WhatsApp redelivers an interrupted message, the client can reuse its buffered plaintext and the same local message ID. Redelivery depends on the server. If WhatsApp supplies a new linked identity for the sender between attempts, the SDK can still confirm a replay without delivering it to wacli.
 
 When an encrypted reaction is missing the original message secret, wacli records the target and leaves the delivery pending for one retry. If the secret is still unavailable on redelivery, wacli warns and confirms the saved reaction without an emoji. Encrypted comments and poll updates also get one retry for a missing secret, including during history import. Encrypted edits get a retry while the failure diagnostic is retained, leaving the original unchanged if the secret remains unavailable. Live poll updates can wait one additional delivery for a missing poll. A partial history page can omit the poll entirely. Database errors still leave the delivery pending.
 
-Standalone commands leave unreadable messages and history transfers unconfirmed for sync so phone recovery cannot block a foreground send. Sync sends the history receipt after it stores the chunk. A failed download or message write leaves the chunk unconfirmed. The SDK can still acknowledge its own decryption panics and send a separate peer receipt for a phone resend before storage succeeds. After an eligible decryption failure, a one-shot sync allows up to 75 seconds for the SDK’s phone request before treating the queue as idle. The wait ends early when the queue advances. The command timeout still applies.
+Standalone commands defer phone recovery and history downloads to sync. Sync sends the history receipt (`hist_sync`) only after it stores the chunk. The SDK can still acknowledge its own decryption panics and send a separate `peer_msg` receipt for a phone resend or peer-routed history notification before storage succeeds. Whether that receipt affects redelivery is unknown.
+
+After an eligible decryption failure, a one-shot sync allows up to 75 seconds for the SDK’s phone request before treating the queue as idle. The wait ends early when the queue advances. The command timeout still applies.
 
 ## Command
 

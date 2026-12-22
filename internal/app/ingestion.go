@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/openclaw/wacli/internal/store"
 	"go.mau.fi/whatsmeow/types/events"
@@ -23,6 +24,11 @@ type eventPolicy struct {
 	cancel context.CancelFunc
 	writer *store.DB // standalone only
 	active sync.WaitGroup
+
+	// Standalone backlog signals are protected by the owner's mutex.
+	done         <-chan struct{}
+	backlog      chan struct{}
+	lastDelivery time.Time
 }
 
 func (o *ingestionOwner) dispatch(evt any) bool {
@@ -30,6 +36,22 @@ func (o *ingestionOwner) dispatch(evt any) bool {
 	current := o.current
 	if current != nil {
 		current.active.Add(1)
+		if current.writer != nil {
+			switch v := evt.(type) {
+			case *events.OfflineSyncPreview:
+				if v.Messages > 0 && current.backlog == nil {
+					current.backlog = make(chan struct{})
+					current.lastDelivery = time.Now()
+				}
+			case *events.Message:
+				current.lastDelivery = time.Now()
+			case *events.OfflineSyncCompleted, *events.Disconnected:
+				if current.backlog != nil {
+					close(current.backlog)
+					current.backlog = nil
+				}
+			}
+		}
 	}
 	o.mu.Unlock()
 	if current == nil {
@@ -42,6 +64,34 @@ func (o *ingestionOwner) dispatch(evt any) bool {
 	}
 	defer current.active.Done()
 	return current.handle(evt)
+}
+
+// Disconnect discards the SDK's queued nodes. Give an active offline replay
+// a bounded chance to finish without waiting on a stalled or missing stream.
+func (o *ingestionOwner) finishBacklog() {
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		o.mu.Lock()
+		p := o.current
+		if p == nil || p.backlog == nil {
+			o.mu.Unlock()
+			return
+		}
+		completed := p.backlog
+		idle := p.lastDelivery.Add(500 * time.Millisecond)
+		o.mu.Unlock()
+		wait := min(time.Until(deadline), time.Until(idle))
+		if wait <= 0 {
+			return
+		}
+		select {
+		case <-p.done:
+			return
+		case <-completed:
+			return
+		case <-time.After(wait):
+		}
+	}
 }
 
 func (o *ingestionOwner) attach(p *eventPolicy) func() {
@@ -105,6 +155,6 @@ func (a *App) attachStandalone(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(context.WithValue(ctx, ingestionWriterKey{}, writer))
 	var stored, last atomic.Int64
 	handler, _ := a.newSyncEventHandler(ctx, SyncOptions{standalone: true}, &stored, &last, nil, nil, nil, nil, nil, nil, nil, nil)
-	a.ingestion.attach(&eventPolicy{handle: handler, cancel: cancel, writer: writer})
+	a.ingestion.attach(&eventPolicy{handle: handler, cancel: cancel, writer: writer, done: ctx.Done()})
 	return nil
 }

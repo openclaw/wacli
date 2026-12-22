@@ -874,7 +874,7 @@ func (a *App) handleChatStateEvent(ctx context.Context, evt any) error {
 			return nil
 		}
 		chat := a.canonicalStoreJID(ctx, v.JID)
-		if err := a.db.ApplyChatArchive(canonicalJIDString(chat), v.Action.GetArchived(), v.Timestamp); err != nil {
+		if err := a.messageDB(ctx).ApplyChatArchive(canonicalJIDString(chat), v.Action.GetArchived(), v.Timestamp); err != nil {
 			a.emitChatStateWarning("archive", v.JID, err)
 			return err
 		}
@@ -882,7 +882,7 @@ func (a *App) handleChatStateEvent(ctx context.Context, evt any) error {
 		if v == nil || v.Action == nil || v.Action.UnarchiveChats == nil {
 			return nil
 		}
-		return a.db.SetChatArchiveSetting(v.Action.GetUnarchiveChats(), v.Timestamp)
+		return a.messageDB(ctx).SetChatArchiveSetting(v.Action.GetUnarchiveChats(), v.Timestamp)
 	case *events.Pin:
 		if v == nil || v.JID.IsEmpty() || v.Action == nil {
 			return nil

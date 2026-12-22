@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -149,11 +150,11 @@ func (d *DB) MarkChatUnreadAt(jid string, at time.Time) error {
 		at = nowUTC()
 	}
 	_, err := d.sql.ExecContext(storeCtx(), `
-		INSERT INTO chats(jid, kind, unread, history_read_at)
-		VALUES(?, 'unknown', 1, ?)
-		ON CONFLICT(jid) DO UPDATE SET unread=1, history_read_at=excluded.history_read_at
-		WHERE MAX(COALESCE(history_read_at,0),COALESCE(history_unread_ts,0)) <= excluded.history_read_at
-	`, jid, unix(at))
+		INSERT INTO chats(jid, kind, unread, history_marked_at, history_marked_order)
+		VALUES(?, 'unknown', 1, ?, ?)
+		ON CONFLICT(jid) DO UPDATE SET unread=1, history_marked_at=excluded.history_marked_at, history_marked_order=excluded.history_marked_order
+		WHERE MAX(COALESCE(history_marked_at,0),COALESCE(history_read_at,0),COALESCE(history_unread_ts,0)) <= excluded.history_marked_at
+	`, jid, at.UnixMilli(), time.Now().UnixNano())
 	return err
 }
 
@@ -165,12 +166,29 @@ func (d *DB) SetChatUnreadCount(jid string, count int) error {
 	if count > 0 {
 		unread = 1
 	}
+	now := nowUTC()
 	_, err := d.sql.ExecContext(storeCtx(), `
-		INSERT INTO chats(jid, kind, unread, unread_count)
-		VALUES(?, 'unknown', ?, ?)
+		INSERT INTO chats(jid, kind, unread, unread_count,history_cleared_at,history_read_at,history_read_order)
+		VALUES(?, 'unknown', ?, ?, CASE WHEN ?=0 THEN ? END, CASE WHEN ?=0 THEN ? END, CASE WHEN ?=0 THEN ? END)
 		ON CONFLICT(jid) DO UPDATE SET unread=excluded.unread, unread_count=excluded.unread_count,
-			history_read_at=CASE WHEN excluded.unread=0 THEN unixepoch() ELSE history_read_at END
-	`, jid, unread, count)
+			history_marked_at=CASE WHEN excluded.unread!=0 THEN history_marked_at END,
+			history_cleared_at=COALESCE(excluded.history_cleared_at,history_cleared_at),
+			history_read_at=COALESCE(excluded.history_read_at,history_read_at),
+			history_read_order=COALESCE(excluded.history_read_order,history_read_order)
+	`, jid, unread, count, unread, now.UnixMilli(), unread, now.UnixMilli(), unread, now.UnixNano())
+	return err
+}
+
+// Remember the first attempt even when the download or an insert fails.
+// A retry must not supersede a later snapshot from the same second.
+func (d *DB) BeginHistoryDelivery(id string) error {
+	_, err := d.sql.Exec(`INSERT INTO history_delivery_order(notification_id,first_seen) VALUES(?,?)
+		ON CONFLICT(notification_id) DO NOTHING`, id, time.Now().UnixNano())
+	return err
+}
+
+func (d *DB) FinishHistoryDelivery(id string) error {
+	_, err := d.sql.Exec(`DELETE FROM history_delivery_order WHERE notification_id=?`, id)
 	return err
 }
 
@@ -178,60 +196,112 @@ func (d *DB) SetChatUnreadCount(jid string, count int) error {
 // Add only the still-unread arrivals after the snapshot. A read boundary
 // applies to snapshot time, not the latest message. A read can cover only a
 // prefix, and the phone can update its marker without sending a message.
-// Remember every notification ID in the newest second only. A retry of
-// the first of two chunks in that second must not undo the second.
-func (d *DB) ApplyHistoryUnread(jid string, reported *uint32, marked bool, latest uint64, snapshotID string, snapshotTS int64) error {
+// A marker-only notification can be newer than the most recent count.
+// Keep both positions so a deferred count cannot undo a later marker.
+func (d *DB) ApplyHistoryUnread(jid string, reported *uint32, marked bool, latest uint64, snapshotID string, snapshotTS int64, latestIDs ...string) error {
 	var count uint32
 	if reported != nil {
 		count = *reported
 	}
-	// An empty snapshot can update existing counts, but its notification
-	// time is not proof that a missing message has already been counted.
+	// An empty snapshot can update counts. Keep its unknown coverage
+	// separate from the furthest message already counted by any snapshot.
 	cutoff := latest
 	if cutoff == 0 && snapshotTS > 0 {
 		cutoff = uint64(snapshotTS)
 	}
-	_, err := d.sql.ExecContext(storeCtx(), `
-		WITH newer AS (SELECT COUNT(*) AS n FROM messages WHERE `+receiptEligible+` AND ts > ?),
-		suffix AS (SELECT COUNT(*) AS n FROM messages WHERE `+receiptEligible+`
-			AND ts > (SELECT read_through_ts FROM chats WHERE jid=?) AND ts <= ?)
-		INSERT INTO chats(jid, kind, unread, unread_count, history_unread_ts, history_unread_ids, history_covered_ts)
-		VALUES(?, 'unknown', ?, ?, :snapshot, json_array(:id), CASE WHEN :reported THEN :latest ELSE 0 END)
+	// Without message IDs the entire last second is covered. Remember
+	// that exclusive boundary even if a later snapshot supplies no rows.
+	before := latest
+	if latest > 0 && len(latestIDs) == 0 {
+		before++
+	}
+	ids, err := json.Marshal(latestIDs)
+	if err != nil {
+		return err
+	}
+	// A live delivery can share the snapshot's last second without being
+	// in that snapshot. Count it on only one side of the boundary.
+	snapshotMS := max(snapshotTS, int64(latest)) * 1000
+	result, err := d.sql.ExecContext(storeCtx(), `
+		WITH newer AS (SELECT COUNT(*) AS n FROM messages JOIN chats ON jid=chat_jid WHERE `+receiptEligible+`
+			AND counted_live!=0 AND (ts,COALESCE(original_rowid,messages.rowid)) >
+				(COALESCE(read_through_ts,0),COALESCE(read_through_rowid,0))
+			AND (ts > ? OR (ts = ? AND ? AND msg_id NOT IN (SELECT value FROM json_each(?))))),
+		suffix AS (SELECT COUNT(*) AS n FROM messages JOIN chats ON jid=chat_jid WHERE `+receiptEligible+`
+			AND (ts > read_through_ts OR (ts = read_through_ts AND COALESCE(original_rowid,messages.rowid) > COALESCE(read_through_rowid,0)))
+			AND (ts < ? OR (ts = ? AND (? OR msg_id IN (SELECT value FROM json_each(?))))))
+		INSERT INTO chats(jid, kind, unread, unread_count, history_unread_ts, history_unread_ids, history_covered_ts,
+			history_count_ts, history_seen_before, history_count_order, history_unread_order, history_covered_ids, history_reported_count)
+		VALUES(?, 'unknown', ?, ?, :snapshot, json_array(:id), CASE WHEN :reported THEN :latest ELSE 0 END,
+			CASE WHEN :reported THEN :snapshot END, CASE WHEN :reported THEN :before ELSE 0 END,
+			CASE WHEN :reported THEN COALESCE((SELECT first_seen FROM history_delivery_order WHERE notification_id=:id),:arrival) END,
+			COALESCE((SELECT first_seen FROM history_delivery_order WHERE notification_id=:id),:arrival),
+			CASE WHEN :reported THEN :covered END, CASE WHEN :reported THEN :count END)
 		ON CONFLICT(jid) DO UPDATE SET
-			history_covered_ts=MAX(COALESCE(chats.history_covered_ts,0), excluded.history_covered_ts),
-			history_unread_ts=excluded.history_unread_ts,
-			history_unread_ids=CASE WHEN chats.history_unread_ts=excluded.history_unread_ts
+			history_reported_count=COALESCE(excluded.history_reported_count,chats.history_reported_count),
+			history_count_order=COALESCE(excluded.history_count_order,chats.history_count_order),
+			history_unread_order=CASE WHEN (chats.history_unread_ts,chats.history_unread_order) > (:snapshot,excluded.history_unread_order)
+				THEN chats.history_unread_order ELSE excluded.history_unread_order END,
+			history_covered_ts=CASE WHEN :reported THEN excluded.history_covered_ts ELSE chats.history_covered_ts END,
+			history_covered_ids=CASE WHEN :reported THEN excluded.history_covered_ids ELSE chats.history_covered_ids END,
+			history_seen_before=MAX(COALESCE(chats.history_seen_before,0),excluded.history_seen_before),
+			history_count_ts=COALESCE(excluded.history_count_ts,chats.history_count_ts),
+			history_unread_ts=MAX(COALESCE(chats.history_unread_ts,0),:snapshot),
+			history_unread_ids=CASE WHEN chats.history_unread_ts>=:snapshot OR (NOT :reported AND chats.history_count_ts IS NOT NULL)
 				THEN json_insert(chats.history_unread_ids,'$[#]',:id) ELSE excluded.history_unread_ids END,
-			unread=excluded.unread OR (chats.unread_count>0 AND (NOT :reported OR (SELECT n FROM newer)>0)),
+			history_marked_at=CASE WHEN (chats.history_marked_at,chats.history_marked_order) > (:snapshot,excluded.history_unread_order) THEN chats.history_marked_at END,
+			unread=excluded.unread OR COALESCE((chats.history_marked_at,chats.history_marked_order) > (:snapshot,excluded.history_unread_order),0)
+				OR (chats.unread!=0 AND COALESCE((chats.history_unread_ts,chats.history_unread_order) > (:snapshot,excluded.history_unread_order),0))
+				OR (chats.unread_count>0 AND (NOT :reported OR (SELECT n FROM newer)>0)),
 			unread_count=CASE
 				WHEN NOT :reported THEN chats.unread_count
-				WHEN chats.history_read_at >= excluded.history_unread_ts THEN
+				WHEN (chats.history_read_at,COALESCE(chats.history_read_order,0)) >= (:snapshot,excluded.history_unread_order) THEN
 					MAX(chats.unread_count, MIN(excluded.unread_count,(SELECT n FROM suffix))
 						+ MIN(chats.unread_count,(SELECT n FROM newer)))
 				ELSE excluded.unread_count + MIN(chats.unread_count,(SELECT n FROM newer)) END
-		WHERE (chats.history_read_at IS NULL OR chats.history_read_at < excluded.history_unread_ts
-			OR (excluded.unread_count > 0 AND chats.read_through_ts IS NOT NULL AND (SELECT n FROM suffix)>0))
-			AND (chats.history_unread_ts IS NULL OR chats.history_unread_ts < excluded.history_unread_ts
-				OR (chats.history_unread_ts=excluded.history_unread_ts AND NOT EXISTS (
-					SELECT 1 FROM json_each(chats.history_unread_ids) WHERE value = :id)))
-	`, jid, cutoff, jid, jid, cutoff, jid, boolToInt(count > 0 || marked), count,
-		sql.Named("snapshot", max(snapshotTS, int64(latest))), sql.Named("id", snapshotID),
-		sql.Named("reported", reported != nil), sql.Named("latest", latest))
+		WHERE (chats.history_read_at IS NULL OR (chats.history_read_at,COALESCE(chats.history_read_order,0)) < (:snapshot,excluded.history_unread_order)
+			OR (excluded.unread_count > 0 AND chats.read_through_ts IS NOT NULL AND COALESCE(chats.history_cleared_at,0)<:snapshot AND (SELECT n FROM suffix)>0))
+			AND NOT EXISTS (SELECT 1 FROM json_each(chats.history_unread_ids)
+				WHERE value=:id AND :snapshot IN (chats.history_unread_ts,chats.history_count_ts))
+			AND CASE WHEN :reported THEN chats.history_count_ts IS NULL OR
+					(chats.history_count_ts,chats.history_count_order)<(:snapshot,excluded.history_count_order)
+				ELSE chats.history_unread_ts IS NULL OR
+					(chats.history_unread_ts,chats.history_unread_order)<(:snapshot,excluded.history_unread_order) END
+	`, jid, cutoff, cutoff, len(latestIDs) != 0, string(ids), jid, cutoff, cutoff, len(latestIDs) == 0, string(ids),
+		jid, boolToInt(count > 0 || marked), count,
+		sql.Named("snapshot", snapshotMS), sql.Named("id", snapshotID),
+		sql.Named("reported", reported != nil && (count > 0 || !marked)), sql.Named("latest", latest), sql.Named("before", before),
+		sql.Named("arrival", time.Now().UnixNano()), sql.Named("covered", string(ids)), sql.Named("count", count))
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 0 {
+		return err
+	}
+	// Keep skipped IDs too. Another replay after the history receipt
+	// will no longer have the first attempt's pending delivery record.
+	_, err = d.sql.Exec(`UPDATE chats SET history_unread_ids=json_insert(history_unread_ids,'$[#]',?)
+		WHERE jid=? AND ? IN (history_unread_ts,history_count_ts) AND NOT EXISTS(SELECT 1 FROM json_each(history_unread_ids) WHERE value=?)`,
+		snapshotID, jid, snapshotMS, snapshotID)
 	return err
 }
 
-// A redelivery can fill a hole covered by a read or a snapshot. Keep
-// same-second arrivals eligible because they can follow the read boundary.
-func incrementChatUnread(db storedb.DBTX, jid string, ts time.Time) error {
-	_, err := db.ExecContext(storeCtx(), `
+// A snapshot with only a timestamp covers its entire last second in either
+// delivery order. When it contains IDs, those messages already have rows.
+func incrementChatUnread(db storedb.DBTX, jid string, ts time.Time) (bool, error) {
+	result, err := db.ExecContext(storeCtx(), `
 		INSERT INTO chats(jid, kind, unread, unread_count)
 		VALUES(?, 'unknown', 1, 1)
 		ON CONFLICT(jid) DO UPDATE SET
 			unread=1,
 			unread_count=COALESCE(chats.unread_count, 0) + 1
-		WHERE MAX(COALESCE(chats.read_through_ts,0),COALESCE(chats.history_covered_ts,0)) <= ?
+		WHERE MAX(COALESCE(chats.read_through_ts,0),COALESCE(chats.history_seen_before,0)) <= ?
 	`, jid, unix(ts))
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
 }
 
 func (d *DB) DeleteChat(jid string) error {
