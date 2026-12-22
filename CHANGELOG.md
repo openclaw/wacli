@@ -2,13 +2,21 @@
 
 ## Unreleased
 
-- Sync: delegate `messages delete` and `messages revoke` for stored messages to a running follow process, checking the target again before sending. Thanks @samuba and @rpavlovs (#520, #544).
-- Messages: let group admins delete another member’s message for everyone with the stored sender or a group-only `--sender`. Thanks @samuba (#519).
-- Sync: keep incoming edits and revokes in the original conversation under the correct sender. Thanks @Lawliiet and @brandon-julio-t (#523, #558).
-- Chats: match the phone’s message keys for read and unread updates on your own messages and incoming LID group messages. Thanks @PedroPCardoso (#504).
-- Sync: skip empty message rows for known housekeeping traffic and save group member label changes during live sync and history import. Thanks @3li7alaki and @brandon-julio-t (#546).
+## 0.30.0 - 2026-12-22
+
+**Highlights:** one-shot commands such as `wacli send` now save messages that queued up while you were offline before confirming delivery. Group admins can delete other members’ messages, and you can delete or revoke messages while sync runs (#683).
+
 - Sync: save queued messages during standalone sends and other connections before confirming delivery, and keep failed writes available for replay. Thanks @T-William and @anatoliykant (#540, #580).
+
+  A rare gap remains in whatsmeow. If the connection drops after decryption but before wacli saves a message, WhatsApp may switch the sender from a phone number to a private ID before redelivery. In that case, whatsmeow can confirm the message without passing it back to wacli. Upgrading cannot recover messages lost before this version. History import can only help if WhatsApp supplies another readable copy. We tested this change against a synthetic server without connecting to live WhatsApp.
+
+- Messages: let group admins delete another member’s message for everyone with the stored sender or a group-only `--sender`. Thanks @samuba (#519).
+- Sync: delegate `messages delete` and `messages revoke` for stored messages to a running follow process, checking the target again before sending. Thanks @samuba and @rpavlovs (#520, #544).
+- Chats: match the phone’s message keys for read and unread updates on your own messages and incoming LID group messages. Thanks @PedroPCardoso (#504).
+- Sync: keep incoming edits and revokes in the original conversation under the correct sender. Thanks @Lawliiet and @brandon-julio-t (#523, #558).
+- Sync: skip empty message rows for known housekeeping traffic and save group member label changes during live sync and history import. Thanks @3li7alaki and @brandon-julio-t (#546).
 - Development: use the tiny AWS Crabbox class and automatic root disk sizing for routine checks.
+- Known issues: back up your archive before upgrading. Recovery of the **Keep chats archived** setting can repeat on every sync start, and a failed full replay can discard saved app state (#501).
 
 ## 0.29.0 - 2026-12-21
 
