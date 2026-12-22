@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Chats: match the phone’s message keys for read and unread updates on your own messages and incoming LID group messages. Thanks @PedroPCardoso (#504).
 - Development: use the tiny AWS Crabbox class and automatic root disk sizing for routine checks.
 
 ## 0.29.0 - 2026-12-21
