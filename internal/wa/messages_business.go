@@ -55,11 +55,16 @@ func extractBusinessText(m *waProto.Message, pm *ParsedMessage) {
 			if bt := b.GetButtonText(); bt != nil {
 				dt := strings.TrimSpace(bt.GetDisplayText())
 				if dt != "" {
+					subtype := b.GetType()
+					if b.GetNativeFlowInfo() != nil {
+						subtype = waProto.ButtonsMessage_Button_NATIVE_FLOW
+					}
 					pm.Buttons = append(pm.Buttons, Button{
 						Type:         "quick_reply",
 						DisplayText:  dt,
 						ID:           strings.TrimSpace(b.GetButtonID()),
 						ResponseType: "buttons_response",
+						Subtype:      int32(subtype),
 						Index:        i + 1,
 					})
 				}

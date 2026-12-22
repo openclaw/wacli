@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,6 +13,40 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
 )
+
+func TestSyncClassicButtonSubtype(t *testing.T) {
+	a := newTestApp(t)
+	a.wa = newFakeWA()
+	chat := types.NewJID("123", types.DefaultUserServer)
+	label := &waProto.ButtonsMessage_Button_ButtonText{DisplayText: proto.String("Open")}
+	message := &waProto.Message{ButtonsMessage: &waProto.ButtonsMessage{
+		ContentText: proto.String("Choose"),
+		Buttons: []*waProto.ButtonsMessage_Button{
+			{ButtonID: proto.String("a"), ButtonText: label, Type: waProto.ButtonsMessage_Button_RESPONSE.Enum()},
+			{ButtonID: proto.String("b"), ButtonText: label, Type: waProto.ButtonsMessage_Button_NATIVE_FLOW.Enum()},
+			{ButtonID: proto.String("c"), ButtonText: label},
+		},
+	}}
+	var stored atomic.Int64
+	a.handleLiveSyncMessage(t.Context(), SyncOptions{}, &events.Message{
+		Info:    types.MessageInfo{MessageSource: types.MessageSource{Chat: chat, Sender: chat}, ID: "menu", Timestamp: time.Unix(1700000000, 0)},
+		Message: message,
+	}, &stored, nil, nil)
+	row, err := a.db.GetMessage(chat.String(), "menu")
+	if err != nil || len(row.Buttons) != 3 {
+		t.Fatalf("stored menu: %+v, %v", row.Buttons, err)
+	}
+	for i, b := range row.Buttons {
+		want := message.GetButtonsMessage().GetButtons()[i].GetType()
+		if b.Subtype != int32(want) || b.ResponseType != "buttons_response" {
+			t.Errorf("button %d: %+v", i, b)
+		}
+	}
+	raw, err := json.Marshal(row.Buttons[0])
+	if err != nil || string(raw) != `{"type":"quick_reply","display_text":"Open","id":"a","response_type":"buttons_response","index":1}` {
+		t.Fatalf("public JSON changed: %s, %v", raw, err)
+	}
+}
 
 func TestSyncBusinessHeaderMediaStorageAndQueue(t *testing.T) {
 	for _, source := range []string{"live", "history"} {

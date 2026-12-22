@@ -452,7 +452,7 @@ func executeDelegatedSend(parent context.Context, a *app.App, req sendDelegateRe
 		return executeDelegatedPoll(ctx, a, req)
 	case "poll_vote":
 		return executeDelegatedPollVote(ctx, a, req)
-	case "button_list_select":
+	case buttonListSelectKind, nativeButtonResponseKind:
 		return executeDelegatedButtonListSelect(ctx, a, req)
 	case "presence":
 		return executeDelegatedPresence(ctx, a, req)
@@ -841,7 +841,7 @@ func writeDelegatedSendOutput(flags *rootFlags, kind string, resp sendDelegateRe
 			body["target"] = resp.Target
 			body["selected"] = resp.Selected
 		}
-		if kind == "button_list_select" {
+		if kind == buttonListSelectKind || kind == nativeButtonResponseKind {
 			body["target"] = resp.Target
 			body["selected"] = resp.SelectedOption
 		}
@@ -868,7 +868,7 @@ func writeDelegatedSendOutput(flags *rootFlags, kind string, resp sendDelegateRe
 		fmt.Fprintf(os.Stdout, "Sent poll to %s (id %s)\n", resp.To, resp.ID)
 	case "poll_vote":
 		fmt.Fprintf(os.Stdout, "Voted on %s in %s (id %s)\n", resp.Target, resp.To, resp.ID)
-	case "button_list_select":
+	case buttonListSelectKind, nativeButtonResponseKind:
 		label := ""
 		if resp.SelectedOption != nil {
 			label = resp.SelectedOption.DisplayText

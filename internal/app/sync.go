@@ -737,6 +737,7 @@ func waButtonsToStore(buttons []wa.Button) []store.Button {
 			PhoneNumber:  b.PhoneNumber,
 			Description:  b.Description,
 			ResponseType: b.ResponseType,
+			Subtype:      b.Subtype,
 			Index:        b.Index,
 		}
 	}

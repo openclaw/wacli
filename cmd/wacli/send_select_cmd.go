@@ -25,6 +25,9 @@ const (
 	selectResponseButtons     = "buttons_response"
 	selectResponseTemplate    = "template_button_reply"
 	selectResponseInteractive = "interactive_response"
+
+	buttonListSelectKind     = "button_list_select"
+	nativeButtonResponseKind = "experimental_native_button_response"
 )
 
 type selectRequest struct {
@@ -34,6 +37,7 @@ type selectRequest struct {
 	IndexSet     bool
 	Type         string
 	Sender       string
+	NativeButton bool
 	PostSendWait time.Duration
 }
 
@@ -42,6 +46,7 @@ type selectOption struct {
 	DisplayText  string `json:"display_text"`
 	ID           string `json:"id,omitempty"`
 	ResponseType string `json:"-"`
+	Subtype      int32  `json:"-"`
 	Index        int    `json:"-"`
 	Description  string `json:"-"`
 }
@@ -64,6 +69,7 @@ func newSendSelectCmd(flags *rootFlags) *cobra.Command {
 	var index int
 	var typ string
 	var senderOverride string
+	var nativeButtonResponse bool
 	postSendWait := postSendRetryReceiptWait
 
 	cmd := &cobra.Command{
@@ -80,6 +86,7 @@ func newSendSelectCmd(flags *rootFlags) *cobra.Command {
 				IndexSet:     cmd.Flags().Changed("index"),
 				Type:         typ,
 				Sender:       senderOverride,
+				NativeButton: nativeButtonResponse,
 				PostSendWait: postSendWait,
 			}
 			if err := validateSelectRequest(req); err != nil {
@@ -94,8 +101,13 @@ func newSendSelectCmd(flags *rootFlags) *cobra.Command {
 
 			a, lk, err := newApp(ctx, flags, true, false)
 			if err != nil {
+				// An older sync must reject the experiment instead of silently sending text.
+				kind := buttonListSelectKind
+				if nativeButtonResponse {
+					kind = nativeButtonResponseKind
+				}
 				return delegateSendAndPrint(ctx, flags, err, sendDelegateRequest{
-					Kind:           "button_list_select",
+					Kind:           kind,
 					To:             to,
 					Pick:           pick,
 					ID:             msgID,
@@ -142,6 +154,7 @@ func newSendSelectCmd(flags *rootFlags) *cobra.Command {
 	cmd.Flags().IntVar(&index, "index", 0, "select the Nth selectable option (1-indexed)")
 	cmd.Flags().StringVar(&typ, "type", "", "filter selectable options by type: list_row or quick_reply")
 	cmd.Flags().StringVar(&senderOverride, "sender", "", "JID of the original message sender when the local store has no sender")
+	cmd.Flags().BoolVar(&nativeButtonResponse, "experimental-native-button-response", false, "try a native response for classic quick replies only (experimental, bots may ignore it)")
 	cmd.Flags().DurationVar(&postSendWait, "post-send-wait", postSendRetryReceiptWait, "keep the connection alive after send so retry receipts can be handled (0 disables)")
 	return cmd
 }
@@ -180,7 +193,7 @@ func sendButtonListSelection(ctx context.Context, a *app.App, chat types.JID, ta
 	if err != nil {
 		return selectResult{}, err
 	}
-	msg, err := buildSelectResponseMessage(chat, selected, target, req.Sender)
+	msg, err := buildSelectResponseMessage(chat, selected, target, req)
 	if err != nil {
 		return selectResult{}, err
 	}
@@ -317,6 +330,7 @@ func normalizeSelectOption(b store.Button) (selectOption, error) {
 		DisplayText:  strings.TrimSpace(b.DisplayText),
 		ID:           strings.TrimSpace(b.ID),
 		ResponseType: strings.TrimSpace(b.ResponseType),
+		Subtype:      b.Subtype,
 		Index:        b.Index,
 		Description:  strings.TrimSpace(b.Description),
 	}
@@ -354,26 +368,40 @@ func describeSelectCandidates(buttons []store.Button) string {
 	return strings.Join(parts, "; ")
 }
 
-func buildSelectResponseMessage(chat types.JID, opt selectOption, target store.Message, senderOverride string) (*waProto.Message, error) {
+func buildSelectResponseMessage(chat types.JID, opt selectOption, target store.Message, req selectRequest) (*waProto.Message, error) {
 	if opt.DisplayText == "" {
 		return nil, fmt.Errorf("selected option has no display text")
 	}
 	if opt.ID == "" {
 		return nil, fmt.Errorf("selected option %q has no stored ID; sync this message again with a newer wacli", opt.DisplayText)
 	}
-	ctx, err := buildSelectContextInfo(chat, target, senderOverride)
+	native := false
+	if req.NativeButton && opt.Type == "quick_reply" && opt.ResponseType == selectResponseButtons {
+		switch waProto.ButtonsMessage_Button_Type(opt.Subtype) {
+		case waProto.ButtonsMessage_Button_RESPONSE:
+			native = true
+		case waProto.ButtonsMessage_Button_NATIVE_FLOW:
+			// Keep the existing quoted-text behavior for non-classic controls.
+		default:
+			return nil, fmt.Errorf("unknown button subtype; sync a fresh classic button menu with this experimental build")
+		}
+	}
+	ctx, err := buildSelectContextInfo(chat, target, req.Sender, native)
 	if err != nil {
 		return nil, err
 	}
-	switch opt.ResponseType {
-	case selectResponseList:
+	if native {
 		return &waProto.Message{
-			ExtendedTextMessage: &waProto.ExtendedTextMessage{
-				Text:        proto.String(opt.DisplayText),
-				ContextInfo: ctx,
+			ButtonsResponseMessage: &waProto.ButtonsResponseMessage{
+				SelectedButtonID: proto.String(opt.ID),
+				Response:         &waProto.ButtonsResponseMessage_SelectedDisplayText{SelectedDisplayText: opt.DisplayText},
+				Type:             waProto.ButtonsResponseMessage_DISPLAY_TEXT.Enum(),
+				ContextInfo:      ctx,
 			},
 		}, nil
-	case selectResponseButtons:
+	}
+	switch opt.ResponseType {
+	case selectResponseList, selectResponseButtons:
 		return &waProto.Message{
 			ExtendedTextMessage: &waProto.ExtendedTextMessage{
 				Text:        proto.String(opt.DisplayText),
@@ -400,7 +428,7 @@ func buildSelectResponseMessage(chat types.JID, opt selectOption, target store.M
 	}
 }
 
-func buildSelectContextInfo(chat types.JID, target store.Message, senderOverride string) (*waProto.ContextInfo, error) {
+func buildSelectContextInfo(chat types.JID, target store.Message, senderOverride string, native bool) (*waProto.ContextInfo, error) {
 	stanzaID := strings.TrimSpace(target.MsgID)
 	if stanzaID == "" {
 		return nil, fmt.Errorf("target message ID is required")
@@ -410,10 +438,39 @@ func buildSelectContextInfo(chat types.JID, target store.Message, senderOverride
 	if err != nil {
 		return nil, err
 	}
+	if native {
+		if target.Revoked || target.DeletedForMe || target.DeletedAt != nil {
+			return nil, fmt.Errorf("cannot quote a deleted button menu")
+		}
+		if jid.IsEmpty() {
+			jid = chat
+		}
+		jid = jid.ToNonAD()
+		info.QuotedMessage, err = quotedButtonMenu(target)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if !jid.IsEmpty() {
 		info.Participant = proto.String(jid.String())
 	}
 	return info, nil
+}
+
+// Rebuild the quote from the flattened text and controls retained by sync.
+func quotedButtonMenu(target store.Message) (*waProto.Message, error) {
+	menu := &waProto.ButtonsMessage{ContentText: proto.String(target.Text)}
+	for _, b := range target.Buttons {
+		if b.Subtype != int32(waProto.ButtonsMessage_Button_RESPONSE) || b.ResponseType != selectResponseButtons || b.Type != "quick_reply" {
+			return nil, fmt.Errorf("native button response requires a classic button menu synced with this experimental build")
+		}
+		menu.Buttons = append(menu.Buttons, &waProto.ButtonsMessage_Button{
+			ButtonID:   proto.String(b.ID),
+			ButtonText: &waProto.ButtonsMessage_Button_ButtonText{DisplayText: proto.String(b.DisplayText)},
+			Type:       waProto.ButtonsMessage_Button_RESPONSE.Enum(),
+		})
+	}
+	return &waProto.Message{ButtonsMessage: menu}, nil
 }
 
 func resolveSelectSender(chat types.JID, target store.Message, override string) (types.JID, error) {
@@ -471,6 +528,7 @@ func executeDelegatedButtonListSelect(ctx context.Context, a *app.App, req sendD
 		IndexSet:     req.SelectIndex > 0,
 		Type:         req.Type,
 		Sender:       req.Sender,
+		NativeButton: req.Kind == nativeButtonResponseKind,
 		PostSendWait: millisDuration(req.PostSendWaitMS, 0),
 	}
 	if err := validateSelectRequest(selectReq); err != nil {

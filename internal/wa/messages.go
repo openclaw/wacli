@@ -43,6 +43,7 @@ type Button struct {
 	PhoneNumber  string `json:"phone_number,omitempty"`
 	Description  string `json:"description,omitempty"`
 	ResponseType string `json:"response_type,omitempty"`
+	Subtype      int32  `json:"-"`
 	Index        int    `json:"index,omitempty"`
 }
 

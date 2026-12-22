@@ -78,6 +78,25 @@ func snippetSQL(snippet string) string {
 	return snippet
 }
 
+// Only the stored JSON needs the protocol subtype for native button replies.
+type storedButton struct {
+	Button
+	Subtype int32 `json:"subtype,omitempty"`
+}
+
+func decodeStoredButtons(raw string) []Button {
+	var stored []storedButton
+	if err := json.Unmarshal([]byte(raw), &stored); err != nil {
+		return nil
+	}
+	buttons := make([]Button, len(stored))
+	for i, b := range stored {
+		buttons[i] = b.Button
+		buttons[i].Subtype = b.Subtype
+	}
+	return buttons
+}
+
 func (d *DB) UpsertMessage(p UpsertMessageParams) error {
 	var deletedAt sql.NullInt64
 	if p.Revoked || p.DeletedForMe || !p.DeletedAt.IsZero() {
@@ -101,7 +120,11 @@ func (d *DB) UpsertMessage(p UpsertMessageParams) error {
 	}
 	var buttonsJSON sql.NullString
 	if len(p.Buttons) > 0 {
-		if b, err := json.Marshal(p.Buttons); err == nil {
+		stored := make([]storedButton, len(p.Buttons))
+		for i, button := range p.Buttons {
+			stored[i] = storedButton{Button: button, Subtype: button.Subtype}
+		}
+		if b, err := json.Marshal(stored); err == nil {
 			buttonsJSON = sql.NullString{String: string(b), Valid: true}
 		}
 	}
@@ -747,7 +770,7 @@ func scanMessagesFrom(db queryRows, ranked bool, query string, args ...any) ([]M
 		m.PayloadPurgedAt = timePointerFromUnix(payloadPurgedAt)
 		m.Edited = edited != 0
 		if buttonsJSON != "" {
-			_ = json.Unmarshal([]byte(buttonsJSON), &m.Buttons)
+			m.Buttons = decodeStoredButtons(buttonsJSON)
 		}
 		out = append(out, m)
 	}
@@ -799,7 +822,7 @@ func messageFromGetRow(row storedb.GetMessageRow) Message {
 		Snippet:         row.Column33,
 	}
 	if row.Buttons != "" {
-		_ = json.Unmarshal([]byte(row.Buttons), &m.Buttons)
+		m.Buttons = decodeStoredButtons(row.Buttons)
 	}
 	return m
 }
