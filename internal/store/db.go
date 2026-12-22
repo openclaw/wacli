@@ -30,6 +30,17 @@ func Open(path string) (*DB, error) {
 	return open(path, false)
 }
 
+// OpenIngestionWriter shares the initialized mirror, but bounds lock waits
+// independently of the foreground command's connection. SQLite's normal
+// five-second busy handler can outlive cancellation of a short command.
+func (d *DB) OpenIngestionWriter() (*DB, error) {
+	db, err := sql.Open("sqlite3", sqliteutil.FileURI(d.path, "mode=rw&_foreign_keys=on&_busy_timeout=50&_txlock=immediate&_synchronous=NORMAL"))
+	if err != nil {
+		return nil, err
+	}
+	return &DB{path: d.path, sql: db, q: storedb.New(db), ftsEnabled: d.ftsEnabled, receiptsEnabled: d.receiptsEnabled}, nil
+}
+
 func OpenReadOnly(path string) (*DB, error) {
 	return open(path, true)
 }

@@ -55,6 +55,62 @@ var schemaMigrations = []migration{
 	{version: 45, name: "bounded message edit history", up: migrateEditHistory},
 	{version: 46, name: "message arrival journal and send provenance", up: migrateArrivals},
 	{version: 47, name: "HD media parent links", up: migrateHDParents},
+	{version: 48, name: "message delivery replay state", up: migrateDeliveryState},
+}
+
+func migrateDeliveryState(d *DB) error {
+	messages, err := d.tableExists("messages")
+	if err != nil {
+		return err
+	}
+	if messages {
+		if err := d.addMissingColumns("messages",
+			schemaColumn{"poll_retries", `ALTER TABLE messages ADD COLUMN poll_retries INTEGER NOT NULL DEFAULT 0`},
+			schemaColumn{"awaiting_original", `ALTER TABLE messages ADD COLUMN awaiting_original INTEGER NOT NULL DEFAULT 0`},
+			schemaColumn{"original_rowid", `ALTER TABLE messages ADD COLUMN original_rowid INTEGER`},
+			schemaColumn{"counted_live", `ALTER TABLE messages ADD COLUMN counted_live INTEGER NOT NULL DEFAULT 0`},
+		); err != nil {
+			return err
+		}
+	}
+	if exists, err := d.tableExists("chats"); err != nil || !exists {
+		return err
+	}
+	if err := d.addMissingColumns("chats",
+		schemaColumn{"pending_read_ids", `ALTER TABLE chats ADD COLUMN pending_read_ids TEXT`},
+		schemaColumn{"read_through_ts", `ALTER TABLE chats ADD COLUMN read_through_ts INTEGER`},
+		schemaColumn{"read_through_rowid", `ALTER TABLE chats ADD COLUMN read_through_rowid INTEGER`},
+		schemaColumn{"history_read_at", `ALTER TABLE chats ADD COLUMN history_read_at INTEGER`},
+		schemaColumn{"history_cleared_at", `ALTER TABLE chats ADD COLUMN history_cleared_at INTEGER`},
+		schemaColumn{"history_read_order", `ALTER TABLE chats ADD COLUMN history_read_order INTEGER`},
+		schemaColumn{"history_marked_at", `ALTER TABLE chats ADD COLUMN history_marked_at INTEGER`},
+		schemaColumn{"history_marked_order", `ALTER TABLE chats ADD COLUMN history_marked_order INTEGER`},
+		schemaColumn{"history_covered_ts", `ALTER TABLE chats ADD COLUMN history_covered_ts INTEGER`},
+		schemaColumn{"history_covered_ids", `ALTER TABLE chats ADD COLUMN history_covered_ids TEXT`},
+		schemaColumn{"history_seen_before", `ALTER TABLE chats ADD COLUMN history_seen_before INTEGER`},
+		schemaColumn{"history_count_ts", `ALTER TABLE chats ADD COLUMN history_count_ts INTEGER`},
+		schemaColumn{"history_reported_count", `ALTER TABLE chats ADD COLUMN history_reported_count INTEGER`},
+		schemaColumn{"history_count_order", `ALTER TABLE chats ADD COLUMN history_count_order INTEGER`},
+		schemaColumn{"history_unread_order", `ALTER TABLE chats ADD COLUMN history_unread_order INTEGER`},
+		schemaColumn{"history_unread_ts", `ALTER TABLE chats ADD COLUMN history_unread_ts INTEGER`},
+		schemaColumn{"history_unread_ids", `ALTER TABLE chats ADD COLUMN history_unread_ids TEXT`},
+	); err != nil || !messages {
+		return err
+	}
+	// Legacy stores identify unread messages by the same eligible suffix
+	// used for read receipts. Preserve it across the first deferred sync.
+	_, err = d.sql.Exec(`
+		CREATE TABLE IF NOT EXISTS history_delivery_order (
+			notification_id TEXT PRIMARY KEY, first_seen INTEGER NOT NULL
+		);
+		WITH ranked AS (
+			SELECT m.rowid AS id, c.unread_count AS n,
+				ROW_NUMBER() OVER (PARTITION BY chat_jid ORDER BY ts DESC, m.rowid DESC) AS pos
+			FROM chats c JOIN messages m ON m.chat_jid=c.jid
+			WHERE c.unread_count>0 AND ` + receiptContent + `
+		)
+		UPDATE messages SET counted_live=1 WHERE rowid IN (SELECT id FROM ranked WHERE pos<=n)`)
+	return err
 }
 
 // Zero leaves legacy rows' existing timestamp as their freshness watermark.

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openclaw/wacli/internal/store"
 	"go.mau.fi/whatsmeow/types/events"
 )
 
@@ -13,13 +14,30 @@ import (
 // persisted before local completion or replayed after restart. Their events do
 // not carry the originating CLI flags, so preserve an existing marker whenever
 // newer readable rows remain. Timestamp-only events keep their legacy behavior.
-func (a *App) clearChatUnreadFromEvent(chat string, through time.Time, ids []string) error {
+func clearChatUnreadFromEvent(db *store.DB, chat string, through time.Time, ids []string, at time.Time) error {
+	var latest time.Time
+	named := false
 	for _, id := range ids {
-		if strings.TrimSpace(id) != "" {
-			return a.db.ClearChatUnreadThroughPreservingMarker(chat, through, ids)
+		if strings.TrimSpace(id) == "" {
+			continue
+		}
+		named = true
+		ts, err := db.ReceiptAnchorTimestamp(chat, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if ts.After(latest) {
+			latest = ts
 		}
 	}
-	return a.db.ClearChatUnreadThrough(chat, through, ids)
+	// Phone and local timestamps can differ for the same outgoing message.
+	if !latest.IsZero() {
+		through = latest
+	}
+	return db.ClearChatUnreadThroughAt(chat, through, ids, named, at)
 }
 
 func markChatAsReadPosition(evt *events.MarkChatAsRead) (time.Time, []string) {
@@ -38,28 +56,4 @@ func markChatAsReadPosition(evt *events.MarkChatAsRead) (time.Time, []string) {
 		return time.Unix(ts, 0), ids
 	}
 	return evt.Timestamp, ids
-}
-
-func (a *App) receiptReadPosition(chat string, evt *events.Receipt) (time.Time, []string, error) {
-	var through time.Time
-	ids := make([]string, 0, len(evt.MessageIDs))
-	for _, id := range evt.MessageIDs {
-		ids = append(ids, string(id))
-		m, err := a.db.GetMessage(chat, string(id))
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return time.Time{}, nil, err
-		}
-		if m.Timestamp.After(through) {
-			through = m.Timestamp
-		}
-	}
-	// The receipt timestamp is a read-at time, not a message boundary. Use it
-	// only when none of the named messages are available locally.
-	if through.IsZero() {
-		through = evt.Timestamp
-	}
-	return through, ids, nil
 }

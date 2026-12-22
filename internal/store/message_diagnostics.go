@@ -46,6 +46,38 @@ func migrateMessageDiagnostics(d *DB) error {
 	return err
 }
 
+// DeferEncryptedEdit uses the envelope ID so an unavailable edit cannot
+// overwrite its target. Remember only the first failure within retention.
+func (d *DB) DeferEncryptedEdit(chat, id string) (bool, error) {
+	const detail = "secretEncryptedMessage:missing_edit_secret"
+	if chat == "" || id == "" {
+		return false, nil
+	}
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var seen bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM message_diagnostics
+		WHERE chat_jid=? AND msg_id=? AND detail=?)`, chat, id, detail).Scan(&seen); err != nil {
+		return false, err
+	}
+	if seen {
+		return false, nil
+	}
+	if err := recordMessageDiagnostic(tx, chat, id, "undecryptable", detail, false); err != nil {
+		return false, err
+	}
+	// A purged or already resolved envelope cannot retain a diagnostic.
+	var saved bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM message_diagnostics
+		WHERE chat_jid=? AND msg_id=? AND detail=?)`, chat, id, detail).Scan(&saved); err != nil {
+		return false, err
+	}
+	return saved, tx.Commit()
+}
+
 // One content-free classification per identity; retention is seven days and 1000 entries.
 func (d *DB) RecordMessageDiagnostic(chat, id, kind, detail string) error {
 	tx, err := d.sql.Begin()

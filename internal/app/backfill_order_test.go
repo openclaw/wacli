@@ -13,22 +13,19 @@ import (
 
 type delayedBackfillWA struct {
 	*fakeWA
-	handlersAdded int
-	beforeStore   chan struct{}
-	releaseStore  chan struct{}
-	delivered     chan struct{}
-	response      *events.HistorySync
+	beforeStore  chan struct{}
+	releaseStore chan struct{}
+	delivered    chan struct{}
+	response     *events.HistorySync
 }
 
-func (f *delayedBackfillWA) AddEventHandler(handler func(any)) uint32 {
-	f.handlersAdded++
-	handlerOrder := f.handlersAdded
-	return f.fakeWA.AddEventHandler(func(evt any) {
-		if _, ok := evt.(*events.HistorySync); ok && handlerOrder == f.handlersAdded {
+func (f *delayedBackfillWA) AddEventHandlerWithSuccessStatus(handler func(any) bool) uint32 {
+	return f.fakeWA.AddEventHandlerWithSuccessStatus(func(evt any) bool {
+		if _, ok := evt.(*events.HistorySync); ok {
 			close(f.beforeStore)
 			<-f.releaseStore
 		}
-		handler(evt)
+		return handler(evt)
 	})
 }
 

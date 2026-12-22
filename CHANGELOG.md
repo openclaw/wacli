@@ -7,6 +7,7 @@
 - Sync: keep incoming edits and revokes in the original conversation under the correct sender. Thanks @Lawliiet and @brandon-julio-t (#523, #558).
 - Chats: match the phone’s message keys for read and unread updates on your own messages and incoming LID group messages. Thanks @PedroPCardoso (#504).
 - Sync: skip empty message rows for known housekeeping traffic and save group member label changes during live sync and history import. Thanks @3li7alaki and @brandon-julio-t (#546).
+- Sync: save queued messages during standalone sends and other connections before confirming delivery, and keep failed writes available for replay. Thanks @T-William and @anatoliykant (#540, #580).
 - Development: use the tiny AWS Crabbox class and automatic root disk sizing for routine checks.
 
 ## 0.29.0 - 2026-12-21

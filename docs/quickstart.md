@@ -30,7 +30,7 @@ wacli --account personal sync --follow
 
 Leave this process running and use a second terminal for the commands below. If you set `WACLI_CONFIG`, use the same config path in both terminals.
 
-For a single catch-up, use `wacli --account personal sync --once`. See [Sync](sync.md) for download options and storage limits.
+For a single catch-up, use `wacli --account personal sync --once`. Standalone sends also save queued messages they receive, so a separate catch-up before sending is optional. See [Sync](sync.md) for download options and storage limits.
 
 ## Search and read
 

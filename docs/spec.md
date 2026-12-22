@@ -41,6 +41,8 @@ After startup, `sync --follow` keeps ownership of the session and lock. Its loca
 
 `internal/app` routes live and history events through the message parser and persistence layer. Message upserts use `(chat_jid, msg_id)` identities so replay does not create duplicate messages. Status broadcasts have their own table. Location, poll, star, and call metadata have separate records where their query and update semantics require them.
 
+A single success-status handler is registered before connecting. Sync attaches its reporting, media and webhook policy to that handler. Standalone operations use the same storage path without those workers. Shutdown detaches the policy and waits for active callbacks. A late message reaching dispatch after detachment is refused. The SDK persists decrypted plaintext in `session.db` until successful handling, so redelivery can reuse it after the Signal session advances. This buffer can contain readable message data. Protect both databases.
+
 Follow mode handles connection loss and bounded reconnection. One-shot sync waits for idle and drains queued media on successful completion. Context cancellation bounds network operations; follow-mode shutdown can send final unavailable presence before closing its detached socket.
 
 App-state writes span whatsmeow's session state and the local mirror. Persisted recovery intents and ordered event persistence keep interrupted writes replayable; these are upgrade and crash-recovery contracts, not disposable compatibility shims.

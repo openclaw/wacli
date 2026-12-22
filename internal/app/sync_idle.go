@@ -96,6 +96,9 @@ func (a *App) runSyncUntilIdle(ctx context.Context, idleExit, maxReconnect time.
 		case <-loggedOut:
 			return a.stopLoggedOut(messagesStored)
 		case <-ticker.C:
+			if a.wa.PhoneRecoveryPending() {
+				continue
+			}
 			last := time.Unix(0, lastEvent.Load())
 			if time.Since(last) >= idleExit {
 				a.emitOrPrint("idle_exit", map[string]any{

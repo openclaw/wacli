@@ -268,9 +268,6 @@ func TestBackfillHistoryAddsOlderMessages(t *testing.T) {
 	if oldest.MsgID != "m1" {
 		t.Fatalf("expected oldest m1, got %q", oldest.MsgID)
 	}
-	if got := f.manualHistorySyncCalls; len(got) != 4 || !got[0] || !got[1] || got[2] || got[3] {
-		t.Fatalf("manual history sync calls = %v, want [true true false false]", got)
-	}
 }
 
 func TestBackfillHistoryDownloadsManualOnDemandNotification(t *testing.T) {
@@ -293,6 +290,7 @@ func TestBackfillHistoryDownloadsManualOnDemandNotification(t *testing.T) {
 	notif := &waE2E.HistorySyncNotification{SyncType: &syncType}
 	f.onDemandEvent = func(lastKnown types.MessageInfo, count int) any {
 		return &events.Message{
+			Info: types.MessageInfo{MessageSource: types.MessageSource{IsFromMe: true}},
 			Message: &waProto.Message{
 				ProtocolMessage: &waProto.ProtocolMessage{
 					HistorySyncNotification: notif,

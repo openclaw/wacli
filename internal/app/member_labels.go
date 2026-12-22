@@ -10,11 +10,9 @@ import (
 )
 
 func (a *App) handleHousekeeping(ctx context.Context, pm wa.ParsedMessage, limits ...*syncStorageLimits) bool {
-	if !pm.Housekeeping {
-		return false
-	}
-	a.reportMemberLabelError(a.storeMessageMemberLabel(ctx, pm), limits...)
-	return true
+	err := a.storeMessageMemberLabel(ctx, pm)
+	a.reportMemberLabelError(err, limits...)
+	return err == nil
 }
 
 func (a *App) reportMemberLabelError(err error, limits ...*syncStorageLimits) {
@@ -51,7 +49,7 @@ func (a *App) storeMemberLabel(ctx context.Context, group types.JID, user string
 		return nil
 	}
 	jid = a.canonicalStoreJID(ctx, jid)
-	return a.db.UpsertMemberLabel(group.String(), canonicalJIDString(jid), label.GetLabel(), label.GetLabelTimestamp())
+	return a.messageDB(ctx).UpsertMemberLabel(group.String(), canonicalJIDString(jid), label.GetLabel(), label.GetLabelTimestamp())
 }
 
 func (a *App) storeHistoryMemberLabels(ctx context.Context, conv *waHistorySync.Conversation) error {

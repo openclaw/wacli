@@ -15,6 +15,8 @@ import (
 var ErrMessageNotTombstoned = errors.New("message is not tombstoned")
 
 type UpsertMessageParams struct {
+	ResolvePendingRead       bool
+	IncrementUnread          bool
 	HistoryDiagnostic        string
 	ParentMsgID              string
 	AssociationType          string
@@ -147,7 +149,7 @@ func (d *DB) UpsertMessage(p UpsertMessageParams) error {
 		MsgID_2:         strings.TrimSpace(p.MsgID),
 	}
 	markRead := p.marksChatRead()
-	if !p.ArchiveIncoming && !markRead && p.MentionedJIDs == nil && p.ParentMsgID == "" && p.HistoryDiagnostic == "" && !p.Edited {
+	if !p.ArchiveIncoming && !p.IncrementUnread && !p.ResolvePendingRead && !markRead && p.MentionedJIDs == nil && p.ParentMsgID == "" && p.HistoryDiagnostic == "" && !p.Edited {
 		return d.q.UpsertMessage(storeCtx(), params)
 	}
 	tx, err := d.sql.Begin()
@@ -164,6 +166,55 @@ func (d *DB) UpsertMessage(p UpsertMessageParams) error {
 	} else if _, err := tx.ExecContext(storeCtx(), `UPDATE chats SET unread = unread WHERE jid = ?`, p.ChatJID); err != nil {
 		return err
 	}
+	// A first-seen edit uses the target ID but carries the edit time.
+	// It cannot locate a read receipt until the original arrives.
+	var awaitingOriginal bool
+	if p.Edited {
+		if err := tx.QueryRow(`SELECT NOT EXISTS(SELECT 1 FROM messages WHERE chat_jid=? AND msg_id=? AND `+resolvedReadAnchor+`)`, p.ChatJID, p.MsgID).Scan(&awaitingOriginal); err != nil {
+			return err
+		}
+		// An edit can be the only readable copy. Show a marker without
+		// claiming a receipt position until we have the original.
+		if awaitingOriginal && p.IncrementUnread {
+			if _, err := tx.Exec(`INSERT INTO chats(jid,kind,unread)
+				SELECT ?, 'unknown', 1 WHERE NOT EXISTS (
+					SELECT 1 FROM messages WHERE chat_jid=? AND msg_id=? AND awaiting_original!=0)
+				ON CONFLICT(jid) DO UPDATE SET unread=1 WHERE NOT EXISTS (
+					SELECT 1 FROM json_each(chats.pending_read_ids) WHERE key=?)`,
+				p.ChatJID, p.ChatJID, p.MsgID, p.MsgID); err != nil {
+				return err
+			}
+		}
+	}
+	// The delivery receipt covers both the row and its unread transition.
+	// Recheck under the writer lock in case another delivery won the race.
+	var pendingReadAt, pendingOrder int64
+	// Edits share the target ID but do not provide the original position.
+	if !p.Edited && (p.IncrementUnread || p.ResolvePendingRead) {
+		// Either a live retry or a history import can supply the missing anchor.
+		if err := tx.QueryRow(`SELECT COALESCE(MAX(value->>0),0), COALESCE(MAX(value->>1),0) FROM chats, json_each(chats.pending_read_ids)
+			WHERE jid=? AND key=?`, p.ChatJID, p.MsgID).Scan(&pendingReadAt, &pendingOrder); err != nil {
+			return err
+		}
+	}
+	var countedLive bool
+	if p.IncrementUnread && !p.Edited && pendingReadAt == 0 {
+		row, err := d.q.WithTx(tx).GetMessage(storeCtx(), storedb.GetMessageParams{ChatJid: p.ChatJID, MsgID: p.MsgID})
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		first := err != nil || messageFromGetRow(row).IsUnreadPlaceholder()
+		if !first && messageFromGetRow(row).Edited {
+			if err := tx.QueryRow(`SELECT awaiting_original FROM messages WHERE chat_jid=? AND msg_id=?`, p.ChatJID, p.MsgID).Scan(&first); err != nil {
+				return err
+			}
+		}
+		if first {
+			if countedLive, err = incrementChatUnread(tx, p.ChatJID, p.Timestamp); err != nil {
+				return err
+			}
+		}
+	}
 	if markRead {
 		stored, err := ownReplyStored(tx, p.ChatJID, p.MsgID)
 		if err != nil {
@@ -179,6 +230,17 @@ func (d *DB) UpsertMessage(p UpsertMessageParams) error {
 	if err := d.q.WithTx(tx).UpsertMessage(storeCtx(), params); err != nil {
 		return err
 	}
+	if awaitingOriginal || p.ResolvePendingRead || countedLive {
+		if _, err := tx.Exec(`UPDATE messages SET awaiting_original=?, counted_live=counted_live OR ?
+			WHERE chat_jid=? AND msg_id=? AND (awaiting_original!=? OR ?)`, awaitingOriginal, countedLive, p.ChatJID, p.MsgID, awaitingOriginal, countedLive); err != nil {
+			return err
+		}
+	}
+	if pendingReadAt != 0 {
+		if err := resolvePendingRead(tx, p.ChatJID, p.MsgID, p.Timestamp, pendingReadAt, pendingOrder); err != nil {
+			return err
+		}
+	}
 	if p.ParentMsgID != "" {
 		if err := storeHDParent(tx, p); err != nil {
 			return err
@@ -188,7 +250,7 @@ func (d *DB) UpsertMessage(p UpsertMessageParams) error {
 		return err
 	}
 	if markRead {
-		if err := clearChatUnreadThrough(tx, p.ChatJID, p.Timestamp, []string{p.MsgID}, true); err != nil {
+		if err := clearChatUnreadThrough(tx, p.ChatJID, p.Timestamp, []string{p.MsgID}, true, time.Time{}, "", time.Now().UnixNano()); err != nil {
 			return err
 		}
 	}
@@ -196,6 +258,16 @@ func (d *DB) UpsertMessage(p UpsertMessageParams) error {
 		return err
 	}
 	return nil
+}
+
+// Contentless protocol rows never contributed unread content. Edits, deletion
+// tombstones and previously read payloads must remain duplicates even if empty.
+func (m Message) IsUnreadPlaceholder() bool {
+	return m.DisplayText == "(message)" && strings.TrimSpace(m.Text) == "" &&
+		!m.FromMe && !m.Edited && !m.Revoked && !m.DeletedForMe &&
+		m.DeletedAt == nil && m.PayloadPurgedAt == nil &&
+		m.ReactionToID == "" && m.ReactionEmoji == "" &&
+		m.MediaType == "" && len(m.Buttons) == 0
 }
 
 // marksChatRead reports whether storing this row means the account answered the
