@@ -185,6 +185,7 @@ JSON adds `quoted_sender_name` and `quoted_text` to replies. Both are looked up 
 
 ## Edit and Delete
 
+- Incoming edits and revokes apply to the original message in its conversation. Sync keeps messages from other people marked as incoming. This change leaves rows misfiled by older versions untouched.
 - `messages edit` updates one of your own recent sent text messages. WhatsApp only accepts edits inside its current edit window. An edit replaces the whole message, so pass each person to keep tagged with repeatable `--mention USER`, as with `send text`; without it, an `@number` in the new text shows as plain text. A running `sync --follow` from before `--mention` refuses such an edit and sends nothing; restart sync after upgrading.
 - `messages forward` preserves the original caption by default. Use `--caption "New caption"` to replace it or `--caption ""` to remove it from an image, video, GIF or document. The forward reuses the attachment and keeps the forwarding marker. Text, audio and sticker forwards reject this option.
 - `messages pin` pins a stored message, yours or someone else's, at the top of its chat for everyone, as WhatsApp's own Pin does. `--for` sets how long it stays pinned (24h, 7d or 30d, default 7d), and `--unpin` removes the pin. In a group where only admins can edit group info, only an admin can pin. A running `sync --follow` from before `messages pin` refuses the request and sends nothing; restart sync after upgrading.
