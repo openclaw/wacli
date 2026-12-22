@@ -32,6 +32,8 @@ const (
 var errSendDelegateUnavailable = errors.New("send delegate unavailable")
 
 type sendDelegateRequest struct {
+	TargetChat           string   `json:"target_chat,omitempty"`
+	TargetAlias          string   `json:"target_alias,omitempty"`
 	HealthVersion        int      `json:"health_version,omitempty"`
 	HealthNonce          string   `json:"health_nonce,omitempty"`
 	Version              int      `json:"version"`
@@ -106,6 +108,7 @@ type sendDelegateRequest struct {
 }
 
 type sendDelegateResponse struct {
+	RapidWarning   string              `json:"rapid_send_warning,omitempty"`
 	Health         *syncHealthResult   `json:"health,omitempty"`
 	OK             bool                `json:"ok"`
 	Error          string              `json:"error,omitempty"`
@@ -161,19 +164,25 @@ func delegateSend(ctx context.Context, flags *rootFlags, req sendDelegateRequest
 	if parentDeadline, ok := ctx.Deadline(); ok && parentDeadline.Before(deadline) {
 		deadline = parentDeadline
 	}
-	if req.Kind == mediaDownloadKind || req.Kind == syncHealthKind {
+	if req.Kind == mediaDownloadKind || req.Kind == syncHealthKind || req.Kind == deleteKind {
 		// DialContext alone does not cancel an established socket. Closing it
-		// wakes a blocked read and tells the owner to cancel this media request.
+		// wakes a blocked read and lets the owner observe a disconnected caller.
 		stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
 		defer stopCancel()
 	}
 	req.DeadlineUnixMS = deadline.UnixMilli()
 	_ = conn.SetDeadline(deadline)
 	if err := json.NewEncoder(conn).Encode(req); err != nil {
+		if req.Kind == deleteKind {
+			return sendDelegateResponse{}, deleteOutcomeUnknown(err)
+		}
 		return sendDelegateResponse{}, err
 	}
 	var resp sendDelegateResponse
 	if err := json.NewDecoder(conn).Decode(&resp); err != nil {
+		if req.Kind == deleteKind {
+			return sendDelegateResponse{}, deleteOutcomeUnknown(err)
+		}
 		if req.Kind == mediaDownloadKind && ctx.Err() != nil {
 			return sendDelegateResponse{}, fmt.Errorf("media caller stopped waiting; recovery may have completed, check the exact local file before retrying: %w", ctx.Err())
 		}
@@ -192,6 +201,9 @@ func delegateSend(ctx context.Context, flags *rootFlags, req sendDelegateRequest
 		return sendDelegateResponse{}, err
 	}
 	if !resp.OK {
+		if req.Kind == deleteKind && resp.Error == "" {
+			return sendDelegateResponse{}, deleteOutcomeUnknown(errors.New("malformed reply from the running sync process"))
+		}
 		return sendDelegateResponse{}, errors.New(resp.Error)
 	}
 	return resp, nil
@@ -294,17 +306,16 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 	// transport alive through its budget and the final response write.
 	_ = conn.SetDeadline(deadline.Add(sendDelegateResponseGrace))
 
+	if req.Kind == mediaDownloadKind || req.Kind == deleteKind {
+		// A disconnected caller cancels queued work. Drain any trailing
+		// framing bytes before treating EOF as the end of the request.
+		go func() { _, _ = io.Copy(io.Discard, conn); cancel() }()
+	}
 	if req.Kind == mediaDownloadKind {
 		if mediaSlot == nil || req.Version != sendDelegateVersion {
 			_ = json.NewEncoder(conn).Encode(sendDelegateResponse{OK: false, Error: "unsupported media recovery delegate"})
 			return
 		}
-		// Requests carry one JSON value and clients leave the socket open for
-		// the reply. A peer disconnect cancels queued or running recovery; it
-		// must not silently continue after a canceled caller goes away.
-		// Drain trailing framing bytes, including a split JSON newline; only
-		// EOF/read failure denotes disconnection, not that harmless whitespace.
-		go func() { _, _ = io.Copy(io.Discard, conn); cancel() }()
 		select {
 		case <-requestCtx.Done():
 			_ = json.NewEncoder(conn).Encode(sendDelegateResponse{OK: false, Error: "media request expired before recovery dispatch"})
@@ -397,7 +408,7 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 
 func writeDelegateResult(conn net.Conn, requestCtx context.Context, req sendDelegateRequest, resp sendDelegateResponse, err error) {
 	if err != nil {
-		if requestCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		if req.Kind != deleteKind && (requestCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
 			err = fmt.Errorf("delegated %s failed after dispatch and may still have gone through; check before retrying: %w", req.Kind, err)
 		}
 		resp = sendDelegateResponse{OK: false, Error: err.Error()}
@@ -458,6 +469,8 @@ func executeDelegatedSend(parent context.Context, a *app.App, req sendDelegateRe
 		return executeDelegatedPresence(ctx, a, req)
 	case presenceSubscribeKind:
 		return executeDelegatedPresenceSubscribe(ctx, a, req)
+	case deleteKind:
+		return executeDelegatedDelete(ctx, delegatedDeleteFor(a), req)
 	case "edit", editMentionsKind:
 		return executeDelegatedEdit(ctx, a, req)
 	case pinMessageKind:

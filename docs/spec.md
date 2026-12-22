@@ -31,7 +31,7 @@ Commands that write local state or access the live WhatsApp session acquire the 
 
 After startup, `sync --follow` keeps ownership of the session and lock. Its local socket or Windows named pipe accepts supported requests from other commands. Callers still enforce the command's read-only policy and format the result.
 
-- [Sends](send.md), poll votes, [message edits and pins](messages.md), [chat state and read receipts](chats.md)
+- [Sends](send.md), poll votes, [message edits, pins and deletes for everyone](messages.md), [chat state and read receipts](chats.md)
 - [Contact checks and saves](contacts.md), [group creation, info and invite links](groups.md)
 - [Presence](presence.md), [profile picture info](profile.md), [media downloads](media.md) and [transport health](sync.md)
 
