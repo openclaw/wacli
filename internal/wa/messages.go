@@ -74,6 +74,7 @@ type PollAddOptionRef struct {
 }
 
 type ParsedMessage struct {
+	Housekeeping     bool                `json:"-"`
 	HDParentKey      *waProto.MessageKey `json:"-"`
 	ParentMsgID      string              `json:",omitempty"`
 	AssociationType  string              `json:",omitempty"`
@@ -127,7 +128,7 @@ func ParseLiveMessage(evt *events.Message) ParsedMessage {
 		applyDeviceSentDestination(evt.Info.DeviceSentMeta.DestinationJID, &msg)
 	}
 
-	markUnhandledPayload(extractWAProto(evt.Message, &msg), &msg)
+	parseMessagePayload(evt, &msg)
 	return msg
 }
 
@@ -170,14 +171,29 @@ func ParseHistoryMessage(chatJID string, hist *waProto.WebMessageInfo) ParsedMes
 		if evt.IsEdit {
 			pm.Edited = true
 		}
-		markUnhandledPayload(extractWAProto(evt.Message, &pm), &pm)
+		parseMessagePayload(evt, &pm)
 	}
 	return pm
 }
 
-// HasContent reports whether parsing produced anything storable. A message with
-// no content is persisted with a "(message)" placeholder, which is
-// indistinguishable from a message that genuinely carried nothing.
+func parseMessagePayload(evt *events.Message, pm *ParsedMessage) {
+	leaf := extractWAProto(evt.Message, pm)
+	if !pm.Edited && !evt.IsEdit && !pm.Revoked {
+		if p := evt.Message.GetProtocolMessage(); p.GetType() == waE2E.ProtocolMessage_GROUP_MEMBER_LABEL_CHANGE {
+			if label := p.GetMemberLabel(); label != nil && label.Label != nil && label.GetLabelTimestamp() > pm.MemberLabel.GetLabelTimestamp() {
+				pm.MemberLabel = label
+			}
+		}
+		if leaf == evt.Message && !pm.HasContent() && housekeepingOnly(evt) {
+			pm.Housekeeping = true
+			return
+		}
+	}
+	markUnhandledPayload(leaf, pm)
+}
+
+// HasContent reports whether parsing produced chat content. Unknown payloads
+// still get a placeholder unless the entire message is known housekeeping.
 func (pm ParsedMessage) HasContent() bool {
 	return strings.TrimSpace(pm.Text) != "" ||
 		pm.Media != nil ||
@@ -319,7 +335,9 @@ func applyDeviceSentDestination(destination string, pm *ParsedMessage) {
 
 func extractProtocolMutation(m *waProto.Message, pm *ParsedMessage) (*waProto.Message, bool) {
 	protocol := m.GetProtocolMessage()
-	if protocol == nil {
+	// GetType defaults to REVOKE. A history notification can carry a key
+	// and omit the enum without deleting the referenced message.
+	if protocol == nil || (protocol.Type == nil && protocol.HistorySyncNotification != nil) {
 		return nil, false
 	}
 	switch protocol.GetType() {

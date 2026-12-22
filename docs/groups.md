@@ -97,7 +97,8 @@ explicit empty label is `""`. `label_updated_at` preserves WhatsApp's numeric
 label timestamp. A newer timestamp wins; equal or older observations and missing
 fields do not overwrite a known label.
 
-Labels come from history participants and message context during sync/backfill.
+Sync and backfill collect labels from history participants, message context and
+group member label changes. A label change alone creates no message row.
 `groups refresh` does not supply labels, so participant snapshot replacement
 preserves the separate label cache. A label never creates a participant in the
 list. Departed members' cached labels remain hidden and can reappear if they

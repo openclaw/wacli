@@ -601,7 +601,7 @@ func (a *App) storeParsedMessage(ctx context.Context, pm wa.ParsedMessage, optio
 	}); err != nil {
 		return err
 	}
-	if err := a.storeMemberLabel(ctx, pm.Chat, senderJID, pm.MemberLabel); err != nil {
+	if err := a.storeMessageMemberLabel(ctx, pm); err != nil {
 		return err
 	}
 	if !options.historySync && pm.UnhandledPayload != "" {

@@ -2,11 +2,12 @@ package app
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
@@ -14,7 +15,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func TestLiveSyncCountsSenderKeyPlaceholderUpgradeOnce(t *testing.T) {
+func TestLiveSyncCountsTextAfterSenderKeyOnce(t *testing.T) {
 	a := newTestApp(t)
 	a.wa = newFakeWA()
 	ctx := context.Background()
@@ -54,17 +55,11 @@ func TestLiveSyncCountsSenderKeyPlaceholderUpgradeOnce(t *testing.T) {
 		key := &events.Message{Info: info, Message: &waE2E.Message{
 			SenderKeyDistributionMessage: &waE2E.SenderKeyDistributionMessage{GroupID: proto.String(chat.String())},
 		}}
-		if pm := wa.ParseLiveMessage(key); pm.HasContent() || pm.UnhandledPayload != "senderKeyDistributionMessage" {
-			t.Fatalf("sender-key fixture parsed as %+v, want contentless protocol payload", pm)
-		}
-		captureStderr(t, func() {
-			a.handleLiveSyncMessage(ctx, SyncOptions{}, key, &stored, nil, nil)
-			a.handleLiveSyncMessage(ctx, SyncOptions{}, key, &stored, nil, nil)
-		})
-		assertUnread(i)
-		m, err := a.db.GetMessage(chat.String(), id)
-		if err != nil || m.Text != "" || m.DisplayText != "(message)" {
-			t.Fatalf("sender-key placeholder = %+v, err %v", m, err)
+		before := stored.Load()
+		a.handleLiveSyncMessage(ctx, SyncOptions{}, key, &stored, nil, nil)
+		a.handleLiveSyncMessage(ctx, SyncOptions{}, key, &stored, nil, nil)
+		if _, err := a.db.GetMessage(chat.String(), id); !errors.Is(err, sql.ErrNoRows) || stored.Load() != before {
+			t.Fatalf("sender key stored: %v, count %d (was %d)", err, stored.Load(), before)
 		}
 
 		text := &events.Message{Info: info, Message: &waE2E.Message{Conversation: proto.String("hello")}}
@@ -76,9 +71,7 @@ func TestLiveSyncCountsSenderKeyPlaceholderUpgradeOnce(t *testing.T) {
 
 		// A late protocol replay must not downgrade the row: otherwise a
 		// subsequent text replay would look like another first transition.
-		captureStderr(t, func() {
-			a.handleLiveSyncMessage(ctx, SyncOptions{}, key, &stored, nil, nil)
-		})
+		a.handleLiveSyncMessage(ctx, SyncOptions{}, key, &stored, nil, nil)
 		assertText(id)
 		a.handleLiveSyncMessage(ctx, SyncOptions{}, text, &stored, nil, nil)
 		assertUnread(i + 1)
@@ -99,7 +92,7 @@ func TestLiveSyncCountsSenderKeyPlaceholderUpgradeOnce(t *testing.T) {
 	assertUnread(0)
 }
 
-func TestLiveSyncPlaceholderUpgradeDoesNotCountOwnMessagesOrReactions(t *testing.T) {
+func TestLiveSyncSenderKeyDoesNotCountOwnMessagesOrReactions(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		fromMe  bool
@@ -122,9 +115,7 @@ func TestLiveSyncPlaceholderUpgradeDoesNotCountOwnMessagesOrReactions(t *testing
 			}
 			var stored atomic.Int64
 			key := &events.Message{Info: info, Message: &waE2E.Message{SenderKeyDistributionMessage: &waE2E.SenderKeyDistributionMessage{}}}
-			captureStderr(t, func() {
-				a.handleLiveSyncMessage(ctx, SyncOptions{}, key, &stored, nil, nil)
-			})
+			a.handleLiveSyncMessage(ctx, SyncOptions{}, key, &stored, nil, nil)
 			message := &events.Message{Info: info, Message: tc.message}
 			a.handleLiveSyncMessage(ctx, SyncOptions{}, message, &stored, nil, nil)
 			// Include the same late protocol/text replay that broke inbound
