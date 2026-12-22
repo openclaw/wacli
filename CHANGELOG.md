@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Messages: show stored buttons, search their labels and URLs, and read location coordinates in `messages show` and JSON. Sync warns about partial business messages and no longer treats unsupported native-flow buttons as quick replies. Thanks @dimstunt (#680).
+
 ## 0.30.1 - 2026-12-22
 
 **Highlights:** upgraded stores no longer schedule a full replay on every sync start just because archive settings are missing. This fixes the repeated replay listed as a known issue in 0.29.0 and 0.30.0 (#501).

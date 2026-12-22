@@ -853,3 +853,42 @@ func TestRecordRevokeDoesNotHideUnverifiedGroupTarget(t *testing.T) {
 		t.Fatalf("unverified target was hidden: %+v, %v", got, err)
 	}
 }
+
+func TestMessageViewsShowButtonLinks(t *testing.T) {
+	m := store.Message{MsgID: "menu", Text: strings.Repeat("long body ", 18), Snippet: "snippet",
+		Buttons: []store.Button{{Type: "url", DisplayText: "Confirm\tseat", URL: "https://tickets.example.org/checkout"}, {Type: "quick_reply", DisplayText: "Decline", ID: "hiddenopaqueid"}}}
+	msgs := []store.Message{m}
+	for name, render := range map[string]func(*bytes.Buffer) error{
+		"show":    func(b *bytes.Buffer) error { return writeMessageShow(b, m) },
+		"list":    func(b *bytes.Buffer) error { return writeMessagesList(b, msgs, false) },
+		"search":  func(b *bytes.Buffer) error { return writeMessagesSearch(b, msgs, false) },
+		"starred": func(b *bytes.Buffer) error { return writeMessagesStarred(b, msgs, false) },
+		"context": func(b *bytes.Buffer) error { return writeMessageContext(b, msgs, m.MsgID, false) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var b bytes.Buffer
+			if err := render(&b); err != nil {
+				t.Fatal(err)
+			}
+			s := b.String()
+			if !strings.Contains(s, "Confirm") || !strings.Contains(s, m.Buttons[0].URL) || !strings.Contains(s, "Decline") || strings.Contains(s, "hiddenopaqueid") || strings.Contains(s, "Confirm\tseat") {
+				t.Fatalf("buttons: %q", s)
+			}
+		})
+	}
+}
+
+func TestShowLocationCoordinates(t *testing.T) {
+	m := store.Message{MediaType: "live_location", Location: &store.MessageLocation{
+		Latitude: 0, Longitude: -0.0015, Name: "Park", Address: "Here\n\x1b[31mStreet", IsLive: true,
+	}}
+	var b bytes.Buffer
+	if err := writeMessageShow(&b, m); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Coordinates: 0, -0.0015", "Place: Park", "Address: Here Street", "Live location: yes"} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("missing %q in %q", want, b.String())
+		}
+	}
+}

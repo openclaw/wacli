@@ -639,6 +639,8 @@ func (a *App) storeParsedMessage(ctx context.Context, pm wa.ParsedMessage, optio
 		if err := db.RecordMessageDiagnostic(chatJID, pm.ID, store.DiagnosticKind(pm.UnhandledPayload), pm.UnhandledPayload); err != nil {
 			return err
 		}
+	}
+	if !options.historySync {
 		a.warnUnhandledPayload(pm)
 	}
 	if pm.Location != nil {
@@ -813,15 +815,18 @@ func (a *App) buildDisplayText(ctx context.Context, pm wa.ParsedMessage) string 
 	return base
 }
 
-// warnUnhandledPayload surfaces messages whose payload produced no content, so
-// the resulting "(message)" placeholder is diagnosable. Without it the row is
-// indistinguishable from a message that genuinely carried nothing, and any
-// consumer reading local history silently sees a gap it cannot account for.
+// Partially readable messages get a warning without an unreadable-row diagnostic.
 //
 // Called only after the message upsert succeeds: the warning states that the
 // row was stored, so emitting it earlier would report a write that may still
 // fail.
 func (a *App) warnUnhandledPayload(pm wa.ParsedMessage) {
+	if pm.PartialPayload != "" {
+		a.emitWarning("partial_message_payload",
+			fmt.Sprintf("stored message %s in %s but skipped unsupported component %s", pm.ID, canonicalJIDString(pm.Chat), pm.PartialPayload),
+			map[string]any{"chat_jid": canonicalJIDString(pm.Chat), "msg_id": pm.ID, "payload": pm.PartialPayload})
+		return
+	}
 	if pm.UnhandledPayload == "" {
 		return
 	}

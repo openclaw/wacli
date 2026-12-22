@@ -225,3 +225,90 @@ func TestFTSInjectionPrevented(t *testing.T) {
 		}
 	})
 }
+
+func TestButtonSearchUpgrade(t *testing.T) {
+	db := openTestDB(t)
+	path := db.path
+	if _, err := db.sql.Exec(messageFTSTriggers(false)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.sql.Exec(`DELETE FROM schema_migrations WHERE version=50;
+		INSERT INTO chats(jid,kind) VALUES('one','dm');
+		INSERT INTO messages(chat_jid,msg_id,ts,from_me,text,buttons) VALUES
+			('one','menu',1,0,'Welcome','[{"display_text":"Verify","url":"https://verify.example.org"}]'),
+			('one','old',2,0,'Deleted','[{"display_text":"Verify"}]');
+		UPDATE messages SET deleted_at=3 WHERE msg_id='old'`); err != nil {
+		t.Fatal(err)
+	}
+	var before int64
+	if err := db.sql.QueryRow("SELECT revision FROM retrieval_state").Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	for i, open := range []func(string) (*DB, error){OpenReadOnly, Open, OpenReadOnly} {
+		view, err := open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer view.Close()
+		if view.HasFTS() != (i != 0) {
+			t.Fatalf("open %d: FTS enabled = %t", i, view.HasFTS())
+		}
+		msgs, err := view.SearchMessages(SearchMessagesParams{Query: "verify.example.org"})
+		if err != nil || len(msgs) != 1 || msgs[0].MsgID != "menu" || msgs[0].Text != "Welcome" || msgs[0].DisplayText != "" {
+			t.Fatalf("menu after upgrade: %+v, %v", msgs, err)
+		}
+		var revision int64
+		if err := view.sql.QueryRow("SELECT revision FROM retrieval_state").Scan(&revision); err != nil {
+			t.Fatal(err)
+		}
+		if view.HasFTS() {
+			var n int
+			if err := view.sql.QueryRow("SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'Verify'").Scan(&n); err != nil || n != 1 || revision != before+1 {
+				t.Fatalf("index: %d rows, revision %d (was %d), %v", n, revision, before, err)
+			}
+		} else if revision != before {
+			t.Fatalf("read-only search changed revision from %d to %d", before, revision)
+		}
+	}
+}
+
+func TestButtonUpgradePreservesNonSearchCursors(t *testing.T) {
+	db := openTestDB(t)
+	if _, err := db.sql.Exec(messageFTSTriggers(false)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.sql.Exec(`DELETE FROM schema_migrations WHERE version=50;
+		INSERT INTO chats(jid,kind) VALUES('one','dm');
+		INSERT INTO messages(chat_jid,msg_id,ts,from_me,text) VALUES
+			('one','first',1,0,'Hello'),('one','second',2,0,'World')`); err != nil {
+		t.Fatal(err)
+	}
+	ro, err := OpenReadOnly(db.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	upgraded, err := Open(db.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upgraded.Close()
+	if ro.HasFTS() || !upgraded.HasFTS() {
+		t.Fatal("expected read-only fallback before the writable upgrade")
+	}
+	for _, command := range []string{"list", "export"} {
+		p := ListMessagesParams{Limit: 1}
+		page, err := ro.ListMessagesPage(command, p, "")
+		if err != nil || page.Page.NextCursor == nil {
+			t.Fatalf("%s: first page = %+v, %v", command, page, err)
+		}
+		next, err := upgraded.ListMessagesPage(command, p, *page.Page.NextCursor)
+		if err != nil || len(next.Messages) != 1 || next.Messages[0].MsgID == page.Messages[0].MsgID {
+			t.Errorf("%s: next page = %+v, %v", command, next, err)
+		}
+	}
+}

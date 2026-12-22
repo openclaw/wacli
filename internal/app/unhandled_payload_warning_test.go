@@ -185,3 +185,60 @@ func TestHistoryReplayPreservesEarlierDiagnostic(t *testing.T) {
 		t.Fatalf("history overwrote diagnostic: %+v err=%v", row.Diagnostic, err)
 	}
 }
+
+func TestPartialNativeFlowWarnsWithoutExposingParameters(t *testing.T) {
+	for _, source := range []string{"live", "history"} {
+		t.Run(source, func(t *testing.T) {
+			a := newTestApp(t)
+			a.wa = newFakeWA()
+			var eventsOut bytes.Buffer
+			a.opts.Events = out.NewEventWriter(&eventsOut, true)
+			chat := types.NewJID("15550000001", types.DefaultUserServer)
+			message := &waProto.Message{InteractiveMessage: &waProto.InteractiveMessage{
+				Body: &waProto.InteractiveMessage_Body{Text: proto.String("Use code")},
+				InteractiveMessage: &waProto.InteractiveMessage_NativeFlowMessage_{
+					NativeFlowMessage: &waProto.InteractiveMessage_NativeFlowMessage{
+						Buttons: []*waProto.InteractiveMessage_NativeFlowMessage_NativeFlowButton{
+							{Name: proto.String("cta_copy"), ButtonParamsJSON: proto.String(`{"copy_code":"synthetic-private-value"}`)},
+							{Name: proto.String("cta_url"), ButtonParamsJSON: proto.String(`{"display_text":"Help","url":"https://example.org"}`)},
+						},
+					},
+				},
+			}}
+			var stored, lastEvent atomic.Int64
+			if source == "live" {
+				a.handleLiveSyncMessage(t.Context(), SyncOptions{}, &events.Message{
+					Info:    types.MessageInfo{MessageSource: types.MessageSource{Chat: chat, Sender: chat}, ID: "mixed", Timestamp: time.Unix(1000, 0)},
+					Message: message,
+				}, &stored, func(string, string) {}, nil)
+			} else {
+				a.handleHistorySync(t.Context(), SyncOptions{}, historySyncOf(chat, &waProto.WebMessageInfo{
+					Key:              &waProto.MessageKey{RemoteJID: proto.String(chat.String()), ID: proto.String("mixed")},
+					MessageTimestamp: proto.Uint64(1000), Message: message,
+				}), &stored, &lastEvent, func(string, string) {})
+			}
+			row, err := a.db.GetMessage(chat.String(), "mixed")
+			if err != nil || row.Text != "Use code" || len(row.Buttons) != 1 || row.Diagnostic != nil {
+				t.Fatalf("mixed payload = %+v, %v", row, err)
+			}
+			log := eventsOut.String()
+			if strings.Count(log, "partial_message_payload") != 1 || !strings.Contains(log, "nativeFlowButton") || strings.Contains(log, "synthetic-private-value") {
+				t.Fatalf("unexpected warning: %s", log)
+			}
+		})
+	}
+}
+
+func TestHistoryDistinguishesPartialAndUnhandledWarnings(t *testing.T) {
+	a := newTestApp(t)
+	var eventsOut bytes.Buffer
+	a.opts.Events = out.NewEventWriter(&eventsOut, true)
+	var warnings historyUnhandledPayloadWarnings
+	for range 2 {
+		warnings.observe(a, wa.ParsedMessage{ID: "empty", UnhandledPayload: "productMessage"})
+		warnings.observe(a, wa.ParsedMessage{ID: "mixed", Text: "Body", PartialPayload: "productMessage"})
+	}
+	if warnings.reported != 2 || warnings.suppressed != 2 || !strings.Contains(eventsOut.String(), "partial_message_payload") {
+		t.Fatalf("warnings = %+v, events = %s", warnings, eventsOut.String())
+	}
+}

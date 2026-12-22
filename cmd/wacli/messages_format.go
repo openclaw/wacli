@@ -11,13 +11,43 @@ import (
 	"github.com/openclaw/wacli/internal/store"
 )
 
+func buttonText(button store.Button) string {
+	label := strings.TrimSpace(button.DisplayText)
+	target := cmp.Or(button.URL, button.PhoneNumber)
+	if label == "" {
+		return target
+	}
+	if target == "" || target == label {
+		return label
+	}
+	return label + ": " + target
+}
+
+func messageTableText(m store.Message, text string, width int, full bool) string {
+	body := tableCell(text, width, full)
+	if len(m.Buttons) == 0 || m.DeletedAt != nil || m.Revoked || m.DeletedForMe {
+		return body
+	}
+	var line strings.Builder
+	line.WriteString(body)
+	for _, b := range m.Buttons {
+		if label := buttonText(b); label != "" {
+			if line.Len() > 0 {
+				line.WriteString(" · ")
+			}
+			line.WriteString(tableCell(label, width, full))
+		}
+	}
+	return line.String()
+}
+
 func writeMessageRow(w io.Writer, m store.Message, text string, width int, full bool) {
 	fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n",
 		m.Timestamp.Local().Format(time.DateTime),
 		tableCell(cmp.Or(m.ChatName, m.ChatJID), 24, full),
 		tableCell(messageFrom(m), 18, full),
 		tableCell(m.MsgID, 14, full),
-		tableCell(text, width, full),
+		messageTableText(m, text, width, full),
 	)
 }
 
@@ -73,6 +103,23 @@ func writeMessageShow(dst io.Writer, m store.Message) error {
 	}
 	if m.MediaType != "" {
 		fmt.Fprintf(dst, "Media: %s\n", sanitize(m.MediaType))
+	}
+	if loc := m.Location; loc != nil {
+		fmt.Fprintf(dst, "Coordinates: %g, %g\n", loc.Latitude, loc.Longitude)
+		if loc.Name != "" && loc.Name != m.MediaCaption {
+			fmt.Fprintf(dst, "Place: %s\n", sanitize(loc.Name))
+		}
+		if loc.Address != "" {
+			fmt.Fprintf(dst, "Address: %s\n", sanitize(loc.Address))
+		}
+		if loc.IsLive {
+			fmt.Fprintln(dst, "Live location: yes")
+		}
+	}
+	for _, b := range m.Buttons {
+		if label := buttonText(b); label != "" {
+			fmt.Fprintf(dst, "Button: %s\n", sanitize(label))
+		}
 	}
 	if m.MediaCaption != "" {
 		fmt.Fprintf(dst, "Caption: %s\n", sanitize(m.MediaCaption))
@@ -145,7 +192,7 @@ func writeMessageContext(dst io.Writer, msgs []store.Message, selectedID string,
 			m.Timestamp.Local().Format(time.DateTime),
 			tableCell(messageFrom(m), 18, fullOutput),
 			tableCell(m.MsgID, 14, fullOutput),
-			tableCell(line, 100, fullOutput),
+			messageTableText(m, line, 100, fullOutput),
 		)
 	}
 	return w.Flush()

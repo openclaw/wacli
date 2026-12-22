@@ -909,6 +909,9 @@ type historyUnhandledPayloadWarnings struct {
 
 func (w *historyUnhandledPayloadWarnings) observe(a *App, pm wa.ParsedMessage) {
 	payload := strings.TrimSpace(pm.UnhandledPayload)
+	if pm.PartialPayload != "" {
+		payload = "partial:" + pm.PartialPayload
+	}
 	if payload == "" {
 		return
 	}

@@ -86,9 +86,10 @@ type Message struct {
 	FromMe          bool
 	Text            string
 	DisplayText     string
-	QuotedMsgID     string   `json:"quoted_msg_id,omitempty"`
-	QuotedSenderJID string   `json:"quoted_sender_jid,omitempty"`
-	Buttons         []Button `json:",omitempty"`
+	QuotedMsgID     string           `json:"quoted_msg_id,omitempty"`
+	QuotedSenderJID string           `json:"quoted_sender_jid,omitempty"`
+	Buttons         []Button         `json:",omitempty"`
+	Location        *MessageLocation `json:",omitempty"`
 	IsForwarded     bool
 	ForwardingScore uint32
 	ReactionToID    string

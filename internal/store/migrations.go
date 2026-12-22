@@ -13,6 +13,8 @@ type migration struct {
 	up      func(*DB) error
 }
 
+const buttonSearchVersion = 50
+
 var schemaMigrations = []migration{
 	{version: 1, name: "core schema", up: migrateCoreSchema},
 	{version: 2, name: "messages display_text column", up: migrateMessagesDisplayText},
@@ -57,6 +59,7 @@ var schemaMigrations = []migration{
 	{version: 47, name: "HD media parent links", up: migrateHDParents},
 	{version: 48, name: "message delivery replay state", up: migrateDeliveryState},
 	{version: 49, name: "separate archive snapshot boundaries", up: migrateChatAutoUnarchive},
+	{version: buttonSearchVersion, name: "search message button labels and URLs", up: migrateButtonSearch},
 }
 
 func migrateDeliveryState(d *DB) error {
@@ -510,6 +513,11 @@ func (d *DB) ensureSchema() error {
 		if applied[m.version] {
 			continue
 		}
+		// A build without FTS5 cannot upgrade an existing virtual table.
+		// Leave the migration pending for the next FTS-enabled writer.
+		if m.version == buttonSearchVersion && !d.detectMessagesFTS() {
+			continue
+		}
 		if err := m.up(d); err != nil {
 			return fmt.Errorf("apply migration %03d %s: %w", m.version, m.name, err)
 		}
@@ -857,36 +865,7 @@ func migrateMessagesFTS(d *DB) error {
 		}
 	}
 
-	if _, err := d.sql.Exec(`
-		DROP TRIGGER IF EXISTS messages_ai;
-		DROP TRIGGER IF EXISTS messages_ad;
-		DROP TRIGGER IF EXISTS messages_au;
-
-		CREATE TRIGGER messages_ai AFTER INSERT ON messages WHEN new.deleted_at IS NULL BEGIN
-			INSERT INTO messages_fts(rowid, text, media_caption, filename, chat_name, sender_name, display_text)
-			VALUES (new.rowid, COALESCE(new.text,''), COALESCE(new.media_caption,''), COALESCE(new.filename,''), COALESCE(new.chat_name,''), COALESCE(new.sender_name,''), COALESCE(new.display_text,''));
-		END;
-
-		CREATE TRIGGER messages_ad AFTER DELETE ON messages BEGIN
-			DELETE FROM messages_fts WHERE rowid = old.rowid;
-		END;
-
-		CREATE TRIGGER messages_au AFTER UPDATE ON messages
-		WHEN old.rowid IS NOT new.rowid
-			OR old.deleted_at IS NOT new.deleted_at
-			OR old.text IS NOT new.text
-			OR old.media_caption IS NOT new.media_caption
-			OR old.filename IS NOT new.filename
-			OR old.chat_name IS NOT new.chat_name
-			OR old.sender_name IS NOT new.sender_name
-			OR old.display_text IS NOT new.display_text
-		BEGIN
-			DELETE FROM messages_fts WHERE rowid = old.rowid;
-			INSERT INTO messages_fts(rowid, text, media_caption, filename, chat_name, sender_name, display_text)
-			SELECT new.rowid, COALESCE(new.text,''), COALESCE(new.media_caption,''), COALESCE(new.filename,''), COALESCE(new.chat_name,''), COALESCE(new.sender_name,''), COALESCE(new.display_text,'')
-			WHERE new.deleted_at IS NULL;
-		END;
-	`); err != nil {
+	if _, err := d.sql.Exec(messageFTSTriggers(false)); err != nil {
 		d.ftsEnabled = false
 		return nil
 	}
@@ -911,6 +890,67 @@ func migrateMessagesFTS(d *DB) error {
 
 	d.ftsEnabled = true
 	return nil
+}
+
+// Early migrations install triggers before the buttons column exists.
+func messageFTSTriggers(withButtons bool) string {
+	var extra, changed string
+	if withButtons {
+		extra = " || " + buttonSearchText("new.buttons")
+		changed = " OR old.buttons IS NOT new.buttons"
+	}
+	return `
+		DROP TRIGGER IF EXISTS messages_ai;
+		DROP TRIGGER IF EXISTS messages_ad;
+		DROP TRIGGER IF EXISTS messages_au;
+
+		CREATE TRIGGER messages_ai AFTER INSERT ON messages WHEN new.deleted_at IS NULL BEGIN
+			INSERT INTO messages_fts(rowid, text, media_caption, filename, chat_name, sender_name, display_text)
+			VALUES (new.rowid, COALESCE(new.text,''), COALESCE(new.media_caption,''), COALESCE(new.filename,''), COALESCE(new.chat_name,''), COALESCE(new.sender_name,''), COALESCE(new.display_text,'')` + extra + `);
+		END;
+
+		CREATE TRIGGER messages_ad AFTER DELETE ON messages BEGIN
+			DELETE FROM messages_fts WHERE rowid = old.rowid;
+		END;
+
+		CREATE TRIGGER messages_au AFTER UPDATE ON messages
+		WHEN old.rowid IS NOT new.rowid
+			OR old.deleted_at IS NOT new.deleted_at
+			OR old.text IS NOT new.text
+			OR old.media_caption IS NOT new.media_caption
+			OR old.filename IS NOT new.filename
+			OR old.chat_name IS NOT new.chat_name
+			OR old.sender_name IS NOT new.sender_name
+			OR old.display_text IS NOT new.display_text` + changed + `
+		BEGIN
+			DELETE FROM messages_fts WHERE rowid = old.rowid;
+			INSERT INTO messages_fts(rowid, text, media_caption, filename, chat_name, sender_name, display_text)
+			SELECT new.rowid, COALESCE(new.text,''), COALESCE(new.media_caption,''), COALESCE(new.filename,''), COALESCE(new.chat_name,''), COALESCE(new.sender_name,''), COALESCE(new.display_text,'')` + extra + `
+			WHERE new.deleted_at IS NULL;
+		END;
+	`
+}
+
+// Keep the existing FTS layout. Only rows with buttons need to be reindexed.
+// Never update the message rows themselves: that would emit journal entries.
+func migrateButtonSearch(d *DB) error {
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(messageFTSTriggers(true)); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE messages_fts SET display_text=COALESCE(m.display_text,'') || ` + buttonSearchText("m.buttons") + `
+		FROM messages m WHERE messages_fts.rowid=m.rowid AND m.buttons IS NOT NULL AND m.deleted_at IS NULL`); err != nil {
+		return err
+	}
+	// An archive without buttons has unchanged rankings and valid cursors.
+	if _, err := tx.Exec(`UPDATE retrieval_state SET revision=revision+1 WHERE id=1 AND changes()>0`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (d *DB) tableExists(table string) (bool, error) {
