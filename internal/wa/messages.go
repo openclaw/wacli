@@ -360,6 +360,9 @@ func extractProtocolMutation(m *waProto.Message, pm *ParsedMessage) (*waProto.Me
 	}
 }
 
+// A protocol key is relative to its sender. For incoming events its remote
+// chat can be us, and fromMe describes the other person's message. Only an
+// outgoing carrier can supply our own direction, including an admin revoke.
 func applyProtocolKey(key *waProto.MessageKey, pm *ParsedMessage) {
 	if key == nil || pm == nil {
 		return
@@ -367,16 +370,18 @@ func applyProtocolKey(key *waProto.MessageKey, pm *ParsedMessage) {
 	if id := strings.TrimSpace(key.GetID()); id != "" {
 		pm.ID = id
 	}
-	if remote := strings.TrimSpace(key.GetRemoteJID()); remote != "" {
-		if chat, err := types.ParseJID(remote); err == nil {
-			pm.Chat = chat
+	if pm.Chat.IsEmpty() {
+		if remote := strings.TrimSpace(key.GetRemoteJID()); remote != "" {
+			if chat, err := types.ParseJID(remote); err == nil {
+				pm.Chat = chat
+			}
 		}
+	}
+	if pm.FromMe && key.FromMe != nil {
+		pm.FromMe = key.GetFromMe()
 	}
 	if participant := strings.TrimSpace(key.GetParticipant()); participant != "" {
 		pm.SenderJID = participant
-	}
-	if key.FromMe != nil {
-		pm.FromMe = key.GetFromMe()
 	}
 }
 
