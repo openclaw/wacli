@@ -2,8 +2,18 @@
 
 ## Unreleased
 
+## 0.30.2 - 2026-12-22
+
+**Highlights:** Fixed a data-loss bug. Since v0.7.0, `chats cleanup --jid "" --confirm` deleted every eligible local chat and its messages. An empty `--store` (since v0.7.0) or `--account` (since v0.8.0) sent cleanup to the default archive (#691, #692).
+
+Update scripts to omit an option instead of passing an empty value when you want the default. For single-chat cleanup, stop the script if the JID is missing. Omitting `--jid` still selects all eligible chats.
+
 - CLI: reject blank arguments and show help before running commands. A blank `--jid` could permanently delete every eligible local chat and its messages during single-chat cleanup, and blank `--account` or `--store` could target the wrong archive. Export help leaves files untouched. Negative coordinates and text such as `--message "- milk"` still work with a space.
 - Messages: show stored buttons, search their labels and URLs, and read location coordinates in `messages show` and JSON. Sync warns about partial business messages and no longer treats unsupported native-flow buttons as quick replies. Thanks @dimstunt (#680).
+
+  Message exports can now include precise coordinates and private links. Check them before sharing. Restart pagination after the search index updates (#689).
+
+- Accounts: use the maintained YAML parser without changing the account file format (#688).
 - Docs: give wacli its own logo, show a real search in the README and on wacli.sh, and add a link preview image that apps can display. Maintainer notes no longer appear on published pages.
 
 ## 0.30.1 - 2026-12-22
