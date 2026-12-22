@@ -143,7 +143,7 @@ function stripStrayDirectives(body) {
   return body
     .replace(/\r\n/g, "\n")
     // Notes that tell maintainers and agents which guide to open; not for readers.
-    .replace(/^Read when: .*\n(?:\S.*\n)*\n?/m, "")
+    .replace(/^Read when: .*\n(?:(?![#>|`~<]|[-*+] |\d+[.)] )\S.*\n)*\n?/m, "")
     .split("\n")
     .filter((line) => !/^\s*\{:\s*[^}]*\}\s*$/.test(line))
     .map((line) => line.replace(/\s*\{:\s*[^}]*\}\s*$/, ""))

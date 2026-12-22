@@ -136,6 +136,10 @@ test("docs site keeps maintainer notes off pages and shares a raster preview ima
     path.join(dir, "docs", "sync.md"),
     "# sync\n\nRead when: changing sync\nor its limits.\n\nVisible introduction.\n",
   );
+  fs.writeFileSync(
+    path.join(dir, "docs", "send.md"),
+    "# send\n\nRead when: sending.\n## Options\n\nVisible option.\n",
+  );
 
   const script = path.join(process.cwd(), "scripts", "build-docs-site.mjs");
   const result = spawnSync(process.execPath, [script], { cwd: dir, encoding: "utf8" });
@@ -143,5 +147,8 @@ test("docs site keeps maintainer notes off pages and shares a raster preview ima
   const html = fs.readFileSync(path.join(dir, "dist", "docs-site", "sync.html"), "utf8");
   assert.doesNotMatch(html, /Read when|or its limits/);
   assert.match(html, /Visible introduction\./);
+  const adjacent = fs.readFileSync(path.join(dir, "dist", "docs-site", "send.html"), "utf8");
+  assert.doesNotMatch(adjacent, /Read when/);
+  assert.match(adjacent, /<h2 id="options">/);
   assert.match(html, /property="og:image" content="[^"]*social-card\.png"/);
 });
