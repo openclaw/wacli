@@ -71,7 +71,23 @@ func TestArgumentRegistry(t *testing.T) {
 			unique[f] = true
 			check(false, flag, flag)
 			check(false, flag, flag, " \t\u2003")
-			check(false, flag, flag, "--json")
+			for _, value := range []string{"-1.5", "-1001234567", "- first item"} {
+				check(false, "", flag, value)
+			}
+			missing := flag + " needs a value"
+			check(false, missing, flag, "--unknown-flag")
+			cmd.Flags().VisitAll(func(next *pflag.Flag) {
+				spellings := []string{"--" + next.Name}
+				if next.Shorthand != "" {
+					spellings = append(spellings, "-"+next.Shorthand)
+				}
+				for _, spelling := range spellings {
+					if spelling != "-h" && spelling != "--help" { // Standalone help wins above.
+						check(false, missing, flag, spelling)
+					}
+					check(false, missing, flag, spelling+"=value")
+				}
+			})
 			check(false, flag, flag+"= ", flag, "another")
 			want := flag
 			if exceptions[key] {
@@ -130,7 +146,17 @@ func TestArgumentBoundaries(t *testing.T) {
 		{[]string{"messages", "search", "-query"}, "", "after --"},
 		{[]string{"messages", "export", "--output", "--", "-h"}, "", "--output=value"},
 		{[]string{"messages", "export", "--output=--help"}, "", ""},
-		{[]string{"send", "location", "--longitude=-0.0015"}, "", ""},
+		{[]string{"send", "location", "--latitude", "-33.8", "--longitude=-0.0015"}, "", ""},
+		{[]string{"send", "contact", "--vcard", "-"}, "", ""},
+		{[]string{"send", "text", "--message", "-foo bar"}, "", ""},
+		{[]string{"send", "text", "--message", "-5d"}, "", ""},
+		{[]string{"send", "text", "--message", "- milk\n- eggs"}, "", ""},
+		{[]string{"send", "text", "--message", "--two words"}, "", ""},
+		{[]string{"send", "text", "--message", "--status=ready\n- milk"}, "", ""},
+		{[]string{"send", "text", "--message", "--json=true\n- milk"}, "", "--message=value"},
+		{[]string{"send", "text", "--message", "--123"}, "", ""},
+		{[]string{"send", "text", "--message", "--jsn=1"}, "", "--message=value"},
+		{[]string{"send", "text", "--message=--help"}, "", ""},
 		{[]string{"messages", "search", "--", "--help"}, "", ""},
 		{[]string{"__complete", "messages", ""}, "", ""},
 	} {
@@ -157,6 +183,18 @@ func TestArgumentErrorsRespectOutputMode(t *testing.T) {
 			if !json.Valid([]byte(raw)) || !strings.Contains(raw, "needs a value") {
 				t.Errorf("%q: %q", args, raw)
 			}
+		}
+	}
+}
+
+func TestArgumentShorthandBoundary(t *testing.T) {
+	root, _ := newRootCmd()
+	root.PersistentFlags().StringP("other", "o", "", "test shorthand")
+	for _, arg := range []string{"-o", "-o=value", "-other", "-o text"} {
+		help, err := checkArguments(root, []string{"send", "text", "--message", arg})
+		wantMissing := arg == "-o" || arg == "-o=value"
+		if help != nil || (err != nil) != wantMissing || (err != nil && !strings.Contains(err.Error(), "--message needs a value")) {
+			t.Errorf("value %q: unexpected help or error %v", arg, err)
 		}
 	}
 }

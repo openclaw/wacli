@@ -13,7 +13,8 @@ import (
 	"github.com/openclaw/wacli/internal/store"
 )
 
-func TestUnsafeArgumentsLeaveArchiveUntouched(t *testing.T) {
+func seedArgumentArchive(t *testing.T) string {
+	t.Helper()
 	seed := t.TempDir()
 	db := openPruneStore(t, seed)
 	old := time.Unix(1_000_000_000, 0)
@@ -21,13 +22,33 @@ func TestUnsafeArgumentsLeaveArchiveUntouched(t *testing.T) {
 		if err := db.UpsertChat(jid, "dm", jid, old); err != nil {
 			t.Fatal(err)
 		}
-		if err := db.UpsertMessage(store.UpsertMessageParams{ChatJID: jid, SenderJID: jid, MsgID: "m", Timestamp: old, Text: "synthetic"}); err != nil {
+		if err := db.UpsertMessage(store.UpsertMessageParams{ChatJID: jid, SenderJID: jid, MsgID: "-1001234567", Timestamp: old, Text: "synthetic"}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
+	return seed
+}
+
+func TestDashLeadingMessageID(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(seedArgumentArchive(t))); err != nil {
+		t.Fatal(err)
+	}
+	stdout := captureRootStdout(t, func() {
+		if err := execute([]string{"--read-only", "--store", dir, "messages", "show", "--chat", "10001@s.whatsapp.net", "--id", "-1001234567"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(stdout, "synthetic") {
+		t.Fatalf("missing selected message: %q", stdout)
+	}
+}
+
+func TestUnsafeArgumentsLeaveArchiveUntouched(t *testing.T) {
+	seed := seedArgumentArchive(t)
 	for _, tc := range []struct {
 		name string
 		args []string

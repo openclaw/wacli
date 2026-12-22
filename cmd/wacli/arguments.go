@@ -4,6 +4,7 @@ import (
 	"encoding/csv"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -80,7 +81,7 @@ func matchesHelpPath(cmd *cobra.Command, path, args []string, values map[string]
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if strings.HasPrefix(arg, "-") {
-			if values[arg] && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+			if values[arg] && i+1 < len(args) && !startsOption(cmd, args[i+1]) {
 				if f := argumentFlag(cmd, arg); f == nil || f.NoOptDefVal == "" {
 					i++
 				}
@@ -111,17 +112,25 @@ func argumentFlag(cmd *cobra.Command, arg string) *pflag.Flag {
 	return nil
 }
 
+var longOption = regexp.MustCompile(`^--[A-Za-z][A-Za-z0-9-]*(=.*)?$`)
+
+// Catch misspelled long options without treating negative numbers or bullets as flags.
+func startsOption(cmd *cobra.Command, arg string) bool {
+	name, _, _ := strings.Cut(arg, "=")
+	return arg == "--" || longOption.MatchString(arg) || argumentFlag(cmd, name) != nil
+}
+
 func validateArguments(cmd *cobra.Command, args []string) error {
 	// pflag accepts another option (even "--") as a separate value.
 	for i, arg := range args {
 		if arg == "--" {
 			break
 		}
-		if i+1 == len(args) || !strings.HasPrefix(args[i+1], "-") {
+		if i+1 == len(args) || !startsOption(cmd, args[i+1]) {
 			continue
 		}
 		if f := argumentFlag(cmd, arg); f != nil && f.NoOptDefVal == "" {
-			return fmt.Errorf("%s needs a value. Use --%s=value for values starting with '-' or put positional arguments after --", arg, f.Name)
+			return fmt.Errorf("%s needs a value. Use --%s=value to pass a flag literally", arg, f.Name)
 		}
 	}
 
