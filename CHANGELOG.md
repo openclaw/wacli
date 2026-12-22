@@ -2,7 +2,15 @@
 
 ## Unreleased
 
+## 0.30.1 - 2026-12-22
+
+**Highlights:** upgraded stores no longer schedule a full replay on every sync start just because archive settings are missing. This fixes the repeated replay listed as a known issue in 0.29.0 and 0.30.0 (#501).
+
 - Sync: recover missing **Keep chats archived** settings without forcing a full replay on upgrade. A fully stored snapshot stops repeat requests, and later phone unarchives still apply. Thanks @nicolasbiondic (#501, #502).
+
+  Back up your archive before upgrading. A full replay already queued by an older version can still run and discard saved app state if verification fails.
+
+  If a write keeps failing, recovery stays pending and sync tries again later. Stock whatsmeow ignores snapshots at or below the saved version, so recovery may need a newer snapshot. We tested with a synthetic server. A live phone response with stock whatsmeow remains unverified.
 
 ## 0.30.0 - 2026-12-22
 
