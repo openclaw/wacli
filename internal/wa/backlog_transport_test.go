@@ -51,6 +51,7 @@ type replayAttempt struct {
 	dir            string
 	limit          int
 	holdSend       bool
+	afterSend      <-chan struct{}
 	done           chan struct{}
 	confirmed      chan struct{}
 	receipts       int
@@ -97,6 +98,8 @@ func newReplayServer(t *testing.T) *replayServer {
 			return
 		}
 		defer close(a.done)
+		var deliveries sync.WaitGroup
+		defer deliveries.Wait()
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
 		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
@@ -120,9 +123,12 @@ func newReplayServer(t *testing.T) *replayServer {
 			t.Error(err)
 			return
 		}
-		var deliveries sync.WaitGroup
-		defer deliveries.Wait()
+		count := len(s.pending)
+		complete := func() {
+			_ = peer.write(ctx, waBinary.Node{Tag: "ib", Content: []waBinary.Node{{Tag: "offline", Attrs: waBinary.Attrs{"count": count}}}})
+		}
 		var delivered bool
+		var sendAck *waBinary.Node
 		accepted := map[string]bool{}
 		defer func() {
 			remaining := s.pending[:0]
@@ -157,10 +163,9 @@ func newReplayServer(t *testing.T) *replayServer {
 				}
 				if n.Attrs["xmlns"] == "passive" && !delivered {
 					delivered = true
-					// Answer outgoing sends concurrently, without waiting for replay.
+					// Keep reading confirmations while replay is in progress.
 					nodes := append([]waBinary.Node(nil), s.pending...)
 					deliveries.Go(func() {
-						count := len(nodes)
 						if peer.write(ctx, waBinary.Node{Tag: "ib", Content: []waBinary.Node{{Tag: "offline_preview", Attrs: waBinary.Attrs{"count": count, "message": count}}}}) != nil {
 							return
 						}
@@ -168,16 +173,20 @@ func newReplayServer(t *testing.T) *replayServer {
 							if a.limit > 0 && i >= a.limit {
 								return
 							}
-							// Let the large backlog outlast the default post-send wait,
-							// even on a fast machine. The outgoing ack is independent.
-							if count == 256 && i%16 == 0 && i > 0 {
-								time.Sleep(160 * time.Millisecond)
+							if a.afterSend != nil && i == count-1 {
+								select {
+								case <-a.afterSend:
+								case <-ctx.Done():
+									return
+								}
 							}
 							if peer.write(ctx, n) != nil {
 								return
 							}
 						}
-						_ = peer.write(ctx, waBinary.Node{Tag: "ib", Content: []waBinary.Node{{Tag: "offline", Attrs: waBinary.Attrs{"count": count}}}})
+						if a.afterSend == nil {
+							complete()
+						}
 					})
 				}
 			case "message":
@@ -190,9 +199,7 @@ func newReplayServer(t *testing.T) *replayServer {
 					t.Error("expected an encrypted DM to the synthetic recipient")
 				}
 				if !a.holdSend {
-					if peer.write(ctx, waBinary.Node{Tag: "ack", Attrs: waBinary.Attrs{"class": "message", "id": id, "from": n.Attrs["to"], "t": time.Now().Unix()}}) != nil {
-						return
-					}
+					sendAck = &waBinary.Node{Tag: "ack", Attrs: waBinary.Attrs{"class": "message", "id": id, "from": n.Attrs["to"], "t": time.Now().Unix()}}
 				}
 			case "receipt", "ack":
 				if !strings.HasPrefix(id, "queued-") {
@@ -214,6 +221,16 @@ func newReplayServer(t *testing.T) *replayServer {
 				}
 				a.receipts++
 				accepted[id] = true
+				if a.afterSend != nil && len(accepted) == count {
+					complete()
+				}
+			}
+			// In the large case, finish the send with one delivery still due.
+			if sendAck != nil && (a.afterSend == nil || len(accepted) == count-1) {
+				if peer.write(ctx, *sendAck) != nil {
+					return
+				}
+				sendAck = nil
 			}
 		}
 	}))
@@ -222,7 +239,12 @@ func newReplayServer(t *testing.T) *replayServer {
 }
 
 func (s *replayServer) offer(dir string, limit int, hold bool) *replayAttempt {
-	a := &replayAttempt{dir: dir, limit: limit, holdSend: hold, done: make(chan struct{}), confirmed: make(chan struct{})}
+	return s.start(&replayAttempt{dir: dir, limit: limit, holdSend: hold})
+}
+
+func (s *replayServer) start(a *replayAttempt) *replayAttempt {
+	a.done = make(chan struct{})
+	a.confirmed = make(chan struct{})
 	s.next <- a
 	return a
 }
@@ -579,6 +601,20 @@ func (s *replayServer) buildCLI(t *testing.T) string {
 	return path
 }
 
+type replayOutput struct {
+	buf  *bytes.Buffer
+	sent chan struct{}
+}
+
+func (w *replayOutput) Write(p []byte) (int, error) {
+	n, err := w.buf.Write(p)
+	if w.sent != nil && bytes.Contains(w.buf.Bytes(), []byte(`"sent":true`)) {
+		close(w.sent)
+		w.sent = nil
+	}
+	return n, err
+}
+
 func TestBacklogSendCLIRealTransport(t *testing.T) {
 	s := newReplayServer(t)
 	binary := s.buildCLI(t)
@@ -595,7 +631,7 @@ func TestBacklogSendCLIRealTransport(t *testing.T) {
 				timeout = "1500ms"
 				want = tc.limit
 			}
-			a := s.offer(dir, tc.limit, tc.limit != 0)
+			a := &replayAttempt{dir: dir, limit: tc.limit, holdSend: tc.limit != 0}
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, binary, "--store", dir, "--json", "--timeout", timeout, "send", "text", "--to", replayRecipient.String(), "--message", "synthetic", "--no-preview")
@@ -604,6 +640,15 @@ func TestBacklogSendCLIRealTransport(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout = &stdout
 			cmd.Stderr = &stderr
+			if tc.name == "large" {
+				// The CLI prints success immediately before Close. Only the
+				// backlog drain can keep it connected for the final message.
+				sent := make(chan struct{})
+				a.afterSend = sent
+				cmd.Args = append(cmd.Args, "--post-send-wait=0")
+				cmd.Stdout = &replayOutput{buf: &stdout, sent: sent}
+			}
+			s.start(a)
 			err := cmd.Run()
 			elapsed := time.Since(start)
 			if ctx.Err() != nil || cmd.ProcessState == nil {
@@ -614,6 +659,9 @@ func TestBacklogSendCLIRealTransport(t *testing.T) {
 				t.Fatalf("CLI: %v %s %s", err, stdout.String(), stderr.String())
 			}
 			a.check(t, want)
+			if len(s.pending) != tc.count-want {
+				t.Fatalf("pending=%d want=%d", len(s.pending), tc.count-want)
+			}
 			if a.sends != 1 || strings.Contains(stderr.String(), "Synced ") {
 				t.Fatalf("sends=%d stderr=%s", a.sends, stderr.String())
 			}
