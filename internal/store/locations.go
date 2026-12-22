@@ -3,6 +3,7 @@ package store
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/openclaw/wacli/internal/store/storedb"
@@ -90,4 +91,41 @@ func validateCoordinates(lat, lng float64) error {
 		return fmt.Errorf("longitude %v out of range", lng)
 	}
 	return nil
+}
+
+func attachMessageLocations(db queryRows, messages []Message) error {
+	var ids []string
+	byID := make(map[int64]*Message)
+	for i := range messages {
+		m := &messages[i]
+		if (m.MediaType == "location" || m.MediaType == "live_location") && m.PayloadPurgedAt == nil && m.DeletedAt == nil && !m.Revoked && !m.DeletedForMe {
+			ids = append(ids, strconv.FormatInt(m.rowID, 10))
+			byID[m.rowID] = m
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	var exists bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_locations')`).Scan(&exists); err != nil || !exists {
+		return err
+	}
+	rows, err := db.Query(`SELECT m.rowid,l.latitude,l.longitude,COALESCE(l.name,''),COALESCE(l.address,''),l.is_live
+		FROM messages m JOIN message_locations l ON l.chat_jid=m.chat_jid AND l.msg_id=m.msg_id
+		WHERE m.deleted_at IS NULL AND m.payload_purged_at IS NULL AND m.rowid IN (` + strings.Join(ids, ",") + `)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var loc MessageLocation
+		if err := rows.Scan(&id, &loc.Latitude, &loc.Longitude, &loc.Name, &loc.Address, &loc.IsLive); err != nil {
+			return err
+		}
+		m := byID[id]
+		loc.ChatJID, loc.MsgID = m.ChatJID, m.MsgID
+		m.Location = &loc
+	}
+	return rows.Err()
 }

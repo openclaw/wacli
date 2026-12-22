@@ -53,7 +53,7 @@ History is best-effort: the primary phone decides what older messages are availa
 
 `internal/store/schema.sql` defines new-store tables. Ordered migrations preserve existing stores, including earlier identity, tombstone, and app-state layouts. Static queries are generated from `internal/store/sqlc/queries.sql` with `pnpm generate:sqlc`; edit those sources rather than generated `storedb` files. Dynamic search/filter queries remain in `internal/store`.
 
-FTS5 uses a separate `messages_fts` virtual table synchronized by insert, update, and delete triggers. It indexes message text, display text, captions, filenames, and chat/sender names. Tombstones remain addressable by direct message lookup but are excluded from ordinary list/search/export results and the search index. Builds without FTS5 retain the slower `LIKE` search fallback.
+FTS5 uses a separate `messages_fts` virtual table synchronized by insert, update, and delete triggers. It indexes message text, display text, captions, filenames, button labels and URLs, and chat/sender names. Tombstones remain addressable by direct message lookup but are excluded from ordinary list/search/export results and the search index. Builds without FTS5 retain the slower `LIKE` search fallback.
 
 The standard build enables `sqlite_fts5` and requires cgo. Both FTS and non-FTS test suites are required; neither path is expendable. See [installation](install.md) for build prerequisites.
 

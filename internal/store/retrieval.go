@@ -217,7 +217,12 @@ func (d *DB) readMessagePageView(command string, list ListMessagesParams, search
 		out.Source.LastSyncAt = &t
 	}
 	meta.Version = 1
-	meta.Filters = pageFilterHash(command, list, search)
+	// LIKE has no index upgrade to invalidate cursors that skipped button matches.
+	filterCommand := command
+	if command == "search" && !d.ftsEnabled {
+		filterCommand = "search-like-v2"
+	}
+	meta.Filters = pageFilterHash(filterCommand, list, search)
 	meta.Backend = d.ftsEnabled
 	var cur pageCursor
 	if token != "" {
@@ -227,13 +232,13 @@ func (d *DB) readMessagePageView(command string, list ListMessagesParams, search
 		if err = decodeRetrievalToken(token, &cur); err != nil {
 			return out, err
 		}
-		if cur.Version != 1 {
+		if cur.Version != meta.Version {
 			return out, fmt.Errorf("unsupported cursor version; restart the read")
 		}
 		if cur.Store != meta.Store {
 			return out, fmt.Errorf("cursor belongs to another store; restart the read")
 		}
-		if cur.Backend != meta.Backend {
+		if command == "search" && cur.Backend != meta.Backend {
 			return out, fmt.Errorf("cursor search backend changed; restart the read")
 		}
 		if cur.Filters != meta.Filters {

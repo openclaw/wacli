@@ -148,6 +148,19 @@ wacli --read-only --json messages list --sender "Ada" --limit 100
 - `--starred` restricts list/search results to messages marked as starred by WhatsApp.
 - Time filters accept RFC3339 or `YYYY-MM-DD`.
 
+## Buttons and location pins
+
+`messages list`, `search`, `starred`, `context` and `show` display button labels and their links or call numbers. Use `--full` or `messages show` to see a long link in full. Searching a label or URL also finds buttons already in your archive. The index excludes internal button IDs and call numbers. The first writable open updates the existing FTS index for messages with buttons. Until then, read-only searches use literal `LIKE` matching. Restart pagination after an index update or when upgrading from an older `LIKE` search cursor.
+
+```sh
+wacli --read-only messages search tickets.example.org
+wacli --read-only --json messages show --chat 15550101010@s.whatsapp.net --id MESSAGE_ID
+```
+
+For a stored pin or live location, `messages show` prints decimal coordinates. Message JSON and exports include a `Location` object with `Latitude`, `Longitude`, `Name`, `Address` and `IsLive` when available. Live shares show the last stored position. Deleted messages and older pins without coordinates omit this field. Treat exports as sensitive because they may contain precise positions and private links.
+
+When sync can read only part of a business message, it keeps the supported content and warns about skipped carousel, product, order or native-flow components. Unsupported native-flow controls are excluded from quick replies on new imports. The `partial_message_payload` warning identifies the component without including button parameters. Messages with no readable content still use the [unreadable-message diagnostics](#unreadable-message-diagnostics).
+
 ## Delivery state
 
 Messages you sent carry `DeliveredTo` and `ReadBy`: how many recipients reported the message delivered, and how many of those went on to read it. A direct chat counts one recipient; a group counts one per participant who reported, so a chat where everybody has read is distinguishable from one where a single member has. Playing a voice note counts as reading it, and a state never moves backwards.

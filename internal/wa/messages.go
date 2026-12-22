@@ -108,6 +108,8 @@ type ParsedMessage struct {
 	// UnhandledPayload names the populated waE2E.Message field when parsing
 	// extracted no content at all. Empty when the message was understood.
 	UnhandledPayload string
+	// PartialPayload identifies an unsupported component alongside readable content.
+	PartialPayload string
 }
 
 func ParseLiveMessage(evt *events.Message) ParsedMessage {
@@ -190,6 +192,9 @@ func parseMessagePayload(evt *events.Message, pm *ParsedMessage) {
 		}
 	}
 	markUnhandledPayload(leaf, pm)
+	if pm.UnhandledPayload != "" {
+		pm.PartialPayload = ""
+	}
 }
 
 // HasContent reports whether parsing produced chat content. Unknown payloads

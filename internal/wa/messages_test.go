@@ -1454,3 +1454,88 @@ func TestProtocolMutationPerspective(t *testing.T) {
 		})
 	}
 }
+
+func TestPartialBusinessMessages(t *testing.T) {
+	for name, msg := range map[string]*waProto.Message{
+		"carouselMessage": {InteractiveMessage: &waProto.InteractiveMessage{
+			InteractiveMessage: &waProto.InteractiveMessage_CarouselMessage_{CarouselMessage: &waProto.InteractiveMessage_CarouselMessage{}},
+		}},
+		"productMessage": {ProductMessage: &waProto.ProductMessage{}},
+		"orderMessage":   {OrderMessage: &waProto.OrderMessage{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pm := ParseLiveMessage(&events.Message{Message: msg})
+			if pm.UnhandledPayload == "" || pm.PartialPayload != "" {
+				t.Fatalf("placeholder classification: %q, %q", pm.UnhandledPayload, pm.PartialPayload)
+			}
+			msg.Conversation = proto.String("Keep this text")
+			pm = ParseLiveMessage(&events.Message{Message: msg})
+			if pm.Text != "Keep this text" || pm.UnhandledPayload != "" || pm.PartialPayload != name {
+				t.Fatalf("partial classification: %q, %q, %q", pm.Text, pm.UnhandledPayload, pm.PartialPayload)
+			}
+		})
+	}
+}
+
+func TestPartialBusinessMetadata(t *testing.T) {
+	params := proto.String(`{"synthetic":"do not log"}`)
+	body := &waProto.InteractiveMessage_Body{Text: proto.String("Body")}
+	for name, msg := range map[string]*waProto.Message{
+		"productListInfo": {ListMessage: &waProto.ListMessage{
+			Title: proto.String("Body"), ProductListInfo: &waProto.ListMessage_ProductListInfo{},
+		}},
+		"shopStorefrontMessage": {InteractiveMessage: &waProto.InteractiveMessage{
+			Body:               body,
+			InteractiveMessage: &waProto.InteractiveMessage_ShopStorefrontMessage{ShopStorefrontMessage: &waProto.InteractiveMessage_ShopMessage{}},
+		}},
+		"collectionMessage": {InteractiveMessage: &waProto.InteractiveMessage{
+			Body:               body,
+			InteractiveMessage: &waProto.InteractiveMessage_CollectionMessage_{CollectionMessage: &waProto.InteractiveMessage_CollectionMessage{}},
+		}},
+		"nativeFlowMessage": {InteractiveMessage: &waProto.InteractiveMessage{
+			Body: body,
+			InteractiveMessage: &waProto.InteractiveMessage_NativeFlowMessage_{
+				NativeFlowMessage: &waProto.InteractiveMessage_NativeFlowMessage{MessageParamsJSON: params},
+			},
+		}},
+		"nativeFlowResponse": {InteractiveResponseMessage: &waProto.InteractiveResponseMessage{
+			Body: &waProto.InteractiveResponseMessage_Body{Text: proto.String("Body")},
+			InteractiveResponseMessage: &waProto.InteractiveResponseMessage_NativeFlowResponseMessage_{
+				NativeFlowResponseMessage: &waProto.InteractiveResponseMessage_NativeFlowResponseMessage{ParamsJSON: params},
+			},
+		}},
+		"productMessage": {InteractiveMessage: &waProto.InteractiveMessage{
+			Body: body,
+			Header: &waProto.InteractiveMessage_Header{Media: &waProto.InteractiveMessage_Header_ProductMessage{
+				ProductMessage: &waProto.ProductMessage{},
+			}},
+		}},
+		"nativeFlowButton": {ButtonsMessage: &waProto.ButtonsMessage{
+			ContentText: proto.String("Body"),
+			Buttons:     []*waProto.ButtonsMessage_Button{{NativeFlowInfo: &waProto.ButtonsMessage_Button_NativeFlowInfo{ParamsJSON: params}}},
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pm := ParseLiveMessage(&events.Message{Message: msg})
+			if pm.Text != "Body" || pm.PartialPayload != name || pm.UnhandledPayload != "" {
+				t.Fatalf("partial classification: %q, %q, %q", pm.Text, pm.PartialPayload, pm.UnhandledPayload)
+			}
+		})
+	}
+}
+
+func TestLegacyNativeFlowIsNotAQuickReply(t *testing.T) {
+	label := &waProto.ButtonsMessage_Button_ButtonText{DisplayText: proto.String("Copy")}
+	m := &waProto.Message{ButtonsMessage: &waProto.ButtonsMessage{
+		ContentText: proto.String("Body"),
+		Buttons: []*waProto.ButtonsMessage_Button{
+			{ButtonText: label, ButtonID: proto.String("copy"), NativeFlowInfo: &waProto.ButtonsMessage_Button_NativeFlowInfo{}},
+			{ButtonText: label, ButtonID: proto.String("flow"), Type: waProto.ButtonsMessage_Button_NATIVE_FLOW.Enum()},
+			{ButtonID: proto.String("reply"), ButtonText: &waProto.ButtonsMessage_Button_ButtonText{DisplayText: proto.String("Reply")}},
+		},
+	}}
+	pm := ParseLiveMessage(&events.Message{Message: m})
+	if pm.PartialPayload != "nativeFlowButton" || len(pm.Buttons) != 1 || pm.Buttons[0].ID != "reply" || pm.Buttons[0].Index != 3 {
+		t.Fatalf("unsupported buttons classified as quick replies: %+v", pm.Buttons)
+	}
+}

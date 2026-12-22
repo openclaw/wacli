@@ -76,7 +76,15 @@ func open(path string, readOnly bool) (*DB, error) {
 			_ = db.Close()
 			return nil, fmt.Errorf("open read-only sqlite: %w", err)
 		}
-		s.ftsEnabled = s.detectMessagesFTS()
+		// Until the first writable upgrade, search the original columns
+		// directly so older indexes cannot hide matches in buttons.
+		if s.detectMessagesFTS() {
+			if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master
+				WHERE type='trigger' AND name='messages_au' AND instr(sql,'old.buttons')>0)`).Scan(&s.ftsEnabled); err != nil {
+				_ = db.Close()
+				return nil, err
+			}
+		}
 		s.receiptsEnabled = s.hasTable("message_receipts")
 		return s, nil
 	}
