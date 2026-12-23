@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- CLI: reject extra arguments on commands that take none. `messages list JID` read every chat, and `chats cleanup JID --confirm` deleted every eligible local chat instead of that one.
+
 ## 0.31.0 - 2026-12-23
 
 **Highlights:** Messages others schedule now appear at the set time instead of staying empty, even after a restart. Security fixes tighten Windows store permissions and escape control characters in text output.
