@@ -71,6 +71,12 @@ func contextInfoForMessage(m *waProto.Message) *waProto.ContextInfo {
 	if creation := pickPollCreation(m); creation != nil {
 		return creation.GetContextInfo()
 	}
+	if invite := m.GetEventInviteMessage(); invite != nil {
+		return invite.GetContextInfo()
+	}
+	if event := m.GetEventMessage(); event != nil {
+		return event.GetContextInfo()
+	}
 	if invite := m.GetGroupInviteMessage(); invite != nil {
 		return invite.GetContextInfo()
 	}
@@ -87,6 +93,9 @@ func displayTextForProto(m *waProto.Message) string {
 
 	if inner := contentWrapper(m); inner != nil {
 		return displayTextForProto(inner)
+	}
+	if m.GetEventMessage() != nil || m.GetEventInviteMessage() != nil {
+		return eventText(m)
 	}
 	if invite := m.GetGroupInviteMessage(); invite != nil {
 		return groupInviteText(invite)
