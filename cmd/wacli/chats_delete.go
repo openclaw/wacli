@@ -149,6 +149,10 @@ func explainDeleteChatDelegateError(err error) error {
 	return fmt.Errorf("the running sync process does not support chats delete and deleted nothing; restart `wacli sync` after upgrading, then run this again: %w", err)
 }
 
+func chatDeleteOutcomeUnknown(err error) error {
+	return fmt.Errorf("chat delete outcome unknown: the chat may already be deleted, so check it in WhatsApp before retrying: %w", err)
+}
+
 func writeChatDeleteResult(flags *rootFlags, chat, lastMessageID, through string) error {
 	if flags.asJSON {
 		result := map[string]any{

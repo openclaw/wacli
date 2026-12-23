@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"reflect"
 	"strings"
@@ -288,6 +290,33 @@ func assertJSONLine(t *testing.T, name, output string, want map[string]any) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("%s = %s, want %v", name, output, want)
+	}
+}
+
+func TestChatsDeleteReportsAnUnknownOutcomeWhenTheReplyIsLost(t *testing.T) {
+	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
+	storeDir := shortPresenceDelegateStoreDir(t)
+	ln, err := delegate.Listen(storeDir)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		// The sync process took the request, then went away.
+		var req sendDelegateRequest
+		_ = json.NewDecoder(conn).Decode(&req)
+	}()
+
+	_, err = delegateSend(contextWithTestTimeout(t), &rootFlags{storeDir: storeDir, timeout: 5 * time.Second}, sendDelegateRequest{
+		Kind: deleteChatKind, To: "15550001010@s.whatsapp.net", Through: "2026-03-04T10:00:00Z",
+	})
+	if err == nil || !errors.Is(err, io.EOF) || !strings.Contains(err.Error(), "outcome unknown") || !strings.Contains(err.Error(), "before retrying") {
+		t.Fatalf("error = %v, want an unknown outcome", err)
 	}
 }
 

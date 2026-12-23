@@ -177,16 +177,24 @@ func delegateSend(ctx context.Context, flags *rootFlags, req sendDelegateRequest
 	}
 	req.DeadlineUnixMS = deadline.UnixMilli()
 	_ = conn.SetDeadline(deadline)
+	// A delete whose answer is lost may have run: say so instead of failing it.
+	var outcomeUnknown func(error) error
+	switch req.Kind {
+	case deleteKind:
+		outcomeUnknown = deleteOutcomeUnknown
+	case deleteChatKind:
+		outcomeUnknown = chatDeleteOutcomeUnknown
+	}
 	if err := json.NewEncoder(conn).Encode(req); err != nil {
-		if req.Kind == deleteKind {
-			return sendDelegateResponse{}, deleteOutcomeUnknown(err)
+		if outcomeUnknown != nil {
+			return sendDelegateResponse{}, outcomeUnknown(err)
 		}
 		return sendDelegateResponse{}, err
 	}
 	var resp sendDelegateResponse
 	if err := json.NewDecoder(conn).Decode(&resp); err != nil {
-		if req.Kind == deleteKind {
-			return sendDelegateResponse{}, deleteOutcomeUnknown(err)
+		if outcomeUnknown != nil {
+			return sendDelegateResponse{}, outcomeUnknown(err)
 		}
 		if req.Kind == mediaDownloadKind && ctx.Err() != nil {
 			return sendDelegateResponse{}, fmt.Errorf("media caller stopped waiting; recovery may have completed, check the exact local file before retrying: %w", ctx.Err())
@@ -206,8 +214,8 @@ func delegateSend(ctx context.Context, flags *rootFlags, req sendDelegateRequest
 		return sendDelegateResponse{}, err
 	}
 	if !resp.OK {
-		if req.Kind == deleteKind && resp.Error == "" {
-			return sendDelegateResponse{}, deleteOutcomeUnknown(errors.New("malformed reply from the running sync process"))
+		if outcomeUnknown != nil && resp.Error == "" {
+			return sendDelegateResponse{}, outcomeUnknown(errors.New("malformed reply from the running sync process"))
 		}
 		return sendDelegateResponse{}, errors.New(resp.Error)
 	}
