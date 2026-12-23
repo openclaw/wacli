@@ -28,6 +28,9 @@ func sanitizeTerminal(s string, preserveLayout bool) string {
 			size = escapeSequenceLen(s)
 		}
 		s = s[size:]
+		if r == '\u2028' || r == '\u2029' {
+			r = '\n'
+		}
 		if !unicode.IsControl(r) || (preserveLayout && (r == '\n' || r == '\t')) {
 			b.WriteRune(r)
 			inControlRun = false

@@ -69,7 +69,7 @@ Use --days to adjust the threshold. Use --dry-run to preview what would be delet
 					if name == "" {
 						name = c.JID
 					}
-					fmt.Fprintf(os.Stderr, "  - %s (%s)\n", name, c.JID)
+					fmt.Fprintf(os.Stderr, "  - %s (%s)\n", sanitize(name), sanitize(c.JID))
 				}
 				fmt.Fprintln(os.Stderr, "\nRun without --dry-run to actually delete.")
 				return nil
@@ -101,7 +101,7 @@ Use --days to adjust the threshold. Use --dry-run to preview what would be delet
 					if name == "" {
 						name = c.JID
 					}
-					fmt.Fprintf(os.Stderr, "Deleted %s (%d messages)\n", name, msgCount)
+					fmt.Fprintf(os.Stderr, "Deleted %s (%d messages)\n", sanitize(name), msgCount)
 				}
 			}
 
@@ -143,7 +143,7 @@ func cleanupSingleChat(ctx context.Context, a *app.App, jid string, dryRun, conf
 		if name == "" {
 			name = chat.JID
 		}
-		fmt.Fprintf(os.Stderr, "Would delete chat: %s (%s, %d messages)\n", name, chat.JID, msgCount)
+		fmt.Fprintf(os.Stderr, "Would delete chat: %s (%s, %d messages)\n", sanitize(name), sanitize(chat.JID), msgCount)
 		return nil
 	}
 
@@ -152,7 +152,7 @@ func cleanupSingleChat(ctx context.Context, a *app.App, jid string, dryRun, conf
 		if name == "" {
 			name = chat.JID
 		}
-		fmt.Fprintf(os.Stderr, "About to delete chat: %s (%s, %d messages). This cannot be undone.\n", name, chat.JID, msgCount)
+		fmt.Fprintf(os.Stderr, "About to delete chat: %s (%s, %d messages). This cannot be undone.\n", sanitize(name), sanitize(chat.JID), msgCount)
 		fmt.Fprint(os.Stderr, "Continue? [y/N] ")
 		reader := bufio.NewReader(os.Stdin)
 		answer, _ := reader.ReadString('\n')

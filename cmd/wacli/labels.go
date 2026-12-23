@@ -29,7 +29,7 @@ func newLabelsCmd(flags *rootFlags) *cobra.Command {
 		w := newTableWriter(os.Stdout)
 		fmt.Fprintln(w, "ID\tNAME\tTYPE\tACTIVE")
 		for _, l := range labels {
-			fmt.Fprintf(w, "%s\t%s\t%s\t%t\n", l.ID, l.Name, l.Type, l.Active)
+			fmt.Fprintf(w, "%s\t%s\t%s\t%t\n", sanitize(l.ID), sanitize(l.Name), l.Type, l.Active)
 		}
 		return w.Flush()
 	}}
