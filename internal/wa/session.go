@@ -20,7 +20,7 @@ func (c *Client) init() (err error) {
 
 	ctx := context.Background()
 	dbLog := newWhatsmeowLogger("Database", "ERROR", os.Stderr)
-	if err := sqliteutil.ChmodFiles(c.opts.StorePath, 0o600); err != nil {
+	if err := sqliteutil.RestrictFiles(c.opts.StorePath); err != nil {
 		return err
 	}
 	// Buffered decrypt reads then writes session.db while a send can write
@@ -38,7 +38,7 @@ func (c *Client) init() (err error) {
 			_ = container.Close()
 		}
 	}()
-	if err := sqliteutil.ChmodFiles(c.opts.StorePath, 0o600); err != nil {
+	if err := sqliteutil.RestrictFiles(c.opts.StorePath); err != nil {
 		return err
 	}
 

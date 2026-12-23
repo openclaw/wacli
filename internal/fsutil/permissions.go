@@ -19,16 +19,6 @@ func ensureDir(path string) error {
 	return nil
 }
 
-func EnsurePrivateDir(path string) error {
-	if err := ensureDir(path); err != nil {
-		return err
-	}
-	if err := os.Chmod(path, 0o700); err != nil {
-		return fmt.Errorf("chmod dir: %w", err)
-	}
-	return nil
-}
-
 func EnsureWritableDir(path string) error {
 	if err := ensureDir(path); err != nil {
 		return err

@@ -6,13 +6,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/openclaw/wacli/internal/fsutil"
 )
 
-// ChmodFiles applies mode to a SQLite database and existing WAL/SHM sidecars.
-func ChmodFiles(path string, mode os.FileMode) error {
-	for _, suffix := range []string{"", "-wal", "-shm"} {
+func RestrictFiles(path string) error {
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
 		p := path + suffix
-		if err := os.Chmod(p, mode); err != nil && !os.IsNotExist(err) {
+		if err := fsutil.RestrictFile(p); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("chmod %s: %w", filepath.Base(p), err)
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/openclaw/wacli/internal/fsutil"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -158,30 +159,9 @@ func SaveAccountsConfig(path string, cfg *AccountsConfig) error {
 	if err != nil {
 		return fmt.Errorf("encode account config: %w", err)
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return fmt.Errorf("create account config temp file: %w", err)
-	}
-	tmp := f.Name()
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return fmt.Errorf("write account config: %w", err)
-	}
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return fmt.Errorf("chmod account config temp file: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("close account config temp file: %w", err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	if err := fsutil.WritePrivateFileAtomic(path, data); err != nil {
 		return fmt.Errorf("replace account config: %w", err)
 	}
-	_ = os.Chmod(path, 0o600)
 	return nil
 }
 
