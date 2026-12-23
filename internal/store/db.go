@@ -63,6 +63,9 @@ func open(path string, readOnly bool) (*DB, error) {
 		if err := fsutil.EnsurePrivateDir(filepath.Dir(path)); err != nil {
 			return nil, fmt.Errorf("create db directory: %w", err)
 		}
+		if err := sqliteutil.RestrictFiles(path); err != nil {
+			return nil, err
+		}
 		uri = sqliteutil.FileURI(path, "_foreign_keys=on&_busy_timeout=5000")
 	}
 	db, err := sql.Open("sqlite3", uri)
@@ -93,7 +96,7 @@ func open(path string, readOnly bool) (*DB, error) {
 		return nil, err
 	}
 	s.receiptsEnabled = s.hasTable("message_receipts")
-	if err := sqliteutil.ChmodFiles(path, 0o600); err != nil {
+	if err := sqliteutil.RestrictFiles(path); err != nil {
 		_ = db.Close()
 		return nil, err
 	}

@@ -12,7 +12,7 @@ func WritePrivateFile(path string, data []byte) error {
 	if err != nil {
 		return fmt.Errorf("open private file: %w", err)
 	}
-	chmodErr := f.Chmod(0o600)
+	chmodErr := restrictOpenFile(f)
 	if chmodErr == nil {
 		chmodErr = f.Truncate(0)
 	}
@@ -55,7 +55,7 @@ func WritePrivateFileAtomic(path string, data []byte) error {
 		}
 	}()
 
-	writeErr := f.Chmod(0o600)
+	writeErr := restrictOpenFile(f)
 	if writeErr == nil {
 		n, err := f.Write(data)
 		if err == nil && n != len(data) {

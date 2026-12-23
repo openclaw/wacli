@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/openclaw/wacli/internal/fsutil"
 	"github.com/openclaw/wacli/internal/out"
+	"github.com/openclaw/wacli/internal/sqliteutil"
 	"github.com/openclaw/wacli/internal/store"
 	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/whatsmeow"
@@ -194,9 +194,6 @@ func New(opts Options) (*App, error) {
 	if opts.ReadOnly {
 		db, err = store.OpenReadOnly(indexPath)
 	} else {
-		if err := fsutil.EnsurePrivateDir(opts.StoreDir); err != nil {
-			return nil, fmt.Errorf("create store dir: %w", err)
-		}
 		db, err = store.Open(indexPath)
 	}
 	if err != nil {
@@ -207,6 +204,10 @@ func New(opts Options) (*App, error) {
 	chatStateSync <- struct{}{}
 	a := &App{opts: opts, db: db, chatStateSync: chatStateSync}
 	if !opts.ReadOnly {
+		if err := sqliteutil.RestrictFiles(filepath.Join(opts.StoreDir, "session.db")); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
 		fields, through, err := db.PendingChatArchiveFields()
 		if err != nil {
 			_ = db.Close()

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Apply current-account access to Windows stores on writable opens, including custom store locations.
+
 ## 0.30.2 - 2026-12-22
 
 **Highlights:** Fixed a data-loss bug. Since v0.7.0, `chats cleanup --jid "" --confirm` deleted every eligible local chat and its messages. An empty `--store` (since v0.7.0) or `--account` (since v0.8.0) sent cleanup to the default archive (#691, #692).

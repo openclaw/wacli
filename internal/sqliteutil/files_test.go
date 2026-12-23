@@ -7,20 +7,20 @@ import (
 	"testing"
 )
 
-func TestChmodFiles(t *testing.T) {
+func TestRestrictFiles(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.db")
-	for _, p := range []string{path, path + "-wal"} {
+	for _, p := range []string{path, path + "-wal", path + "-shm", path + "-journal"} {
 		if err := writeTestFileMode(p, []byte("x"), 0o644); err != nil {
 			t.Fatalf("WriteFile %s: %v", p, err)
 		}
 	}
 
-	if err := ChmodFiles(path, 0o600); err != nil {
-		t.Fatalf("ChmodFiles: %v", err)
+	if err := RestrictFiles(path); err != nil {
+		t.Fatalf("RestrictFiles: %v", err)
 	}
 
-	for _, p := range []string{path, path + "-wal"} {
+	for _, p := range []string{path, path + "-wal", path + "-shm", path + "-journal"} {
 		info, err := os.Stat(p)
 		if err != nil {
 			t.Fatalf("Stat %s: %v", p, err)
@@ -31,13 +31,13 @@ func TestChmodFiles(t *testing.T) {
 	}
 }
 
-func TestChmodFilesIgnoresMissingSidecars(t *testing.T) {
+func TestRestrictFilesIgnoresMissingSidecars(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "test.db")
 	if err := writeTestFileMode(path, []byte("x"), 0o644); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	if err := ChmodFiles(path, 0o600); err != nil {
-		t.Fatalf("ChmodFiles: %v", err)
+	if err := RestrictFiles(path); err != nil {
+		t.Fatalf("RestrictFiles: %v", err)
 	}
 }
 

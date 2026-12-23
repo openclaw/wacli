@@ -48,6 +48,12 @@ accounts:
 
 Relative `store` paths resolve from the config directory. Absolute paths are allowed for custom layouts.
 
+## Store access
+
+Choose a dedicated store directory. On Windows, use a volume with persistent access lists, such as NTFS. The directory must belong to the current account, Administrators or LocalSystem. Choose a subdirectory below the volume root or user profile. A writable open sets access for the current Windows account on the directory, databases, SQLite sidecars and lock. New files inherit the directory settings. Read-only commands leave existing permissions unchanged. Check permissions separately for older media and backups.
+
+`session.db` contains linked-device credentials. `wacli.db` contains messages and contacts. Both are ordinary SQLite files. Use full-disk encryption such as BitLocker, FileVault or LUKS, and encrypt backup copies separately.
+
 ## Selection Rules
 
 1. `--store DIR` uses that exact store and cannot be combined with `--account`.
