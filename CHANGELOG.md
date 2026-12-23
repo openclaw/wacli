@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Messages: keep event and invitation details in search, quotes and webhooks, including UTC times, locations and join links. Thanks @davegri (#694).
+
 - Apply current-account access to Windows stores on writable opens, including custom store locations.
 - Text output: clean control characters in List names, member labels, edit history, recipient choices and cleanup previews, and keep labels on one line.
 
