@@ -521,9 +521,13 @@ func retrievalSyncEvents(t *testing.T, a *App, eventsIn ...any) {
 		b, _ := json.Marshal(evt)
 		t.Logf("fake WhatsApp event: %s", b)
 	}
-	f := newFakeWA()
+	// Reconnect the same client so the session's ingestion handler sees retries.
+	if a.wa == nil {
+		a.wa = newFakeWA()
+	}
+	f := a.wa.(*fakeWA)
+	f.Disconnect()
 	f.connectEvents = eventsIn
-	a.wa = f
 	if _, err := a.Sync(context.Background(), SyncOptions{Mode: SyncModeOnce, IdleExit: time.Millisecond}); err != nil {
 		t.Fatal(err)
 	}

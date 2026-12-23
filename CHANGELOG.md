@@ -2,12 +2,48 @@
 
 ## Unreleased
 
-- Sync: delegate `messages delete` and `messages revoke` for stored messages to a running follow process, checking the target again before sending. Thanks @samuba and @rpavlovs (#520, #544).
+- Apply current-account access to Windows stores on writable opens, including custom store locations.
+- Text output: clean control characters in List names, member labels, edit history, recipient choices and cleanup previews, and keep labels on one line.
+
+## 0.30.2 - 2026-12-22
+
+**Highlights:** Fixed a data-loss bug. Since v0.7.0, `chats cleanup --jid "" --confirm` deleted every eligible local chat and its messages. An empty `--store` (since v0.7.0) or `--account` (since v0.8.0) sent cleanup to the default archive (#691, #692).
+
+Update scripts to omit an option instead of passing an empty value when you want the default. For single-chat cleanup, stop the script if the JID is missing. Omitting `--jid` still selects all eligible chats.
+
+- CLI: reject blank arguments and show help before running commands. A blank `--jid` could permanently delete every eligible local chat and its messages during single-chat cleanup, and blank `--account` or `--store` could target the wrong archive. Export help leaves files untouched. Negative coordinates and text such as `--message "- milk"` still work with a space.
+- Messages: show stored buttons, search their labels and URLs, and read location coordinates in `messages show` and JSON. Sync warns about partial business messages and no longer treats unsupported native-flow buttons as quick replies. Thanks @dimstunt (#680).
+
+  Message exports can now include precise coordinates and private links. Check them before sharing. Restart pagination after the search index updates (#689).
+
+- Accounts: use the maintained YAML parser without changing the account file format (#688).
+- Docs: give wacli its own logo, show a real search in the README and on wacli.sh, and add a link preview image that apps can display. Maintainer notes no longer appear on published pages.
+
+## 0.30.1 - 2026-12-22
+
+**Highlights:** upgraded stores no longer schedule a full replay on every sync start just because archive settings are missing. This fixes the repeated replay listed as a known issue in 0.29.0 and 0.30.0 (#501).
+
+- Sync: recover missing **Keep chats archived** settings without forcing a full replay on upgrade. A fully stored snapshot stops repeat requests, and later phone unarchives still apply. Thanks @nicolasbiondic (#501, #502).
+
+  Back up your archive before upgrading. A full replay already queued by an older version can still run and discard saved app state if verification fails.
+
+  If a write keeps failing, recovery stays pending and sync tries again later. Stock whatsmeow ignores snapshots at or below the saved version, so recovery may need a newer snapshot. We tested with a synthetic server. A live phone response with stock whatsmeow remains unverified.
+
+## 0.30.0 - 2026-12-22
+
+**Highlights:** one-shot commands such as `wacli send` now save messages that queued up while you were offline before confirming delivery. Group admins can delete other members’ messages, and you can delete or revoke messages while sync runs (#683).
+
+- Sync: save queued messages during standalone sends and other connections before confirming delivery, and keep failed writes available for replay. Thanks @T-William and @anatoliykant (#540, #580).
+
+  A rare gap remains in whatsmeow. If the connection drops after decryption but before wacli saves a message, WhatsApp may switch the sender from a phone number to a private ID before redelivery. In that case, whatsmeow can confirm the message without passing it back to wacli. Upgrading cannot recover messages lost before this version. History import can only help if WhatsApp supplies another readable copy. We tested this change against a synthetic server without connecting to live WhatsApp.
+
 - Messages: let group admins delete another member’s message for everyone with the stored sender or a group-only `--sender`. Thanks @samuba (#519).
-- Sync: keep incoming edits and revokes in the original conversation under the correct sender. Thanks @Lawliiet and @brandon-julio-t (#523, #558).
+- Sync: delegate `messages delete` and `messages revoke` for stored messages to a running follow process, checking the target again before sending. Thanks @samuba and @rpavlovs (#520, #544).
 - Chats: match the phone’s message keys for read and unread updates on your own messages and incoming LID group messages. Thanks @PedroPCardoso (#504).
+- Sync: keep incoming edits and revokes in the original conversation under the correct sender. Thanks @Lawliiet and @brandon-julio-t (#523, #558).
 - Sync: skip empty message rows for known housekeeping traffic and save group member label changes during live sync and history import. Thanks @3li7alaki and @brandon-julio-t (#546).
 - Development: use the tiny AWS Crabbox class and automatic root disk sizing for routine checks.
+- Known issues: back up your archive before upgrading. Recovery of the **Keep chats archived** setting can repeat on every sync start, and a failed full replay can discard saved app state (#501).
 
 ## 0.29.0 - 2026-12-21
 

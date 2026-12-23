@@ -12,6 +12,22 @@ import (
 // resolvePNToLID uses the supplied session, falling back to the original JID
 // when neither its stored mappings nor a user-info lookup resolves it.
 func resolvePNToLID(ctx context.Context, cli *whatsmeow.Client, jid types.JID) types.JID {
+	if lid := cachedPNToLID(ctx, cli, jid); lid != jid {
+		return lid
+	}
+	if cli == nil || cli.Store == nil || cli.Store.LIDs == nil {
+		return jid
+	}
+	info, err := cli.GetUserInfo(ctx, []types.JID{jid.ToNonAD()})
+	if err == nil {
+		if resolved := info[jid.ToNonAD()].LID.ToNonAD(); !resolved.IsEmpty() {
+			return resolved
+		}
+	}
+	return jid
+}
+
+func cachedPNToLID(ctx context.Context, cli *whatsmeow.Client, jid types.JID) types.JID {
 	if cli == nil || cli.Store == nil {
 		return jid
 	}
@@ -28,13 +44,14 @@ func resolvePNToLID(ctx context.Context, cli *whatsmeow.Client, jid types.JID) t
 	if err == nil && !lid.IsEmpty() {
 		return lid
 	}
-	info, err := cli.GetUserInfo(ctx, []types.JID{pn})
-	if err == nil {
-		if resolved := info[pn].LID.ToNonAD(); !resolved.IsEmpty() {
-			return resolved
-		}
-	}
 	return jid
+}
+
+func (c *Client) CachedPNToLID(ctx context.Context, jid types.JID) types.JID {
+	c.mu.Lock()
+	cli := c.client
+	c.mu.Unlock()
+	return cachedPNToLID(ctx, cli, jid)
 }
 
 func (c *Client) GetUserInfo(ctx context.Context, jids []types.JID) (map[types.JID]types.UserInfo, error) {

@@ -137,7 +137,7 @@ func TestSyncHousekeepingHistoryNotificationWithText(t *testing.T) {
 	}
 	notif := &waE2E.HistorySyncNotification{SyncType: waE2E.HistorySyncType_RECENT.Enum()}
 	f.emit(&events.Message{
-		Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: chat, Sender: chat}, ID: "mixed", Timestamp: time.Unix(1700000000, 0)},
+		Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: chat, Sender: chat, IsFromMe: true}, ID: "mixed", Timestamp: time.Unix(1700000000, 0)},
 		Message: &waE2E.Message{
 			// An absent enum defaults to REVOKE in the protobuf getter.
 			ProtocolMessage: &waE2E.ProtocolMessage{

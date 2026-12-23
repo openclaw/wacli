@@ -86,3 +86,39 @@ func TestSearchLIKEWildcardEscape(t *testing.T) {
 		}
 	})
 }
+
+func TestPlainSearchRejectsCursorFromBeforeButtonSearch(t *testing.T) {
+	db := openTestDB(t)
+	const chat = "one@s.whatsapp.net"
+	if err := db.UpsertChat(chat, "dm", "Synthetic", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range []string{"first", "second", "menu"} {
+		p := UpsertMessageParams{ChatJID: chat, MsgID: id, Timestamp: time.Unix(int64(i+1), 0), Text: "needle"}
+		if id == "menu" {
+			p.Text = "Menu"
+			p.Buttons = []Button{{Type: "url", DisplayText: "needle"}}
+		}
+		if err := db.UpsertMessage(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := SearchMessagesParams{Query: "needle", Limit: 1}
+	page, err := db.SearchMessagesPage(q, "")
+	if err != nil || page.Page.NextCursor == nil || page.Messages[0].MsgID != "menu" {
+		t.Fatalf("first page: %+v, %v", page, err)
+	}
+	next, err := db.SearchMessagesPage(q, *page.Page.NextCursor)
+	if err != nil || next.Page.NextCursor == nil || next.Messages[0].MsgID != "second" {
+		t.Fatalf("next page: %+v, %v", next, err)
+	}
+	// A pre-upgrade search saw only the two text hits and stopped at "second".
+	var old pageCursor
+	if err := decodeRetrievalToken(*next.Page.NextCursor, &old); err != nil {
+		t.Fatal(err)
+	}
+	old.Filters = pageFilterHash("search", ListMessagesParams{}, q)
+	if _, err := db.SearchMessagesPage(q, encodeRetrievalToken(old)); err == nil {
+		t.Fatal("accepted an old cursor which skips the button-only match")
+	}
+}

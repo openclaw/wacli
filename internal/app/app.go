@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/openclaw/wacli/internal/fsutil"
 	"github.com/openclaw/wacli/internal/out"
+	"github.com/openclaw/wacli/internal/sqliteutil"
 	"github.com/openclaw/wacli/internal/store"
 	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/whatsmeow"
@@ -28,16 +28,19 @@ type WAClient interface {
 	Disconnect()
 	IsAuthed() bool
 	IsConnected() bool
+	PhoneRecoveryPending() bool
 	SetAutoReconnect(enabled bool) (previous bool, ok bool)
 	Connect(ctx context.Context, opts wa.ConnectOptions) error
 
 	AddEventHandler(handler func(any)) uint32
+	AddEventHandlerWithSuccessStatus(handler func(any) bool) uint32
 	RemoveEventHandler(id uint32)
 	ReconnectWithBackoff(ctx context.Context, minDelay, maxDelay time.Duration, opts wa.ConnectOptions) error
 
 	ResolveChatName(ctx context.Context, chat types.JID, pushName string) string
 	ResolveLIDToPN(ctx context.Context, jid types.JID) types.JID
 	ResolvePNToLID(ctx context.Context, jid types.JID) types.JID
+	CachedPNToLID(ctx context.Context, jid types.JID) types.JID
 	GetUserInfo(ctx context.Context, jids []types.JID) (map[types.JID]types.UserInfo, error)
 	IsOnWhatsApp(ctx context.Context, phones []string) ([]types.IsOnWhatsAppResponse, error)
 	GetContact(ctx context.Context, jid types.JID) (types.ContactInfo, error)
@@ -100,7 +103,7 @@ type WAClient interface {
 	SubscribePresence(ctx context.Context, jid types.JID) error
 	ParseWebMessage(chatJID types.JID, webMsg *waWeb.WebMessageInfo) (*events.Message, error)
 	DecryptReaction(ctx context.Context, reaction *events.Message) (*waProto.ReactionMessage, error)
-	SetManualHistorySyncDownload(enabled bool)
+	SendHistorySyncReceipt(ctx context.Context, id types.MessageID) error
 	DownloadHistorySync(ctx context.Context, notif *waE2E.HistorySyncNotification) (*waHistorySync.HistorySync, error)
 	DeleteHistorySyncMedia(ctx context.Context, notif *waE2E.HistorySyncNotification) error
 	RequestHistorySyncOnDemand(ctx context.Context, lastKnown types.MessageInfo, count int) (types.MessageID, error)
@@ -136,6 +139,7 @@ type App struct {
 	wa                      WAClient
 	sessionState            *sessionObservation
 	sessionHandler          uint32
+	ingestion               ingestionOwner
 	connectGate             chan struct{}
 	sessionResolver         *readOnlySessionResolver
 	db                      *store.DB
@@ -143,6 +147,9 @@ type App struct {
 	status                  *syncStatus
 	chatStateSync           chan struct{}
 	appStatePersist         appStatePersistenceSequencer
+	archiveSnapshots        archiveSnapshots
+	archiveWrites           archiveWrites
+	chatStateHandlers       atomic.Int32
 	archiveObservationMu    sync.Mutex
 	archiveObserved         map[string]int64
 	archiveSettingObserved  *events.UnarchiveChatsSetting
@@ -188,9 +195,6 @@ func New(opts Options) (*App, error) {
 	if opts.ReadOnly {
 		db, err = store.OpenReadOnly(indexPath)
 	} else {
-		if err := fsutil.EnsurePrivateDir(opts.StoreDir); err != nil {
-			return nil, fmt.Errorf("create store dir: %w", err)
-		}
 		db, err = store.Open(indexPath)
 	}
 	if err != nil {
@@ -199,7 +203,24 @@ func New(opts Options) (*App, error) {
 
 	chatStateSync := make(chan struct{}, 1)
 	chatStateSync <- struct{}{}
-	return &App{opts: opts, db: db, chatStateSync: chatStateSync}, nil
+	a := &App{opts: opts, db: db, chatStateSync: chatStateSync}
+	if !opts.ReadOnly {
+		if err := sqliteutil.RestrictFiles(filepath.Join(opts.StoreDir, "session.db")); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+		fields, through, err := db.PendingChatArchiveFields()
+		if err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("load pending archive writes: %w", err)
+		}
+		a.archiveWrites.through = through
+		a.archiveWrites.missing = make(map[archiveKey]store.ChatArchiveField)
+		for _, field := range fields {
+			a.archiveWrites.require(field)
+		}
+	}
+	return a, nil
 }
 
 func (a *App) OpenWA() error {
@@ -221,18 +242,27 @@ func (a *App) OpenWA() error {
 		}
 		a.wa = cli
 	}
-	if a.sessionState == nil {
-		state := newSessionObservation(a.opts.StoreDir)
-		a.sessionState = state
-		a.sessionHandler = a.wa.AddEventHandler(func(evt any) { a.observeSessionState(state, evt) })
-		a.connectGate = make(chan struct{}, 1)
-		a.connectGate <- struct{}{}
-	}
+	a.ensureSessionHandlerLocked()
 	return nil
 }
 
+func (a *App) ensureSessionHandlerLocked() {
+	if a.sessionState == nil {
+		state := newSessionObservation(a.opts.StoreDir)
+		a.sessionState = state
+		a.sessionHandler = a.wa.AddEventHandlerWithSuccessStatus(func(evt any) bool {
+			a.observeSessionState(state, evt)
+			return a.dispatchSessionEvent(evt)
+		})
+		a.connectGate = make(chan struct{}, 1)
+		a.connectGate <- struct{}{}
+	}
+}
+
 func (a *App) Close() {
+	a.ingestion.finishBacklog()
 	a.appStateRecoveryMu.Lock()
+	alreadyClosing := a.appStateRecoveryClosing
 	a.appStateRecoveryClosing = true
 	if a.lateRecoveryStop != nil {
 		close(a.lateRecoveryStop)
@@ -246,19 +276,33 @@ func (a *App) Close() {
 	a.waMu.Unlock()
 	if waClient != nil {
 		waClient.Disconnect()
-		if sessionState != nil {
-			waClient.RemoveEventHandler(sessionHandler)
-		}
+		a.ingestion.close()
 	}
 	// A completed command frontier may hand later ready tasks to a background
 	// drainer. Keep SQLite open until that drainer has finished every write.
 	a.appStateRecoveryWorkers.Wait()
 	_ = a.appStatePersist.waitIdle(context.Background())
+	if !alreadyClosing && a.archiveWrites.retry.Load() {
+		if err := a.retryArchiveSnapshot(); err != nil {
+			a.warnAppStateRecovery(string(appstate.WAPatchRegularLow), err)
+		}
+	}
+	if !alreadyClosing {
+		a.drainIncompleteArchiveSnapshot(false)
+	}
 	if sessionResolver != nil {
 		_ = sessionResolver.Close()
 	}
 	if waClient != nil {
+		// Keep refusing late dispatch until the session buffer is closed.
 		waClient.Close()
+		if sessionState != nil {
+			waClient.RemoveEventHandler(sessionHandler)
+		}
+	}
+	if !alreadyClosing {
+		// Catch dispatch that was still in flight at Disconnect.
+		a.drainIncompleteArchiveSnapshot(true)
 	}
 	if a.db != nil {
 		_ = a.db.Close()
@@ -344,6 +388,9 @@ func (a *App) Connect(ctx context.Context, allowQR bool, qrWriter func(string)) 
 		return err
 	}
 	if err := a.sessionState.prepareConnect(a.wa.IsConnected); err != nil {
+		return err
+	}
+	if err := a.attachStandalone(ctx); err != nil {
 		return err
 	}
 	if err := a.wa.Connect(ctx, wa.ConnectOptions{

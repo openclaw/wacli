@@ -82,6 +82,7 @@ func TestSanitizeTerminal(t *testing.T) {
 		{"A\x1b]title\a\xff\x1b[0mB", "A B", "AB"},
 		{"A\x1b]title\x1b\\B", "A B", "AB"},
 		{"前\x1b[12", "前", "前"},
+		{"A\u2028B\u2029C", "A B C", "A\nB\nC"},
 		{"a\xffb\ufffd", "ab\ufffd", "ab\ufffd"},
 	} {
 		if got := SanitizeHuman(tc.input); got != tc.human {

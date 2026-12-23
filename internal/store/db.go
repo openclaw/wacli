@@ -30,6 +30,17 @@ func Open(path string) (*DB, error) {
 	return open(path, false)
 }
 
+// OpenIngestionWriter shares the initialized mirror, but bounds lock waits
+// independently of the foreground command's connection. SQLite's normal
+// five-second busy handler can outlive cancellation of a short command.
+func (d *DB) OpenIngestionWriter() (*DB, error) {
+	db, err := sql.Open("sqlite3", sqliteutil.FileURI(d.path, "mode=rw&_foreign_keys=on&_busy_timeout=50&_txlock=immediate&_synchronous=NORMAL"))
+	if err != nil {
+		return nil, err
+	}
+	return &DB{path: d.path, sql: db, q: storedb.New(db), ftsEnabled: d.ftsEnabled, receiptsEnabled: d.receiptsEnabled}, nil
+}
+
 func OpenReadOnly(path string) (*DB, error) {
 	return open(path, true)
 }
@@ -52,6 +63,9 @@ func open(path string, readOnly bool) (*DB, error) {
 		if err := fsutil.EnsurePrivateDir(filepath.Dir(path)); err != nil {
 			return nil, fmt.Errorf("create db directory: %w", err)
 		}
+		if err := sqliteutil.RestrictFiles(path); err != nil {
+			return nil, err
+		}
 		uri = sqliteutil.FileURI(path, "_foreign_keys=on&_busy_timeout=5000")
 	}
 	db, err := sql.Open("sqlite3", uri)
@@ -65,7 +79,15 @@ func open(path string, readOnly bool) (*DB, error) {
 			_ = db.Close()
 			return nil, fmt.Errorf("open read-only sqlite: %w", err)
 		}
-		s.ftsEnabled = s.detectMessagesFTS()
+		// Until the first writable upgrade, search the original columns
+		// directly so older indexes cannot hide matches in buttons.
+		if s.detectMessagesFTS() {
+			if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master
+				WHERE type='trigger' AND name='messages_au' AND instr(sql,'old.buttons')>0)`).Scan(&s.ftsEnabled); err != nil {
+				_ = db.Close()
+				return nil, err
+			}
+		}
 		s.receiptsEnabled = s.hasTable("message_receipts")
 		return s, nil
 	}
@@ -74,7 +96,7 @@ func open(path string, readOnly bool) (*DB, error) {
 		return nil, err
 	}
 	s.receiptsEnabled = s.hasTable("message_receipts")
-	if err := sqliteutil.ChmodFiles(path, 0o600); err != nil {
+	if err := sqliteutil.RestrictFiles(path); err != nil {
 		_ = db.Close()
 		return nil, err
 	}

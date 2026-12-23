@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 var ErrLIDMigrationPurgedMediaPending = errors.New("purged alias media must be removed before LID migration")
@@ -244,14 +245,12 @@ func (d *DB) LIDMigrationPurgedMedia(lidJID, pnJID string) ([]MessageLocalMedia,
 
 func migrateLIDChatToPN(tx *sql.Tx, lidJID, pnJID string) error {
 	if _, err := tx.Exec(`
-		INSERT INTO chats(jid, kind, name, last_message_ts, unread, unread_count)
+		INSERT INTO chats(jid, kind, name, last_message_ts)
 		SELECT
 			?,
 			CASE WHEN kind = '' OR kind = 'unknown' THEN 'dm' ELSE kind END,
 			name,
-			last_message_ts,
-			CASE WHEN COALESCE(unread, 0) != 0 THEN 1 ELSE 0 END,
-			COALESCE(unread_count, 0)
+			last_message_ts
 		FROM chats
 		WHERE jid = ?
 		ON CONFLICT(jid) DO UPDATE SET
@@ -271,11 +270,34 @@ func migrateLIDChatToPN(tx *sql.Tx, lidJID, pnJID string) error {
 				THEN excluded.name
 				ELSE chats.name
 			END,
-			last_message_ts = max(COALESCE(chats.last_message_ts, 0), COALESCE(excluded.last_message_ts, 0)),
-			unread = CASE WHEN COALESCE(chats.unread, 0) != 0 OR COALESCE(excluded.unread, 0) != 0 THEN 1 ELSE 0 END,
-			unread_count = COALESCE(chats.unread_count, 0) + COALESCE(excluded.unread_count, 0)
+			last_message_ts = max(COALESCE(chats.last_message_ts, 0), COALESCE(excluded.last_message_ts, 0))
 	`, pnJID, lidJID); err != nil {
 		return fmt.Errorf("merge lid chat into pn chat: %w", err)
+	}
+
+	// Before copying messages, add only unread arrivals unique to the
+	// other alias and beyond the newest phone snapshot's coverage.
+	if _, err := tx.Exec(`
+		WITH newest AS MATERIALIZED (
+			SELECT * FROM chats WHERE jid IN (?1,?2)
+			ORDER BY history_count_ts DESC, history_count_order DESC LIMIT 1
+		), counts AS (
+			SELECT n.unread_count + CASE WHEN n.history_count_ts IS NULL THEN o.unread_count
+				ELSE MIN(o.unread_count, (SELECT COUNT(*) FROM messages m
+					WHERE m.chat_jid=o.jid AND m.counted_live!=0 AND `+receiptContent+`
+					AND m.ts>=COALESCE(n.history_seen_before,0)
+					AND NOT (m.ts=n.history_covered_ts AND EXISTS(SELECT 1 FROM json_each(n.history_covered_ids) WHERE value=m.msg_id))
+					AND NOT EXISTS(SELECT 1 FROM messages d WHERE d.chat_jid=n.jid AND d.msg_id=m.msg_id AND d.counted_live!=0)))
+				END AS total,
+				n.unread OR (o.unread AND (n.history_unread_ts IS NULL OR (o.history_marked_at,o.history_marked_order)>(n.history_unread_ts,n.history_unread_order)
+					OR (o.unread_count=0 AND o.history_marked_at IS NULL AND o.history_unread_ts IS NULL AND n.history_read_at IS NULL)
+					OR (o.history_unread_ts,o.history_unread_order)>(n.history_unread_ts,n.history_unread_order))) AS marked
+			FROM newest n JOIN chats o ON o.jid IN (?1,?2) AND o.jid!=n.jid
+		)
+		UPDATE chats SET unread_count=total, unread=total>0 OR COALESCE(marked,0)
+		FROM counts WHERE jid=?2
+	`, lidJID, pnJID); err != nil {
+		return fmt.Errorf("merge snapshot unread counts: %w", err)
 	}
 
 	if _, err := tx.Exec(`
@@ -354,7 +376,8 @@ func migrateLIDMessagesToPN(tx *sql.Tx, lidJID, pnJID string) error {
 			is_forwarded, forwarding_score, reaction_to_id, reaction_emoji,
 			media_type, media_caption, filename, mime_type, direct_path,
 			media_key, file_sha256, file_enc_sha256, file_length, local_path, downloaded_at,
-			revoked, deleted_for_me, deleted_at, deletion_reason, payload_purged_at, edited, edited_ts, buttons
+			revoked, deleted_for_me, deleted_at, deletion_reason, payload_purged_at, edited, edited_ts, buttons,
+			poll_retries, awaiting_original, original_rowid, counted_live
 		)
 		SELECT
 			?,
@@ -391,13 +414,21 @@ func migrateLIDMessagesToPN(tx *sql.Tx, lidJID, pnJID string) error {
 			payload_purged_at,
 			edited,
 			edited_ts,
-			buttons
+			buttons,
+			poll_retries,
+			awaiting_original,
+			COALESCE(original_rowid, rowid),
+			counted_live
 		FROM messages AS source
 		WHERE chat_jid = ?
 			AND (source.payload_purged_at IS NOT NULL OR NOT EXISTS (
 				SELECT 1 FROM message_payload_purges p WHERE p.chat_jid = ? AND p.msg_id = source.msg_id
 			))
 		ON CONFLICT(chat_jid, msg_id) DO UPDATE SET
+			original_rowid = min(COALESCE(messages.original_rowid,messages.rowid), excluded.original_rowid),
+			counted_live = messages.counted_live OR excluded.counted_live,
+			poll_retries = messages.poll_retries | excluded.poll_retries,
+			awaiting_original = min(messages.awaiting_original, excluded.awaiting_original),
 			chat_name = COALESCE(NULLIF(messages.chat_name, ''), excluded.chat_name),
 			sender_jid = COALESCE(NULLIF(messages.sender_jid, ''), excluded.sender_jid),
 			sender_name = COALESCE(NULLIF(messages.sender_name, ''), excluded.sender_name),
@@ -487,6 +518,9 @@ func migrateLIDMessagesToPN(tx *sql.Tx, lidJID, pnJID string) error {
 	if err := migrateMentionIdentity(tx, lidJID, pnJID, selectedMentions); err != nil {
 		return err
 	}
+	if err := migrateLIDReplayState(tx, lidJID, pnJID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM messages WHERE chat_jid = ?`, lidJID); err != nil {
 		return fmt.Errorf("delete migrated lid messages: %w", err)
 	}
@@ -495,6 +529,100 @@ func migrateLIDMessagesToPN(tx *sql.Tx, lidJID, pnJID string) error {
 	}
 	if _, err := tx.Exec(`DELETE FROM message_local_media_aliases WHERE chat_jid = ?`, lidJID); err != nil {
 		return fmt.Errorf("delete migrated lid message media aliases: %w", err)
+	}
+	return nil
+}
+
+// The read boundary refers to original row IDs so messages from the two
+// aliases keep their relative order even when copied in the same second.
+func migrateLIDReplayState(tx *sql.Tx, lid, pn string) error {
+	_, err := tx.Exec(`
+		WITH aliases AS MATERIALIZED (SELECT * FROM chats WHERE jid IN (?1,?2)),
+		latest AS (
+			SELECT MAX(read_through_ts) AS through_ts, MAX(history_unread_ts) AS snapshot_ts,
+				MAX(history_read_at) AS read_at, MAX(history_marked_at) AS marked_at,
+				MAX(history_count_ts) AS count_ts, MAX(history_seen_before) AS seen_before FROM aliases
+		)
+		UPDATE chats SET
+			pending_read_ids=(SELECT json_group_object(key,json(value)) FROM (
+				SELECT key,value,ROW_NUMBER() OVER (PARTITION BY key ORDER BY value->>0 DESC,value->>1) AS rank
+				FROM aliases, json_each(pending_read_ids)) WHERE rank=1),
+			history_cleared_at=(SELECT MAX(history_cleared_at) FROM aliases),
+			history_marked_order=(SELECT MAX(history_marked_order) FROM aliases WHERE history_marked_at=marked_at),
+			read_through_ts=through_ts,
+			read_through_rowid=(
+				SELECT MAX(COALESCE(dst.original_rowid,dst.rowid,a.read_through_rowid))
+				FROM aliases a LEFT JOIN messages src ON src.rowid=a.read_through_rowid AND src.chat_jid=a.jid
+				LEFT JOIN messages dst ON dst.chat_jid=?2 AND dst.msg_id=src.msg_id
+				WHERE a.read_through_ts=through_ts),
+			history_read_at=read_at, history_marked_at=marked_at, history_seen_before=seen_before,
+			history_read_order=(SELECT MAX(history_read_order) FROM aliases WHERE history_read_at=read_at),
+			history_covered_ts=(SELECT history_covered_ts FROM aliases WHERE history_count_ts=count_ts ORDER BY history_count_order DESC LIMIT 1),
+			history_covered_ids=(SELECT history_covered_ids FROM aliases WHERE history_count_ts=count_ts ORDER BY history_count_order DESC LIMIT 1),
+			history_reported_count=(SELECT history_reported_count FROM aliases WHERE history_count_ts=count_ts ORDER BY history_count_order DESC LIMIT 1),
+			history_count_order=(SELECT MAX(history_count_order) FROM aliases WHERE history_count_ts=count_ts),
+			history_unread_order=(SELECT MAX(history_unread_order) FROM aliases WHERE history_unread_ts=snapshot_ts),
+			history_unread_ts=snapshot_ts, history_count_ts=count_ts,
+			history_unread_ids=(SELECT json_group_array(DISTINCT value) FROM aliases, json_each(history_unread_ids)
+				WHERE history_unread_ts=snapshot_ts OR history_count_ts=count_ts)
+		FROM latest WHERE jid=?2 AND EXISTS(SELECT 1 FROM aliases WHERE jid=?1)
+	`, lid, pn)
+	if err != nil {
+		return fmt.Errorf("merge chat replay state: %w", err)
+	}
+	// The two counts were added before their read positions were merged.
+	// A newer phone snapshot can include messages still absent locally.
+	_, err = tx.Exec(`
+		WITH remaining AS (SELECT COUNT(*) AS n FROM messages JOIN chats ON jid=chat_jid
+			WHERE `+receiptAnchor+` AND (ts > read_through_ts OR
+				(ts = read_through_ts AND COALESCE(original_rowid,messages.rowid) > COALESCE(read_through_rowid,0))))
+		UPDATE chats SET unread_count=MIN(unread_count,n),
+			unread=(n>0 OR COALESCE((history_marked_at,history_marked_order)>(history_read_at,history_read_order),0)
+				OR COALESCE((history_unread_ts,history_unread_order)>(history_read_at,history_read_order)
+					AND history_unread_order IS NOT history_count_order,0))
+		FROM remaining WHERE jid=? AND unread_count>0 AND read_through_ts>0
+			AND (history_read_at,COALESCE(history_read_order,0))>=(COALESCE(history_count_ts,0),COALESCE(history_count_order,0))
+			AND ((history_covered_ts>0 AND read_through_ts>=history_covered_ts)
+				OR ((history_count_ts IS NULL OR json_array_length(history_covered_ids)>0)
+					AND unread_count<=(SELECT COUNT(*) FROM messages WHERE `+receiptAnchor+`)))
+			AND EXISTS(SELECT 1 FROM chats WHERE jid=?)
+	`, pn, pn, pn, lid)
+	if err != nil {
+		return fmt.Errorf("reconcile merged read boundary: %w", err)
+	}
+	// A receipt under one alias may already have its message under the other.
+	rows, err := tx.Query(`SELECT msg_id,ts,p.value->>0,p.value->>1 FROM chats c, json_each(c.pending_read_ids) p
+		JOIN messages ON chat_jid=c.jid AND msg_id=p.key WHERE c.jid=? AND `+resolvedReadAnchor, pn)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type anchor struct {
+		id            string
+		ts, at, order int64
+	}
+	var pending []anchor
+	for rows.Next() {
+		var a anchor
+		if err := rows.Scan(&a.id, &a.ts, &a.at, &a.order); err != nil {
+			return err
+		}
+		pending = append(pending, a)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, a := range pending {
+		// This row already existed when we merged. Retain its ordering
+		// relative to other messages from the same second.
+		if err := clearChatUnreadThrough(tx, pn, fromUnix(a.ts), []string{a.id}, true, time.UnixMilli(a.at), a.id, a.order); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE chats SET pending_read_ids=(
+			SELECT json_group_object(key,json(value)) FROM json_each(pending_read_ids) WHERE key!=?)
+			WHERE jid=?`, a.id, pn); err != nil {
+			return err
+		}
 	}
 	return nil
 }

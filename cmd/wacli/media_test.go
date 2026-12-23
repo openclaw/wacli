@@ -64,7 +64,7 @@ func TestMediaRetryRejectsInvalidOptionsBeforeStoreAccess(t *testing.T) {
 		args []string
 		want string
 	}{
-		{name: "limit", args: []string{"--limit", "-1"}, want: "--limit must be >= 0"},
+		{name: "limit", args: []string{"--limit=-1"}, want: "--limit must be >= 0"},
 		{name: "batch", args: []string{"--batch", "0"}, want: "--batch must be > 0"},
 		{name: "wait", args: []string{"--wait", "0"}, want: "--wait must be > 0"},
 		{name: "before", args: []string{"--before", "01-02-2026"}, want: "--before must be YYYY-MM-DD"},
@@ -176,7 +176,7 @@ func TestMediaDownloadCommandExposesMaxSizeFlag(t *testing.T) {
 
 func TestMediaDownloadCommandRejectsInvalidCapBeforeStore(t *testing.T) {
 	for _, cap := range []string{"0", "-1", "2049", "17592186044516", "9223372036854775807"} {
-		err := execute([]string{"--store", t.TempDir(), "--read-only", "media", "download", "--chat", "chat@s.whatsapp.net", "--id", "mid", "--output", t.TempDir(), "--max-size-mb", cap})
+		err := execute([]string{"--store", t.TempDir(), "--read-only", "media", "download", "--chat", "chat@s.whatsapp.net", "--id", "mid", "--output", t.TempDir(), "--max-size-mb=" + cap})
 		if err == nil || !strings.Contains(err.Error(), "--max-size-mb") {
 			t.Fatalf("cap %s: expected cap validation before store access, got %v", cap, err)
 		}

@@ -55,16 +55,26 @@ func likeContains(s string) string {
 	return "%" + escapeLIKE(s) + "%"
 }
 
+// Only labels and links are searchable, never IDs or serialized JSON keys.
+// The leading space separates the first label from the indexed display text.
+func buttonSearchText(column string) string {
+	return `CASE WHEN json_valid(` + column + `) THEN COALESCE((
+		SELECT group_concat(' ' || COALESCE(b.value->>'display_text','') || ' ' || COALESCE(b.value->>'url',''), '')
+		FROM json_each(` + column + `) b WHERE b.type='object'
+	), '') ELSE '' END`
+}
+
 func (d *DB) searchLIKE(p SearchMessagesParams) ([]Message, error) {
 	query := `
 		SELECT ` + d.messageSelectColumns("") + `
 		FROM messages m
 		LEFT JOIN chats c ON c.jid = m.chat_jid
 		LEFT JOIN starred s ON s.chat_jid = m.chat_jid AND s.msg_id = m.msg_id
-	WHERE m.deleted_at IS NULL AND (LOWER(m.text) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.display_text) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.media_caption) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.filename) LIKE LOWER(?) ESCAPE '\' OR LOWER(COALESCE(m.chat_name,'')) LIKE LOWER(?) ESCAPE '\' OR LOWER(COALESCE(m.sender_name,'')) LIKE LOWER(?) ESCAPE '\' OR LOWER(COALESCE(c.name,'')) LIKE LOWER(?) ESCAPE '\')`
+	WHERE m.deleted_at IS NULL AND (LOWER(m.text) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.display_text) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.media_caption) LIKE LOWER(?) ESCAPE '\' OR LOWER(m.filename) LIKE LOWER(?) ESCAPE '\' OR LOWER(COALESCE(m.chat_name,'')) LIKE LOWER(?) ESCAPE '\' OR LOWER(COALESCE(m.sender_name,'')) LIKE LOWER(?) ESCAPE '\' OR LOWER(COALESCE(c.name,'')) LIKE LOWER(?) ESCAPE '\'
+		OR (m.buttons IS NOT NULL AND LOWER(` + buttonSearchText("m.buttons") + `) LIKE LOWER(?) ESCAPE '\'))`
 	// Escape wildcards before wrapping in % so user input is literal (#56).
 	needle := likeContains(p.Query)
-	args := []any{needle, needle, needle, needle, needle, needle, needle}
+	args := []any{needle, needle, needle, needle, needle, needle, needle, needle}
 	query, args = applyMessageFilters(query, args, p)
 	if p.key != nil {
 		query += ` AND (m.ts<? OR (m.ts=? AND m.rowid<?))`

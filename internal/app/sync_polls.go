@@ -3,7 +3,9 @@ package app
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -19,72 +21,44 @@ import (
 
 // handlePollSideEffects writes Poll / PollVote rows after the underlying
 // message has been persisted to the messages table.
-func (a *App) handlePollSideEffects(ctx context.Context, pm wa.ParsedMessage, evt *events.Message) {
+func (a *App) handlePollSideEffects(ctx context.Context, pm wa.ParsedMessage, evt *events.Message, opts messageStoreOptions) bool {
+	ok := true
 	if pm.Poll != nil {
-		a.upsertPollFromParsed(ctx, pm)
+		ok = a.upsertPollFromParsed(ctx, pm, evt, opts.localOnly)
 	}
 	if pm.PollAdd != nil && evt != nil {
-		a.handlePollAddOption(ctx, pm, evt)
+		ok = a.handlePollAddOption(ctx, pm, evt, opts) && ok
 	}
 	if pm.PollVote != nil && evt != nil {
-		a.handlePollVote(ctx, pm, evt)
+		ok = a.handlePollVote(ctx, pm, evt, opts) && ok
 	}
+	return ok
 }
 
-// handleHistoryPollSideEffects mirrors handlePollSideEffects for messages
-// arriving via HistorySync, where we have a *waProto.WebMessageInfo rather
-// than an events.Message. Vote decryption requires an events.Message-shaped
-// input, which we reconstruct via ParseWebMessage.
-func (a *App) handleHistoryPollSideEffects(ctx context.Context, pm wa.ParsedMessage, evt *events.Message, hist *waProto.WebMessageInfo) {
+func (a *App) handleHistoryPollSideEffects(ctx context.Context, item historyPollSideEffect) bool {
+	pm, evt, hist := item.pm, item.evt, item.hist
 	if evt == nil {
 		if normalized, parsed, ok := a.normalizeHistoryPollMessage(pm, hist); ok {
 			pm = normalized
 			evt = parsed
 		}
 	}
-	if pm.Poll != nil {
-		a.upsertPollFromParsed(ctx, pm)
-	}
-	if pm.PollAdd != nil {
-		if evt == nil && hist != nil {
-			parsed, err := a.wa.ParseWebMessage(pm.Chat, hist)
-			if err != nil {
-				a.emitWarning(
-					"poll_add_parse_failed",
-					fmt.Sprintf("warning: failed to parse history poll option %s: %v", pm.ID, err),
-					map[string]any{"message_id": pm.ID, "error": err.Error()},
-				)
-				return
+	if evt == nil && hist != nil && (pm.PollVote != nil || pm.PollAdd != nil) {
+		parsed, err := a.wa.ParseWebMessage(pm.Chat, hist)
+		if err != nil {
+			kind := "vote"
+			if pm.PollAdd != nil {
+				kind = "add"
 			}
-			evt = parsed
+			a.emitWarning("poll_"+kind+"_parse_failed", fmt.Sprintf("warning: failed to parse history poll %s %s: %v", kind, pm.ID, err), map[string]any{"message_id": pm.ID, "error": err.Error()})
+			return true
 		}
-		if evt != nil {
-			a.handlePollAddOption(ctx, pm, evt)
-		}
+		evt = parsed
 	}
-	if pm.PollVote != nil {
-		if evt == nil && hist != nil {
-			parsed, err := a.wa.ParseWebMessage(pm.Chat, hist)
-			if err != nil {
-				a.emitWarning(
-					"poll_vote_parse_failed",
-					fmt.Sprintf("warning: failed to parse history poll vote %s: %v", pm.ID, err),
-					map[string]any{"message_id": pm.ID, "error": err.Error()},
-				)
-				return
-			}
-			evt = parsed
-		}
-		if evt == nil {
-			a.emitWarning(
-				"poll_vote_parse_failed",
-				fmt.Sprintf("warning: failed to parse history poll vote %s: missing history message", pm.ID),
-				map[string]any{"message_id": pm.ID, "error": "missing history message"},
-			)
-			return
-		}
-		a.handlePollVote(ctx, pm, evt)
+	if evt == nil && pm.PollVote != nil {
+		a.emitWarning("poll_vote_parse_failed", fmt.Sprintf("warning: failed to parse history poll vote %s: missing history message", pm.ID), map[string]any{"message_id": pm.ID, "error": "missing history message"})
 	}
+	return a.handlePollSideEffects(ctx, pm, evt, messageStoreOptions{historySync: true})
 }
 
 type historyPollSideEffect struct {
@@ -93,22 +67,24 @@ type historyPollSideEffect struct {
 	hist *waProto.WebMessageInfo
 }
 
-func (a *App) handleHistoryPollSideEffectsBatch(ctx context.Context, pending []historyPollSideEffect) {
+func (a *App) handleHistoryPollSideEffectsBatch(ctx context.Context, pending []historyPollSideEffect) bool {
+	complete := true
 	for _, item := range pending {
 		if item.pm.Poll != nil {
-			a.handleHistoryPollSideEffects(ctx, item.pm, item.evt, item.hist)
+			complete = a.handleHistoryPollSideEffects(ctx, item) && complete
 		}
 	}
 	for _, item := range pending {
 		if item.pm.Poll == nil && item.pm.PollAdd != nil {
-			a.handleHistoryPollSideEffects(ctx, item.pm, item.evt, item.hist)
+			complete = a.handleHistoryPollSideEffects(ctx, item) && complete
 		}
 	}
 	for _, item := range pending {
 		if item.pm.Poll == nil && item.pm.PollAdd == nil && item.pm.PollVote != nil {
-			a.handleHistoryPollSideEffects(ctx, item.pm, item.evt, item.hist)
+			complete = a.handleHistoryPollSideEffects(ctx, item) && complete
 		}
 	}
+	return complete
 }
 
 func (a *App) normalizeHistoryPollMessage(pm wa.ParsedMessage, hist *waProto.WebMessageInfo) (wa.ParsedMessage, *events.Message, bool) {
@@ -153,9 +129,32 @@ func historyPollNeedsEventParse(pm wa.ParsedMessage, hist *waProto.WebMessageInf
 		msg.GetViewOnceMessageV2Extension().GetMessage() != nil
 }
 
-func (a *App) handlePollAddOption(ctx context.Context, pm wa.ParsedMessage, evt *events.Message) {
+// Missing secrets can arrive later. The pinned SDK only wraps database
+// lookup errors with context, without a separate sentinel for that case.
+func secretLookupFailed(err error) bool {
+	return strings.Contains(err.Error(), "failed to get original message secret key:")
+}
+
+func (a *App) pollRetryExhausted(ctx context.Context, pm wa.ParsedMessage, reason store.PollRetry) bool {
+	chat := canonicalJIDString(a.canonicalStoreJID(ctx, pm.Chat))
+	retry, err := a.messageDB(ctx).ClaimPollRetry(chat, pm.ID, reason)
+	if err != nil {
+		a.emitStoreFailed(pm.ID, chat, err)
+		return false
+	}
+	return !retry
+}
+
+func (a *App) pollDecryptHandled(ctx context.Context, pm wa.ParsedMessage, err error) bool {
+	if errors.Is(err, whatsmeow.ErrOriginalMessageSecretNotFound) {
+		return a.pollRetryExhausted(ctx, pm, store.RetryMissingPollSecret)
+	}
+	return !secretLookupFailed(err)
+}
+
+func (a *App) handlePollAddOption(ctx context.Context, pm wa.ParsedMessage, evt *events.Message, opts messageStoreOptions) bool {
 	if a.db == nil || pm.PollAdd == nil {
-		return
+		return true
 	}
 	add := pm.PollAdd
 	if strings.TrimSpace(add.Option) == "" && evt != nil && evt.Message.GetSecretEncryptedMessage() != nil {
@@ -166,7 +165,7 @@ func (a *App) handlePollAddOption(ctx context.Context, pm wa.ParsedMessage, evt 
 				fmt.Sprintf("warning: failed to decrypt poll option %s: %v", pm.ID, err),
 				map[string]any{"message_id": pm.ID, "error": err.Error()},
 			)
-			return
+			return a.pollDecryptHandled(ctx, pm, err)
 		}
 		parsed := wa.ParseLiveMessage(&events.Message{Info: evt.Info, Message: decrypted})
 		if parsed.PollAdd != nil {
@@ -175,7 +174,7 @@ func (a *App) handlePollAddOption(ctx context.Context, pm wa.ParsedMessage, evt 
 	}
 	option := strings.TrimSpace(add.Option)
 	if option == "" {
-		return
+		return true
 	}
 	chatJID, pollMsgID, err := resolvePollKey(pm.Chat, add.PollChatJID, add.PollMessageID)
 	if err != nil {
@@ -184,7 +183,7 @@ func (a *App) handlePollAddOption(ctx context.Context, pm wa.ParsedMessage, evt 
 			fmt.Sprintf("warning: poll option %s has invalid key: %v", pm.ID, err),
 			map[string]any{"message_id": pm.ID, "error": err.Error()},
 		)
-		return
+		return true
 	}
 	poll, err := a.referencedPoll(chatJID, pollMsgID)
 	if err != nil {
@@ -193,40 +192,67 @@ func (a *App) handlePollAddOption(ctx context.Context, pm wa.ParsedMessage, evt 
 			fmt.Sprintf("warning: poll option %s references unknown poll %s/%s: %v", pm.ID, chatJID, pollMsgID, err),
 			map[string]any{"message_id": pm.ID, "poll_chat_jid": chatJID, "poll_msg_id": pollMsgID, "error": err.Error()},
 		)
-		return
+		// A history page can start after the poll was created. A failed
+		// creation in this page already prevents confirming the chunk.
+		return errors.Is(err, sql.ErrNoRows) && (opts.historySync || a.pollRetryExhausted(ctx, pm, store.RetryMissingPoll))
 	}
 	if slices.Contains(poll.Options, option) {
-		return
+		return true
 	}
 	poll.Options = append(poll.Options, option)
-	if err := a.db.UpsertPoll(poll); err != nil {
+	if err := a.messageDB(ctx).UpsertPoll(poll); err != nil {
 		a.emitWarning(
 			"poll_add_store_failed",
 			fmt.Sprintf("warning: failed to store poll option %s: %v", pm.ID, err),
 			map[string]any{"message_id": pm.ID, "error": err.Error()},
 		)
+		return false
 	}
+	return true
 }
 
-func (a *App) upsertPollFromParsed(ctx context.Context, pm wa.ParsedMessage) {
+func (a *App) upsertPollFromParsed(ctx context.Context, pm wa.ParsedMessage, evt *events.Message, localOnly bool) bool {
 	if a.db == nil || pm.Poll == nil {
-		return
+		return true
 	}
 	chatJID := canonicalJIDString(a.canonicalStoreJID(ctx, pm.Chat))
 	if chatJID == "" {
-		return
+		return true
 	}
 	senderJID := strings.TrimSpace(pm.SenderJID)
 	if jid, err := types.ParseJID(senderJID); err == nil && pm.Chat.Server != types.GroupServer {
 		senderJID = canonicalJIDString(a.canonicalStoreJID(ctx, jid))
 	} else if err == nil && pm.FromMe && jid.Server == types.DefaultUserServer {
-		if info, infoErr := a.wa.GetGroupInfo(ctx, pm.Chat); infoErr == nil && info != nil && info.AddressingMode == types.AddressingModeLID {
-			if lid := a.wa.ResolvePNToLID(ctx, jid); !lid.IsEmpty() && lid.Server == types.HiddenUserServer {
+		var mode types.AddressingMode
+		if evt != nil {
+			mode = evt.Info.AddressingMode
+		}
+		if mode == "" && !localOnly {
+			if info, infoErr := a.wa.GetGroupInfo(ctx, pm.Chat); infoErr == nil && info != nil {
+				mode = info.AddressingMode
+			}
+		}
+		if mode == types.AddressingModeLID {
+			var lid types.JID
+			if evt != nil {
+				lid = evt.Info.SenderAlt
+			}
+			if lid.Server != types.HiddenUserServer {
+				if localOnly {
+					lid = a.wa.CachedPNToLID(ctx, jid)
+				} else {
+					lid = a.wa.ResolvePNToLID(ctx, jid)
+				}
+			}
+			if lid.Server != types.HiddenUserServer {
+				lid, _ = types.ParseJID(a.wa.LinkedLID())
+			}
+			if !lid.IsEmpty() && lid.Server == types.HiddenUserServer {
 				senderJID = canonicalJIDString(lid)
 			}
 		}
 	}
-	if err := a.db.UpsertPoll(store.Poll{
+	if err := a.messageDB(ctx).UpsertPoll(store.Poll{
 		ChatJID:         chatJID,
 		MsgID:           pm.ID,
 		SenderJID:       senderJID,
@@ -240,12 +266,14 @@ func (a *App) upsertPollFromParsed(ctx context.Context, pm wa.ParsedMessage) {
 			fmt.Sprintf("warning: failed to store poll %s: %v", pm.ID, err),
 			map[string]any{"message_id": pm.ID, "error": err.Error()},
 		)
+		return false
 	}
+	return true
 }
 
-func (a *App) handlePollVote(ctx context.Context, pm wa.ParsedMessage, evt *events.Message) {
+func (a *App) handlePollVote(ctx context.Context, pm wa.ParsedMessage, evt *events.Message, opts messageStoreOptions) bool {
 	if a.db == nil || pm.PollVote == nil || evt == nil {
-		return
+		return true
 	}
 	chatJID, pollMsgID, err := resolvePollKey(pm.Chat, pm.PollVote.PollChatJID, pm.PollVote.PollMessageID)
 	if err != nil {
@@ -254,7 +282,7 @@ func (a *App) handlePollVote(ctx context.Context, pm wa.ParsedMessage, evt *even
 			fmt.Sprintf("warning: poll vote %s has invalid key: %v", pm.ID, err),
 			map[string]any{"message_id": pm.ID, "error": err.Error()},
 		)
-		return
+		return true
 	}
 
 	poll, err := a.referencedPoll(chatJID, pollMsgID)
@@ -269,7 +297,7 @@ func (a *App) handlePollVote(ctx context.Context, pm wa.ParsedMessage, evt *even
 				"error":         err.Error(),
 			},
 		)
-		return
+		return errors.Is(err, sql.ErrNoRows) && (opts.historySync || a.pollRetryExhausted(ctx, pm, store.RetryMissingPoll))
 	}
 
 	decrypted, err := a.wa.DecryptPollVote(ctx, evt)
@@ -279,7 +307,7 @@ func (a *App) handlePollVote(ctx context.Context, pm wa.ParsedMessage, evt *even
 			fmt.Sprintf("warning: failed to decrypt poll vote %s: %v", pm.ID, err),
 			map[string]any{"message_id": pm.ID, "error": err.Error()},
 		)
-		return
+		return a.pollDecryptHandled(ctx, pm, err)
 	}
 
 	selectedHashes := decrypted.GetSelectedOptions()
@@ -298,12 +326,12 @@ func (a *App) handlePollVote(ctx context.Context, pm wa.ParsedMessage, evt *even
 			fmt.Sprintf("warning: poll vote %s has no voter JID", pm.ID),
 			map[string]any{"message_id": pm.ID},
 		)
-		return
+		return true
 	}
 
 	votedAt := pollVoteTimestamp(pm)
 	// Retain empty selections so older replay cannot undo a retraction.
-	if err := a.db.UpsertPollVote(store.PollVote{
+	if err := a.messageDB(ctx).UpsertPollVote(store.PollVote{
 		ChatJID:       poll.ChatJID,
 		PollMsgID:     pollMsgID,
 		VoterJID:      voterJID,
@@ -317,7 +345,9 @@ func (a *App) handlePollVote(ctx context.Context, pm wa.ParsedMessage, evt *even
 			fmt.Sprintf("warning: failed to store poll vote %s: %v", pm.ID, err),
 			map[string]any{"message_id": pm.ID, "error": err.Error()},
 		)
+		return false
 	}
+	return true
 }
 
 func pollVoteTimestamp(pm wa.ParsedMessage) time.Time {
@@ -328,13 +358,11 @@ func pollVoteTimestamp(pm wa.ParsedMessage) time.Time {
 }
 
 // WhatsApp can reference a self-poll under its LID after it was stored
-// under the phone JID. Keep the original lookup error if neither key works.
+// under the phone JID.
 func (a *App) referencedPoll(chat, id string) (store.Poll, error) {
 	poll, err := a.db.GetPoll(chat, id)
-	if err != nil {
-		if alt, altErr := a.db.FindPollByMsgID(id); altErr == nil {
-			return alt, nil
-		}
+	if errors.Is(err, sql.ErrNoRows) {
+		return a.db.FindPollByMsgID(id)
 	}
 	return poll, err
 }

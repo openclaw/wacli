@@ -13,6 +13,7 @@ import (
 	waProto "go.mau.fi/whatsmeow/binary/proto"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
+	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
 )
@@ -73,7 +74,7 @@ func TestHistorySyncReportsTypeChunkAndProgress(t *testing.T) {
 		// The notification carries different values: they must come from the downloaded blob.
 		"notification": func(f *fakeWA, blob *waHistorySync.HistorySync) {
 			notif := &waE2E.HistorySyncNotification{SyncType: waE2E.HistorySyncType_NON_BLOCKING_DATA.Enum(), ChunkOrder: proto.Uint32(9), Progress: proto.Uint32(99)}
-			f.connectEvents = []any{&events.Message{Message: &waProto.Message{ProtocolMessage: &waProto.ProtocolMessage{HistorySyncNotification: notif}}}}
+			f.connectEvents = []any{&events.Message{Info: types.MessageInfo{MessageSource: types.MessageSource{IsFromMe: true}}, Message: &waProto.Message{ProtocolMessage: &waProto.ProtocolMessage{HistorySyncNotification: notif}}}}
 			f.downloadHistory = func(*waE2E.HistorySyncNotification) (*waHistorySync.HistorySync, error) { return blob, nil }
 		},
 	}

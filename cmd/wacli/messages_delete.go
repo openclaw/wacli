@@ -36,9 +36,6 @@ func newMessagesDeleteCmd(flags *rootFlags) *cobra.Command {
 			if deleteMedia && !forMe {
 				return fmt.Errorf("--delete-media requires --for-me")
 			}
-			if cmd.Flags().Changed("sender") && strings.TrimSpace(sender) == "" {
-				return fmt.Errorf("--sender requires a phone number or user JID")
-			}
 			if err := flags.requireWritable(); err != nil {
 				return err
 			}
@@ -169,9 +166,6 @@ func newMessagesRevokeCmd(flags *rootFlags) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if strings.TrimSpace(chat) == "" || strings.TrimSpace(id) == "" {
 				return fmt.Errorf("--chat and --id are required")
-			}
-			if cmd.Flags().Changed("sender") && strings.TrimSpace(sender) == "" {
-				return fmt.Errorf("--sender requires a phone number or user JID")
 			}
 			if err := flags.requireWritable(); err != nil {
 				return err

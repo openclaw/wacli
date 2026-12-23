@@ -66,7 +66,7 @@ their local participant snapshots.`,
 				}
 				label := "-"
 				if p.Label != nil {
-					label = *p.Label
+					label = sanitize(*p.Label)
 				}
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", p.UserJID, p.Role, label, updated)
 			}

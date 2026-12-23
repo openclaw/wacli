@@ -26,6 +26,11 @@ jobs:
           go-version-file: go.mod
       - name: Test Windows named-pipe delegation
         run: go test -count=1 ./internal/delegate
+      - name: Check Windows store access
+        env:
+          CGO_ENABLED: "1"
+          CGO_CFLAGS: -Wno-error=missing-braces
+        run: go test -count=1 -run '^TestWindowsStore' ./internal/fsutil
 
   test:
     runs-on: ubuntu-latest

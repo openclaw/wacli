@@ -41,6 +41,8 @@ After startup, `sync --follow` keeps ownership of the session and lock. Its loca
 
 `internal/app` routes live and history events through the message parser and persistence layer. Message upserts use `(chat_jid, msg_id)` identities so replay does not create duplicate messages. Status broadcasts have their own table. Location, poll, star, and call metadata have separate records where their query and update semantics require them.
 
+A single success-status handler is registered before connecting. Sync attaches its reporting, media and webhook policy to that handler. Standalone operations use the same storage path without those workers. Shutdown detaches the policy and waits for active callbacks. A late message reaching dispatch after detachment is refused. The SDK persists decrypted plaintext in `session.db` until successful handling, so redelivery can reuse it after the Signal session advances. This buffer can contain readable message data. Protect both databases.
+
 Follow mode handles connection loss and bounded reconnection. One-shot sync waits for idle and drains queued media on successful completion. Context cancellation bounds network operations; follow-mode shutdown can send final unavailable presence before closing its detached socket.
 
 App-state writes span whatsmeow's session state and the local mirror. Persisted recovery intents and ordered event persistence keep interrupted writes replayable; these are upgrade and crash-recovery contracts, not disposable compatibility shims.
@@ -51,7 +53,7 @@ History is best-effort: the primary phone decides what older messages are availa
 
 `internal/store/schema.sql` defines new-store tables. Ordered migrations preserve existing stores, including earlier identity, tombstone, and app-state layouts. Static queries are generated from `internal/store/sqlc/queries.sql` with `pnpm generate:sqlc`; edit those sources rather than generated `storedb` files. Dynamic search/filter queries remain in `internal/store`.
 
-FTS5 uses a separate `messages_fts` virtual table synchronized by insert, update, and delete triggers. It indexes message text, display text, captions, filenames, and chat/sender names. Tombstones remain addressable by direct message lookup but are excluded from ordinary list/search/export results and the search index. Builds without FTS5 retain the slower `LIKE` search fallback.
+FTS5 uses a separate `messages_fts` virtual table synchronized by insert, update, and delete triggers. It indexes message text, display text, captions, filenames, button labels and URLs, and chat/sender names. Tombstones remain addressable by direct message lookup but are excluded from ordinary list/search/export results and the search index. Builds without FTS5 retain the slower `LIKE` search fallback.
 
 The standard build enables `sqlite_fts5` and requires cgo. Both FTS and non-FTS test suites are required; neither path is expendable. See [installation](install.md) for build prerequisites.
 

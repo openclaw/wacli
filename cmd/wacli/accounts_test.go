@@ -99,7 +99,7 @@ func TestAccountsAddValidatesBeforeSaving(t *testing.T) {
 		{name: "whitespace", args: []string{"accounts", "add", " personal ", "--no-auth"}, want: "whitespace"},
 		{
 			name: "negative",
-			args: []string{"accounts", "add", "personal", "--history-days", "-1"},
+			args: []string{"accounts", "add", "personal", "--history-days=-1"},
 			want: "--history-days cannot be negative",
 		},
 		{

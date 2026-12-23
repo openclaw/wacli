@@ -35,7 +35,7 @@ func newMessagesEditsCmd(flags *rootFlags) *cobra.Command {
 		w := newTableWriter(os.Stdout)
 		fmt.Fprintln(w, "REVISION\tREPLACED AT\tTEXT\tCAPTION\tTRUNCATED")
 		for _, v := range versions {
-			fmt.Fprintf(w, "%d\t%d\t%s\t%s\t%t\n", v.ID, v.ReplacedAt, v.Text, v.MediaCaption, v.Truncated)
+			fmt.Fprintf(w, "%d\t%d\t%s\t%s\t%t\n", v.ID, v.ReplacedAt, sanitize(v.Text), sanitize(v.MediaCaption), v.Truncated)
 		}
 		return w.Flush()
 	}}

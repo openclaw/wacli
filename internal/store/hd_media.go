@@ -37,6 +37,9 @@ func attachMessageMetadata(db queryRows, messages []Message) error {
 	if err := attachMessageDiagnostics(db, messages); err != nil {
 		return err
 	}
+	if err := attachMessageLocations(db, messages); err != nil {
+		return err
+	}
 	if err := attachMessageMentions(db, messages); err != nil {
 		return err
 	}

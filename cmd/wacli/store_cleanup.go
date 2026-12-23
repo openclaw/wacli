@@ -72,7 +72,7 @@ Use --dry-run to preview what would be deleted.`,
 						name = c.JID
 					}
 					count, _ := a.DB().CountChatMessages(c.JID)
-					fmt.Fprintf(os.Stderr, "  - %s (%s, %d messages)\n", name, c.JID, count)
+					fmt.Fprintf(os.Stderr, "  - %s (%s, %d messages)\n", sanitize(name), sanitize(c.JID), count)
 				}
 				fmt.Fprintln(os.Stderr, "\nRun without --dry-run to actually delete.")
 				return nil
@@ -105,7 +105,7 @@ Use --dry-run to preview what would be deleted.`,
 					if name == "" {
 						name = c.JID
 					}
-					fmt.Fprintf(os.Stderr, "Deleted %s (%d messages)\n", name, count)
+					fmt.Fprintf(os.Stderr, "Deleted %s (%d messages)\n", sanitize(name), count)
 				}
 			}
 

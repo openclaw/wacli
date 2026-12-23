@@ -7,11 +7,9 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/openclaw/wacli/internal/store"
-	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -71,16 +69,11 @@ func (a *App) BackfillHistory(ctx context.Context, opts BackfillOptions) (Backfi
 	if err := a.OpenWA(); err != nil {
 		return BackfillResult{}, err
 	}
-	a.wa.SetManualHistorySyncDownload(true)
-	defer a.wa.SetManualHistorySyncDownload(false)
 
 	beforeCount, _ := a.db.CountMessages()
 
 	var mu sync.Mutex
 	var waitCh chan onDemandResponse
-	var manualMessagesStored atomic.Int64
-	var manualLastEvent atomic.Int64
-	manualLastEvent.Store(nowUTC().UnixNano())
 	handleOnDemand := func(hs *events.HistorySync) {
 		if hs == nil || hs.Data == nil || hs.Data.GetSyncType() != waHistorySync.HistorySync_ON_DEMAND {
 			return
@@ -107,32 +100,6 @@ func (a *App) BackfillHistory(ctx context.Context, opts BackfillOptions) (Backfi
 			return
 		}
 	}
-	handlerID := a.wa.AddEventHandler(func(evt any) {
-		switch v := evt.(type) {
-		case *events.Message:
-			notif := historySyncNotificationFromMessage(v)
-			if notif == nil || notif.GetSyncType() != waE2E.HistorySyncType_ON_DEMAND {
-				return
-			}
-			data, err := a.wa.DownloadHistorySync(ctx, notif)
-			if err != nil {
-				a.emitWarning(
-					"on_demand_history_download_failed",
-					fmt.Sprintf("warning: failed to download on-demand history sync: %v", err),
-					map[string]any{"error": err.Error()},
-				)
-				return
-			}
-			if data.GetSyncType() != waHistorySync.HistorySync_ON_DEMAND {
-				return
-			}
-			hs := &events.HistorySync{Data: data}
-			a.handleHistorySync(ctx, SyncOptions{}, hs, &manualMessagesStored, &manualLastEvent, func(string, string) {})
-			handleOnDemand(hs)
-		}
-	})
-	defer a.wa.RemoveEventHandler(handlerID)
-
 	var requestsSent int
 	var responsesSeen int
 	errResponseTimeout := errors.New("timed out waiting for on-demand history sync response")

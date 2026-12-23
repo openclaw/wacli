@@ -50,10 +50,7 @@ func TestExplicitReadBoundaryPreservesNewerSameSecondMessages(t *testing.T) {
 			remaining := 1
 			arrival := func(id string) {
 				t.Helper()
-				if err := a.db.UpsertMessage(store.UpsertMessageParams{ChatJID: chat.String(), MsgID: id, SenderJID: chat.String(), Timestamp: at, Text: id}); err != nil {
-					t.Fatal(err)
-				}
-				if err := a.db.IncrementChatUnread(chat.String()); err != nil {
+				if err := a.db.UpsertMessage(store.UpsertMessageParams{ChatJID: chat.String(), MsgID: id, SenderJID: chat.String(), Timestamp: at, Text: id, IncrementUnread: true}); err != nil {
 					t.Fatal(err)
 				}
 				remaining++

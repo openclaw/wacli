@@ -20,7 +20,7 @@ const sessionRevokedFilename = "SESSION_REVOKED"
 // reported as authenticated if shutdown races the dependency's asynchronous
 // delete.
 func MarkSessionRevoked(storeDir, reason string) error {
-	if err := os.MkdirAll(storeDir, 0o700); err != nil {
+	if err := fsutil.EnsurePrivateDir(storeDir); err != nil {
 		return fmt.Errorf("create store directory: %w", err)
 	}
 	contents := fmt.Sprintf("reason=%s\nrecorded_at=%s\n", reason, nowUTC().Format(time.RFC3339))

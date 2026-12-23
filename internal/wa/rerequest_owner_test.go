@@ -121,6 +121,26 @@ func requirePrimaryAttempt(t *testing.T, log *phoneRequestLog) {
 	}
 }
 
+func TestSDKRefusalDefersSynchronousPrimaryRecovery(t *testing.T) {
+	c, log, failed := newPhoneRequestClient(t)
+	c.client.SynchronousAck = true
+	c.AddEventHandlerWithSuccessStatus(func(evt any) bool {
+		_, unreadable := evt.(*events.UndecryptableMessage)
+		return !unreadable
+	})
+	c.client.DangerousInternals().HandleEncryptedMessage(t.Context(), failedCipherNode("deferred", false))
+	select {
+	case <-failed:
+	default:
+		t.Fatal("expected a decryption failure")
+	}
+	select {
+	case <-log.attempts:
+		t.Fatal("SDK attempted inline recovery despite refusal")
+	default:
+	}
+}
+
 func TestSDKFailedDecryptionRequestsPrimary(t *testing.T) {
 	for _, group := range []bool{false, true} {
 		t.Run(fmt.Sprint(group), func(t *testing.T) {
@@ -254,5 +274,32 @@ func TestSDKPrimaryResponseDeliversNormalMessage(t *testing.T) {
 	c.client.DangerousInternals().HandleProtocolMessage(t.Context(), info, msg)
 	if len(received) != 1 || received[0].UnavailableRequestID != "synthetic-request" || received[0].Message.GetConversation() != "synthetic recovered text" {
 		t.Fatalf("recovered events=%+v", received)
+	}
+}
+
+func TestPhoneRecoveryIdleWaitEndsWithMatchingAck(t *testing.T) {
+	c := &Client{}
+	log := newWhatsmeowLogger("Client", "ERROR", nil)
+	log.onMessageAck = c.finishPhoneRecovery
+	sender := log.Sub("Send")
+	evt := &events.UndecryptableMessage{Info: types.MessageInfo{ID: "one"}}
+	c.observePhoneRecovery(evt)
+	sender.Debugf("%s", &waBinary.Node{Tag: "ack", Attrs: waBinary.Attrs{"class": "message", "id": "other"}})
+	if !c.PhoneRecoveryPending() {
+		t.Fatal("unrelated ack cleared recovery")
+	}
+	sender.Debugf("%s", &waBinary.Node{Tag: "ack", Attrs: waBinary.Attrs{"class": "message", "id": "one"}})
+	if c.PhoneRecoveryPending() {
+		t.Fatal("completed recovery delayed idle exit")
+	}
+	c.observePhoneRecovery(evt)
+	c.observePhoneRecovery(&events.OfflineSyncCompleted{})
+	if c.PhoneRecoveryPending() {
+		t.Fatal("offline completion did not release idle guard")
+	}
+	c.observePhoneRecovery(evt)
+	c.observePhoneRecovery(&events.Message{})
+	if c.PhoneRecoveryPending() {
+		t.Fatal("next live message did not release idle guard")
 	}
 }

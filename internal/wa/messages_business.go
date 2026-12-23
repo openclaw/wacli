@@ -8,6 +8,12 @@ import (
 )
 
 func extractBusinessText(m *waProto.Message, pm *ParsedMessage) {
+	switch {
+	case m.GetProductMessage() != nil:
+		pm.PartialPayload = "productMessage"
+	case m.GetOrderMessage() != nil:
+		pm.PartialPayload = "orderMessage"
+	}
 	if tmpl := m.GetTemplateMessage(); tmpl != nil {
 		if hydrated := hydratedTemplate(tmpl); hydrated != nil {
 			if pm.Text == "" {
@@ -52,6 +58,10 @@ func extractBusinessText(m *waProto.Message, pm *ParsedMessage) {
 			pm.Text = businessText(btn.GetText(), btn.GetContentText(), btn.GetFooterText())
 		}
 		for i, b := range btn.GetButtons() {
+			if b.GetNativeFlowInfo() != nil || b.GetType() == waProto.ButtonsMessage_Button_NATIVE_FLOW {
+				pm.PartialPayload = "nativeFlowButton"
+				continue
+			}
 			if bt := b.GetButtonText(); bt != nil {
 				dt := strings.TrimSpace(bt.GetDisplayText())
 				if dt != "" {
@@ -78,11 +88,19 @@ func extractBusinessText(m *waProto.Message, pm *ParsedMessage) {
 		appendNativeFlowButtons(pm, im)
 	}
 
-	if resp := m.GetInteractiveResponseMessage(); resp != nil && pm.Text == "" {
-		pm.Text = strings.TrimSpace(resp.GetBody().GetText())
+	if resp := m.GetInteractiveResponseMessage(); resp != nil {
+		if pm.Text == "" {
+			pm.Text = strings.TrimSpace(resp.GetBody().GetText())
+		}
+		if resp.GetNativeFlowResponseMessage() != nil {
+			pm.PartialPayload = "nativeFlowResponse"
+		}
 	}
 
 	if list := m.GetListMessage(); list != nil {
+		if list.GetProductListInfo() != nil || list.GetListType() == waProto.ListMessage_PRODUCT_LIST {
+			pm.PartialPayload = "productListInfo"
+		}
 		if pm.Text == "" {
 			pm.Text = businessText(list.GetTitle(), list.GetDescription(), "")
 		}
@@ -136,9 +154,23 @@ func hydratedButtonIndex(btn *waProto.HydratedTemplateButton, fallback int) int 
 }
 
 func appendNativeFlowButtons(pm *ParsedMessage, im *waProto.InteractiveMessage) {
+	switch {
+	case im.GetHeader().GetProductMessage() != nil:
+		pm.PartialPayload = "productMessage"
+	case im.GetShopStorefrontMessage() != nil:
+		pm.PartialPayload = "shopStorefrontMessage"
+	case im.GetCollectionMessage() != nil:
+		pm.PartialPayload = "collectionMessage"
+	case im.GetCarouselMessage() != nil:
+		pm.PartialPayload = "carouselMessage"
+	case im.GetNativeFlowMessage().GetMessageParamsJSON() != "":
+		pm.PartialPayload = "nativeFlowMessage"
+	}
 	for i, btn := range im.GetNativeFlowMessage().GetButtons() {
 		if b, ok := nativeFlowButton(btn, i+1); ok {
 			pm.Buttons = append(pm.Buttons, b)
+		} else {
+			pm.PartialPayload = "nativeFlowButton"
 		}
 	}
 }

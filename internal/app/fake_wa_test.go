@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/openclaw/wacli/internal/fsutil"
@@ -34,7 +35,9 @@ type fakeWA struct {
 	linkedLID     string
 
 	nextHandlerID uint32
-	handlers      map[uint32]func(any)
+	// handlers holds plain and success-status handlers in one map, so handler
+	// counts (leak checks) cover both. A plain handler always reports true.
+	handlers map[uint32]func(any) bool
 
 	connectEvents  []any
 	connectErrs    []error
@@ -66,7 +69,9 @@ type fakeWA struct {
 	getJoinedGroupsErr          error
 	getSubscribedNewslettersErr error
 	decryptedReaction           *waProto.ReactionMessage
+	decryptCommentFunc          func(*events.Message) (*waE2E.Message, error)
 	decryptReactionErr          error
+	decryptReactionPanic        string
 	sendPollCalls               []fakeSendPollCall
 	sendPollVoteCalls           []fakeSendPollVoteCall
 	decryptPollVoteFunc         func(evt *events.Message) (*waE2E.PollVoteMessage, error)
@@ -102,7 +107,8 @@ type fakeWA struct {
 	onReadReceipt           func(int) (types.ReceiptType, error)
 	readReceiptErr          error
 	readReceiptType         types.ReceiptType
-	manualHistorySyncCalls  []bool
+	historyReceipts         []types.MessageID
+	historyReceiptErr       error
 	appStateRecoveries      []string
 	appStateFetches         []fakeAppStateFetch
 	hasLocalAppState        bool
@@ -183,7 +189,7 @@ func newFakeWA() *fakeWA {
 	f := &fakeWA{
 		authed:          true,
 		autoReconnect:   true,
-		handlers:        map[uint32]func(any){},
+		handlers:        map[uint32]func(any) bool{},
 		contacts:        map[types.JID]types.ContactInfo{},
 		contactStoreErr: map[types.JID]error{},
 		groups:          map[types.JID]*types.GroupInfo{},
@@ -247,26 +253,38 @@ func (s *fakeContactStore) GetAllContacts(ctx context.Context) (map[types.JID]ty
 }
 
 func (f *fakeWA) emit(evt any) {
+	f.emitForAck(evt)
+}
+
+// emitForAck dispatches like whatsmeow: handlers run in registration order,
+// and the first one that returns false stops the dispatch and reports false,
+// which is when whatsmeow withholds the receipt.
+func (f *fakeWA) emitForAck(evt any) bool {
 	f.mu.Lock()
 	ids := make([]uint32, 0, len(f.handlers))
 	for id := range f.handlers {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
-	handlers := make([]func(any), 0, len(ids))
+	handlers := make([]func(any) bool, 0, len(ids))
 	for _, id := range ids {
 		handlers = append(handlers, f.handlers[id])
 	}
 	f.mu.Unlock()
 	for _, h := range handlers {
-		h(evt)
+		if !h(evt) {
+			return false
+		}
 	}
+	return true
 }
 
 func (f *fakeWA) Close()      { f.Disconnect() }
 func (f *fakeWA) Disconnect() { f.mu.Lock(); f.connected = false; f.mu.Unlock() }
 
-func (f *fakeWA) IsAuthed() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.authed }
+func (f *fakeWA) IsAuthed() bool             { f.mu.Lock(); defer f.mu.Unlock(); return f.authed }
+func (f *fakeWA) PhoneRecoveryPending() bool { return false }
+
 func (f *fakeWA) IsConnected() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -337,6 +355,13 @@ func (f *fakeWA) Connect(ctx context.Context, opts wa.ConnectOptions) error {
 }
 
 func (f *fakeWA) AddEventHandler(handler func(any)) uint32 {
+	return f.AddEventHandlerWithSuccessStatus(func(evt any) bool {
+		handler(evt)
+		return true
+	})
+}
+
+func (f *fakeWA) AddEventHandlerWithSuccessStatus(handler func(any) bool) uint32 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	id := f.nextHandlerID
@@ -388,6 +413,10 @@ func (f *fakeWA) ResolveLIDToPN(ctx context.Context, jid types.JID) types.JID {
 		return pn
 	}
 	return jid
+}
+
+func (f *fakeWA) CachedPNToLID(ctx context.Context, jid types.JID) types.JID {
+	return f.ResolvePNToLID(ctx, jid)
 }
 
 func (f *fakeWA) ResolvePNToLID(ctx context.Context, jid types.JID) types.JID {
@@ -755,7 +784,10 @@ func (f *fakeWA) DecryptPollVote(ctx context.Context, evt *events.Message) (*waE
 	return nil, fmt.Errorf("not supported")
 }
 
-func (f *fakeWA) DecryptComment(context.Context, *events.Message) (*waE2E.Message, error) {
+func (f *fakeWA) DecryptComment(_ context.Context, evt *events.Message) (*waE2E.Message, error) {
+	if f.decryptCommentFunc != nil {
+		return f.decryptCommentFunc(evt)
+	}
 	return nil, fmt.Errorf("no comment fixture")
 }
 
@@ -824,6 +856,9 @@ func (f *fakeWA) SubscribePresence(ctx context.Context, jid types.JID) error {
 }
 
 func (f *fakeWA) DecryptReaction(ctx context.Context, reaction *events.Message) (*waProto.ReactionMessage, error) {
+	if f.decryptReactionPanic != "" {
+		panic(f.decryptReactionPanic)
+	}
 	if f.decryptReactionErr != nil {
 		return nil, f.decryptReactionErr
 	}
@@ -833,10 +868,11 @@ func (f *fakeWA) DecryptReaction(ctx context.Context, reaction *events.Message) 
 	return nil, fmt.Errorf("not supported")
 }
 
-func (f *fakeWA) SetManualHistorySyncDownload(enabled bool) {
+func (f *fakeWA) SendHistorySyncReceipt(ctx context.Context, id types.MessageID) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.manualHistorySyncCalls = append(f.manualHistorySyncCalls, enabled)
+	f.historyReceipts = append(f.historyReceipts, id)
+	return f.historyReceiptErr
 }
 
 func (f *fakeWA) DownloadHistorySync(ctx context.Context, notif *waE2E.HistorySyncNotification) (*waHistorySync.HistorySync, error) {
@@ -1237,4 +1273,10 @@ func (f *fakeWA) LinkedLID() string {
 
 func (f *fakeWA) DownloadRetriedMediaToFile(ctx context.Context, directPath string, fileHash, mediaKey []byte, fileLength uint64, mediaType, targetPath string, maxSize int64) (int64, error) {
 	return f.DownloadMediaToFile(ctx, directPath, nil, fileHash, mediaKey, fileLength, mediaType, "", targetPath, maxSize)
+}
+
+// Direct event tests omit the connection lifecycle.
+func (a *App) addSyncEventHandler(ctx context.Context, opts SyncOptions, messagesStored, lastEvent *atomic.Int64, disconnected chan<- struct{}, loggedOut chan<- struct{}, staleReconnect chan<- staleReconnectRequest, enqueueMedia func(string, string), enqueueWebhook func(syncWebhookEvent), limits *syncStorageLimits, ps *syncPresence, mediaQ *mediaQueue) (uint32, *sync.Map) {
+	handler, recoveries := a.newSyncEventHandler(ctx, opts, messagesStored, lastEvent, disconnected, loggedOut, staleReconnect, enqueueMedia, enqueueWebhook, limits, ps, mediaQ)
+	return a.wa.AddEventHandlerWithSuccessStatus(handler), recoveries
 }

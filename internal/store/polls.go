@@ -11,6 +11,27 @@ import (
 	"github.com/openclaw/wacli/internal/store/storedb"
 )
 
+type PollRetry int
+
+const (
+	RetryMissingPoll PollRetry = 1 << iota
+	RetryMissingPollSecret
+)
+
+// ClaimPollRetry allows one redelivery per missing prerequisite, even
+// across process restarts. The base message was stored before this call.
+func (d *DB) ClaimPollRetry(chat, id string, reason PollRetry) (bool, error) {
+	result, err := d.sql.ExecContext(storeCtx(), `
+		UPDATE messages SET poll_retries = poll_retries | ?
+		WHERE chat_jid = ? AND msg_id = ? AND poll_retries & ? = 0
+	`, reason, chat, id, reason)
+	if err != nil {
+		return false, err
+	}
+	count, err := result.RowsAffected()
+	return count > 0, err
+}
+
 // Poll represents a stored PollCreationMessage.
 type Poll struct {
 	ChatJID         string

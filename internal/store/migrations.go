@@ -13,6 +13,8 @@ type migration struct {
 	up      func(*DB) error
 }
 
+const buttonSearchVersion = 50
+
 var schemaMigrations = []migration{
 	{version: 1, name: "core schema", up: migrateCoreSchema},
 	{version: 2, name: "messages display_text column", up: migrateMessagesDisplayText},
@@ -55,6 +57,64 @@ var schemaMigrations = []migration{
 	{version: 45, name: "bounded message edit history", up: migrateEditHistory},
 	{version: 46, name: "message arrival journal and send provenance", up: migrateArrivals},
 	{version: 47, name: "HD media parent links", up: migrateHDParents},
+	{version: 48, name: "message delivery replay state", up: migrateDeliveryState},
+	{version: 49, name: "separate archive snapshot boundaries", up: migrateChatAutoUnarchive},
+	{version: buttonSearchVersion, name: "search message button labels and URLs", up: migrateButtonSearch},
+}
+
+func migrateDeliveryState(d *DB) error {
+	messages, err := d.tableExists("messages")
+	if err != nil {
+		return err
+	}
+	if messages {
+		if err := d.addMissingColumns("messages",
+			schemaColumn{"poll_retries", `ALTER TABLE messages ADD COLUMN poll_retries INTEGER NOT NULL DEFAULT 0`},
+			schemaColumn{"awaiting_original", `ALTER TABLE messages ADD COLUMN awaiting_original INTEGER NOT NULL DEFAULT 0`},
+			schemaColumn{"original_rowid", `ALTER TABLE messages ADD COLUMN original_rowid INTEGER`},
+			schemaColumn{"counted_live", `ALTER TABLE messages ADD COLUMN counted_live INTEGER NOT NULL DEFAULT 0`},
+		); err != nil {
+			return err
+		}
+	}
+	if exists, err := d.tableExists("chats"); err != nil || !exists {
+		return err
+	}
+	if err := d.addMissingColumns("chats",
+		schemaColumn{"pending_read_ids", `ALTER TABLE chats ADD COLUMN pending_read_ids TEXT`},
+		schemaColumn{"read_through_ts", `ALTER TABLE chats ADD COLUMN read_through_ts INTEGER`},
+		schemaColumn{"read_through_rowid", `ALTER TABLE chats ADD COLUMN read_through_rowid INTEGER`},
+		schemaColumn{"history_read_at", `ALTER TABLE chats ADD COLUMN history_read_at INTEGER`},
+		schemaColumn{"history_cleared_at", `ALTER TABLE chats ADD COLUMN history_cleared_at INTEGER`},
+		schemaColumn{"history_read_order", `ALTER TABLE chats ADD COLUMN history_read_order INTEGER`},
+		schemaColumn{"history_marked_at", `ALTER TABLE chats ADD COLUMN history_marked_at INTEGER`},
+		schemaColumn{"history_marked_order", `ALTER TABLE chats ADD COLUMN history_marked_order INTEGER`},
+		schemaColumn{"history_covered_ts", `ALTER TABLE chats ADD COLUMN history_covered_ts INTEGER`},
+		schemaColumn{"history_covered_ids", `ALTER TABLE chats ADD COLUMN history_covered_ids TEXT`},
+		schemaColumn{"history_seen_before", `ALTER TABLE chats ADD COLUMN history_seen_before INTEGER`},
+		schemaColumn{"history_count_ts", `ALTER TABLE chats ADD COLUMN history_count_ts INTEGER`},
+		schemaColumn{"history_reported_count", `ALTER TABLE chats ADD COLUMN history_reported_count INTEGER`},
+		schemaColumn{"history_count_order", `ALTER TABLE chats ADD COLUMN history_count_order INTEGER`},
+		schemaColumn{"history_unread_order", `ALTER TABLE chats ADD COLUMN history_unread_order INTEGER`},
+		schemaColumn{"history_unread_ts", `ALTER TABLE chats ADD COLUMN history_unread_ts INTEGER`},
+		schemaColumn{"history_unread_ids", `ALTER TABLE chats ADD COLUMN history_unread_ids TEXT`},
+	); err != nil || !messages {
+		return err
+	}
+	// Legacy stores identify unread messages by the same eligible suffix
+	// used for read receipts. Preserve it across the first deferred sync.
+	_, err = d.sql.Exec(`
+		CREATE TABLE IF NOT EXISTS history_delivery_order (
+			notification_id TEXT PRIMARY KEY, first_seen INTEGER NOT NULL
+		);
+		WITH ranked AS (
+			SELECT m.rowid AS id, c.unread_count AS n,
+				ROW_NUMBER() OVER (PARTITION BY chat_jid ORDER BY ts DESC, m.rowid DESC) AS pos
+			FROM chats c JOIN messages m ON m.chat_jid=c.jid
+			WHERE c.unread_count>0 AND ` + receiptContent + `
+		)
+		UPDATE messages SET counted_live=1 WHERE rowid IN (SELECT id FROM ranked WHERE pos<=n)`)
+	return err
 }
 
 // Zero leaves legacy rows' existing timestamp as their freshness watermark.
@@ -453,6 +513,11 @@ func (d *DB) ensureSchema() error {
 		if applied[m.version] {
 			continue
 		}
+		// A build without FTS5 cannot upgrade an existing virtual table.
+		// Leave the migration pending for the next FTS-enabled writer.
+		if m.version == buttonSearchVersion && !d.detectMessagesFTS() {
+			continue
+		}
 		if err := m.up(d); err != nil {
 			return fmt.Errorf("apply migration %03d %s: %w", m.version, m.name, err)
 		}
@@ -800,36 +865,7 @@ func migrateMessagesFTS(d *DB) error {
 		}
 	}
 
-	if _, err := d.sql.Exec(`
-		DROP TRIGGER IF EXISTS messages_ai;
-		DROP TRIGGER IF EXISTS messages_ad;
-		DROP TRIGGER IF EXISTS messages_au;
-
-		CREATE TRIGGER messages_ai AFTER INSERT ON messages WHEN new.deleted_at IS NULL BEGIN
-			INSERT INTO messages_fts(rowid, text, media_caption, filename, chat_name, sender_name, display_text)
-			VALUES (new.rowid, COALESCE(new.text,''), COALESCE(new.media_caption,''), COALESCE(new.filename,''), COALESCE(new.chat_name,''), COALESCE(new.sender_name,''), COALESCE(new.display_text,''));
-		END;
-
-		CREATE TRIGGER messages_ad AFTER DELETE ON messages BEGIN
-			DELETE FROM messages_fts WHERE rowid = old.rowid;
-		END;
-
-		CREATE TRIGGER messages_au AFTER UPDATE ON messages
-		WHEN old.rowid IS NOT new.rowid
-			OR old.deleted_at IS NOT new.deleted_at
-			OR old.text IS NOT new.text
-			OR old.media_caption IS NOT new.media_caption
-			OR old.filename IS NOT new.filename
-			OR old.chat_name IS NOT new.chat_name
-			OR old.sender_name IS NOT new.sender_name
-			OR old.display_text IS NOT new.display_text
-		BEGIN
-			DELETE FROM messages_fts WHERE rowid = old.rowid;
-			INSERT INTO messages_fts(rowid, text, media_caption, filename, chat_name, sender_name, display_text)
-			SELECT new.rowid, COALESCE(new.text,''), COALESCE(new.media_caption,''), COALESCE(new.filename,''), COALESCE(new.chat_name,''), COALESCE(new.sender_name,''), COALESCE(new.display_text,'')
-			WHERE new.deleted_at IS NULL;
-		END;
-	`); err != nil {
+	if _, err := d.sql.Exec(messageFTSTriggers(false)); err != nil {
 		d.ftsEnabled = false
 		return nil
 	}
@@ -854,6 +890,67 @@ func migrateMessagesFTS(d *DB) error {
 
 	d.ftsEnabled = true
 	return nil
+}
+
+// Early migrations install triggers before the buttons column exists.
+func messageFTSTriggers(withButtons bool) string {
+	var extra, changed string
+	if withButtons {
+		extra = " || " + buttonSearchText("new.buttons")
+		changed = " OR old.buttons IS NOT new.buttons"
+	}
+	return `
+		DROP TRIGGER IF EXISTS messages_ai;
+		DROP TRIGGER IF EXISTS messages_ad;
+		DROP TRIGGER IF EXISTS messages_au;
+
+		CREATE TRIGGER messages_ai AFTER INSERT ON messages WHEN new.deleted_at IS NULL BEGIN
+			INSERT INTO messages_fts(rowid, text, media_caption, filename, chat_name, sender_name, display_text)
+			VALUES (new.rowid, COALESCE(new.text,''), COALESCE(new.media_caption,''), COALESCE(new.filename,''), COALESCE(new.chat_name,''), COALESCE(new.sender_name,''), COALESCE(new.display_text,'')` + extra + `);
+		END;
+
+		CREATE TRIGGER messages_ad AFTER DELETE ON messages BEGIN
+			DELETE FROM messages_fts WHERE rowid = old.rowid;
+		END;
+
+		CREATE TRIGGER messages_au AFTER UPDATE ON messages
+		WHEN old.rowid IS NOT new.rowid
+			OR old.deleted_at IS NOT new.deleted_at
+			OR old.text IS NOT new.text
+			OR old.media_caption IS NOT new.media_caption
+			OR old.filename IS NOT new.filename
+			OR old.chat_name IS NOT new.chat_name
+			OR old.sender_name IS NOT new.sender_name
+			OR old.display_text IS NOT new.display_text` + changed + `
+		BEGIN
+			DELETE FROM messages_fts WHERE rowid = old.rowid;
+			INSERT INTO messages_fts(rowid, text, media_caption, filename, chat_name, sender_name, display_text)
+			SELECT new.rowid, COALESCE(new.text,''), COALESCE(new.media_caption,''), COALESCE(new.filename,''), COALESCE(new.chat_name,''), COALESCE(new.sender_name,''), COALESCE(new.display_text,'')` + extra + `
+			WHERE new.deleted_at IS NULL;
+		END;
+	`
+}
+
+// Keep the existing FTS layout. Only rows with buttons need to be reindexed.
+// Never update the message rows themselves: that would emit journal entries.
+func migrateButtonSearch(d *DB) error {
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(messageFTSTriggers(true)); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE messages_fts SET display_text=COALESCE(m.display_text,'') || ` + buttonSearchText("m.buttons") + `
+		FROM messages m WHERE messages_fts.rowid=m.rowid AND m.buttons IS NOT NULL AND m.deleted_at IS NULL`); err != nil {
+		return err
+	}
+	// An archive without buttons has unchanged rankings and valid cursors.
+	if _, err := tx.Exec(`UPDATE retrieval_state SET revision=revision+1 WHERE id=1 AND changes()>0`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (d *DB) tableExists(table string) (bool, error) {

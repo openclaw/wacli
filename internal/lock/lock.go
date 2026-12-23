@@ -23,6 +23,9 @@ func Acquire(storeDir string) (*Lock, error) {
 		return nil, fmt.Errorf("create store dir: %w", err)
 	}
 	path := filepath.Join(storeDir, "LOCK")
+	if err := fsutil.RestrictFile(path); err != nil && !os.IsNotExist(err) {
+		return nil, fmt.Errorf("set lock permissions: %w", err)
+	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, fmt.Errorf("open lock file: %w", err)
