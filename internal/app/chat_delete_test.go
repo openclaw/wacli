@@ -99,6 +99,30 @@ func TestDeleteChatRefusesWhenTheStoreHoldsALaterMessage(t *testing.T) {
 	}
 }
 
+// A message that waited for this device and is stored as a standalone command
+// connects refuses the delete, although no sync ran.
+func TestDeleteChatRefusesWhenALaterMessageWasQueued(t *testing.T) {
+	a, f := newFakeSyncApp(t)
+	queued := ackTestMessage("queued")
+	chat := queued.Info.Chat
+	f.lids[types.JID{User: "200000000000067", Server: types.HiddenUserServer}] = chat
+	through := queued.Info.Timestamp.Add(-time.Minute)
+	storeChatMessage(t, a, chat, "seen", through, false)
+	f.connectEvents = []any{queued}
+	if err := a.Connect(t.Context(), false, nil); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+
+	_, err := a.DeleteChat(t.Context(), chat, through)
+	var refusal *ChatDeleteRefusal
+	if !errors.As(err, &refusal) || refusal.Code != ChatDeleteNewerMessages {
+		t.Fatalf("error = %v, want a %s refusal", err, ChatDeleteNewerMessages)
+	}
+	if calls := deleteChatCalls(f); len(calls) != 0 {
+		t.Fatalf("delete calls = %+v, want none", calls)
+	}
+}
+
 func TestDeleteChatRefusesAChatTheStoreDoesNotHold(t *testing.T) {
 	a, f := deleteChatTestApp(t)
 	chat := types.JID{User: "15550008888", Server: types.DefaultUserServer}
