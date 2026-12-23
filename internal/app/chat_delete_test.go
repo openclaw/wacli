@@ -257,6 +257,30 @@ func TestDeleteChatRefusesAPhoneNumberWithoutAKnownLID(t *testing.T) {
 	}
 }
 
+// With the mapping unreadable, the chat's rows under its phone number, a later
+// message among them, would go unseen.
+func TestDeleteChatStopsWhenTheChatsMappingCannotBeRead(t *testing.T) {
+	pn := types.JID{User: "15550001212", Server: types.DefaultUserServer}
+	lid := types.JID{User: "200000000000002", Server: types.HiddenUserServer}
+	for name, chat := range map[string]types.JID{"LID": lid, "phone number": pn} {
+		t.Run(name, func(t *testing.T) {
+			a, f := deleteChatTestApp(t)
+			f.lids[lid] = pn
+			through := time.Date(2026, 3, 4, 10, 0, 0, 0, time.UTC)
+			storeChatMessage(t, a, chat, "seen", through, false)
+			f.chatAliasErr = errors.New("session database is locked")
+
+			_, err := a.DeleteChat(context.Background(), chat, through)
+			if !errors.Is(err, f.chatAliasErr) {
+				t.Fatalf("error = %v, want the failed mapping read", err)
+			}
+			if calls := deleteChatCalls(f); len(calls) != 0 {
+				t.Fatalf("delete calls = %+v, want none", calls)
+			}
+		})
+	}
+}
+
 func TestDeleteChatReturnsWhatsAppsError(t *testing.T) {
 	a, f := deleteChatTestApp(t)
 	chat := types.JID{User: "15550003434", Server: types.DefaultUserServer}

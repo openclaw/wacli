@@ -65,10 +65,13 @@ func (a *App) DeleteChat(ctx context.Context, jid types.JID, through time.Time) 
 		return ChatDeleted{}, err
 	}
 	defer release()
-	target := a.wa.ResolvePNToLID(ctx, jid).ToNonAD()
+	jids, target, err := a.chatDeleteIdentity(ctx, jid)
+	if err != nil {
+		return ChatDeleted{}, err
+	}
 	// Read the store after the pre-write sync and the lookup, which may ask
 	// WhatsApp: as close to the send as it gets.
-	r, err := a.db.ChatDeleteRange(a.chatDeleteJIDs(ctx, jid), through)
+	r, err := a.db.ChatDeleteRange(jids, through)
 	if err != nil {
 		return ChatDeleted{}, fmt.Errorf("read chat %s for delete: %w", jid, err)
 	}
@@ -80,7 +83,7 @@ func (a *App) DeleteChat(ctx context.Context, jid types.JID, through time.Time) 
 			"%d stored message(s) in %s are later than %s, the newest at %s; nothing was deleted",
 			r.Newer, jid, through.UTC().Format(time.RFC3339), r.NewestAt.Format(time.RFC3339))}
 	}
-	if target.IsEmpty() || target.Server != types.HiddenUserServer {
+	if target.IsEmpty() {
 		// The primary phone names its chats by LID. Named by phone number, it
 		// deletes the messages before the last one but keeps that one.
 		return ChatDeleted{}, &ChatDeleteRefusal{Code: ChatDeleteLIDUnknown, Reason: fmt.Sprintf(
@@ -111,22 +114,27 @@ func (a *App) DeleteChat(ctx context.Context, jid types.JID, through time.Time) 
 	return deleted, nil
 }
 
-// chatDeleteJIDs is every JID the store may hold the chat under: the one asked
-// for and its phone-number and LID forms.
-func (a *App) chatDeleteJIDs(ctx context.Context, jid types.JID) []string {
-	pn := a.canonicalStoreJID(ctx, jid)
-	lid := a.wa.ResolvePNToLID(ctx, pn)
-	var jids []string
-	seen := map[string]bool{}
-	for _, j := range []types.JID{jid, pn, lid} {
-		if j.IsEmpty() || (j.Server != types.DefaultUserServer && j.Server != types.HiddenUserServer) {
-			continue
-		}
-		s := j.ToNonAD().String()
-		if !seen[s] {
-			seen[s] = true
-			jids = append(jids, s)
+// chatDeleteIdentity returns every JID the store may hold the chat under, the
+// one asked for and its phone-number or LID counterpart, and the LID that names
+// the chat to WhatsApp: empty when neither this store nor WhatsApp gives one.
+// A mapping that cannot be read is an error, as rows under the counterpart
+// would go unseen.
+func (a *App) chatDeleteIdentity(ctx context.Context, jid types.JID) ([]string, types.JID, error) {
+	alias, err := a.wa.LocalChatAlias(ctx, jid)
+	if err != nil {
+		return nil, types.EmptyJID, fmt.Errorf("look up the stored phone-number/LID mapping for %s: %w; nothing was deleted", jid, err)
+	}
+	if alias.IsEmpty() && jid.Server == types.DefaultUserServer {
+		if lid := a.wa.ResolvePNToLID(ctx, jid).ToNonAD(); lid.Server == types.HiddenUserServer {
+			alias = lid
 		}
 	}
-	return jids
+	jids := []string{jid.String()}
+	if !alias.IsEmpty() {
+		jids = append(jids, alias.String())
+	}
+	if jid.Server == types.HiddenUserServer {
+		return jids, jid, nil
+	}
+	return jids, alias, nil
 }

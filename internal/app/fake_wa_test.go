@@ -60,6 +60,7 @@ type fakeWA struct {
 	groups          map[types.JID]*types.GroupInfo
 	news            map[types.JID]*types.NewsletterMetadata
 	lids            map[types.JID]types.JID
+	chatAliasErr    error
 
 	groupInfoCalls int
 	groupInfoErr   error
@@ -417,6 +418,23 @@ func (f *fakeWA) ResolveLIDToPN(ctx context.Context, jid types.JID) types.JID {
 
 func (f *fakeWA) CachedPNToLID(ctx context.Context, jid types.JID) types.JID {
 	return f.ResolvePNToLID(ctx, jid)
+}
+
+func (f *fakeWA) LocalChatAlias(ctx context.Context, jid types.JID) (types.JID, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.chatAliasErr != nil {
+		return types.EmptyJID, f.chatAliasErr
+	}
+	for lid, pn := range f.lids {
+		switch jid.ToNonAD() {
+		case lid:
+			return pn, nil
+		case pn:
+			return lid, nil
+		}
+	}
+	return types.EmptyJID, nil
 }
 
 func (f *fakeWA) ResolvePNToLID(ctx context.Context, jid types.JID) types.JID {
