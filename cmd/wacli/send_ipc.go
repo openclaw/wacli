@@ -49,6 +49,7 @@ type sendDelegateRequest struct {
 	Mentions             []string `json:"mentions,omitempty"`
 	ReplyTo              string   `json:"reply_to,omitempty"`
 	ReplyToSender        string   `json:"reply_to_sender,omitempty"`
+	ReplyToChat          string   `json:"reply_to_chat,omitempty"`
 	NoPreview            bool     `json:"no_preview,omitempty"`
 	AllowSelf            bool     `json:"allow_self,omitempty"`
 	Ephemeral            bool     `json:"ephemeral,omitempty"`
@@ -447,7 +448,7 @@ func executeDelegatedSend(parent context.Context, a *app.App, req sendDelegateRe
 		}
 		result, err := executeExactMediaDownload(ctx, a, req.To, req.ID, req.RetryOnPhone, maxSize)
 		return sendDelegateResponse{OK: err == nil, Media: result}, err
-	case "text":
+	case "text", privateReplyTextKind:
 		return executeDelegatedText(ctx, a, req)
 	case "file", "voice", voiceMetadataKind:
 		return executeDelegatedFile(ctx, a, req)
@@ -657,7 +658,10 @@ func executeDelegatedEdit(ctx context.Context, a *app.App, req sendDelegateReque
 	return sendDelegateResponse{OK: true, Sent: true, To: chatJID.String(), ID: string(sentID), Target: msg.MsgID}, nil
 }
 
-func executeDelegatedText(ctx context.Context, a *app.App, req sendDelegateRequest) (sendDelegateResponse, error) {
+func executeDelegatedText(ctx context.Context, a delegatedFileApp, req sendDelegateRequest) (sendDelegateResponse, error) {
+	if err := validateDelegatedPrivateReply(req); err != nil {
+		return sendDelegateResponse{}, err
+	}
 	ephemeral := textEphemeralOptions{
 		Enabled:     req.Ephemeral,
 		Duration:    req.EphemeralDuration,
@@ -685,7 +689,7 @@ func executeDelegatedText(ctx context.Context, a *app.App, req sendDelegateReque
 	}
 	preview, previewWarning := fetchLinkPreview(ctx, req.Message, req.NoPreview)
 	var thumbnailWarning string
-	msgID, storeErr, err := sendTextWithHistory(ctx, a, reconnectForSend(a), toJID, req.Message, req.ReplyTo, req.ReplyToSender, preview, mentionedJIDs, ephemeral, textSendOptions{allowSelf: req.AllowSelf, warn: func(msg string) { thumbnailWarning = msg }})
+	msgID, storeErr, err := sendTextWithHistory(ctx, a, reconnectForSend(a), toJID, req.Message, req.ReplyTo, req.ReplyToSender, preview, mentionedJIDs, ephemeral, textSendOptions{allowSelf: req.AllowSelf, replyToChat: req.ReplyToChat, warn: func(msg string) { thumbnailWarning = msg }})
 	if err != nil {
 		return sendDelegateResponse{}, err
 	}

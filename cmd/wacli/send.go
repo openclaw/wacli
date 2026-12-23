@@ -47,6 +47,7 @@ func newSendTextCmd(flags *rootFlags) *cobra.Command {
 	var mentions []string
 	var replyTo string
 	var replyToSender string
+	var replyToChat string
 	var noPreview bool
 	var allowSelf bool
 	var ephemeral bool
@@ -63,6 +64,11 @@ func newSendTextCmd(flags *rootFlags) *cobra.Command {
 			}
 			if err := flags.requireWritable(); err != nil {
 				return err
+			}
+			if replyToChat != "" {
+				if _, err := parsePrivateReplySource(replyTo, replyToChat); err != nil {
+					return err
+				}
 			}
 			if messageEscapes {
 				decoded, err := decodeMessageEscapes(message)
@@ -86,13 +92,14 @@ func newSendTextCmd(flags *rootFlags) *cobra.Command {
 			a, lk, err := newApp(ctx, flags, true, false)
 			if err != nil {
 				return delegateSendAndPrint(ctx, flags, err, sendDelegateRequest{
-					Kind:                 "text",
+					Kind:                 textDelegateKind(replyToChat),
 					To:                   to,
 					Pick:                 pick,
 					Message:              message,
 					Mentions:             mentions,
 					ReplyTo:              replyTo,
 					ReplyToSender:        replyToSender,
+					ReplyToChat:          replyToChat,
 					NoPreview:            noPreview,
 					AllowSelf:            allowSelf,
 					Ephemeral:            ephemeralOpts.Enabled,
@@ -126,7 +133,7 @@ func newSendTextCmd(flags *rootFlags) *cobra.Command {
 			}
 
 			preview, previewWarning := fetchLinkPreview(ctx, message, noPreview)
-			msgID, storeErr, err := sendTextWithHistory(ctx, a, reconnectForSend(a), toJID, message, replyTo, replyToSender, preview, mentionedJIDs, ephemeralOpts, textSendOptions{allowSelf: allowSelf, warn: func(msg string) { warnSend(os.Stderr, msg) }})
+			msgID, storeErr, err := sendTextWithHistory(ctx, a, reconnectForSend(a), toJID, message, replyTo, replyToSender, preview, mentionedJIDs, ephemeralOpts, textSendOptions{allowSelf: allowSelf, replyToChat: replyToChat, warn: func(msg string) { warnSend(os.Stderr, msg) }})
 			if err != nil {
 				return err
 			}
@@ -154,6 +161,7 @@ func newSendTextCmd(flags *rootFlags) *cobra.Command {
 	cmd.Flags().StringArrayVar(&mentions, "mention", nil, "phone number or user JID to mention (repeatable)")
 	cmd.Flags().StringVar(&replyTo, "reply-to", "", "message ID to quote/reply to")
 	cmd.Flags().StringVar(&replyToSender, "reply-to-sender", "", "sender JID of the quoted message (required for unsynced group replies)")
+	cmd.Flags().StringVar(&replyToChat, "reply-to-chat", "", "group JID holding the --reply-to message, to reply privately to its author")
 	cmd.Flags().BoolVar(&noPreview, "no-preview", false, "disable automatic link previews for the first URL in text")
 	cmd.Flags().BoolVar(&allowSelf, "allow-self", false, "allow sending to the linked account itself (delivery is not guaranteed)")
 	cmd.Flags().BoolVar(&ephemeral, "ephemeral", false, "send with the disappearing-message timer for this chat")
@@ -265,6 +273,9 @@ type textEphemeralOptions struct {
 
 type textSendOptions struct {
 	allowSelf bool
+	// replyToChat is the source group of a private reply; empty quotes a
+	// message from the destination chat.
+	replyToChat string
 	// Capture the context constructed for the accepted native message. History
 	// must not reconstruct its participant from flags or a second store lookup.
 	replyContext **waProto.ContextInfo
@@ -294,7 +305,13 @@ func sendTextMessageWithSender(ctx context.Context, sender textMessageSender, db
 			return "", err
 		}
 	}
-	reply, err := buildReplyContextInfo(ctx, sender, db, to, replyTo, replyToSender)
+	var reply *waProto.ContextInfo
+	var err error
+	if options.replyToChat != "" {
+		reply, err = buildPrivateReplyContextInfo(ctx, sender, db, to, replyTo, replyToSender, options.replyToChat)
+	} else {
+		reply, err = buildReplyContextInfo(ctx, sender, db, to, replyTo, replyToSender)
+	}
 	if err != nil {
 		return "", err
 	}
