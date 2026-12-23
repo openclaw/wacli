@@ -57,6 +57,7 @@ func (m SyncPresenceMode) SendsAvailablePresence() bool {
 }
 
 type SyncOptions struct {
+	scheduled           *store.ScheduledPart
 	Mode                SyncMode
 	PresenceMode        SyncPresenceMode
 	AllowQR             bool
@@ -203,6 +204,7 @@ func (a *App) Sync(ctx context.Context, opts SyncOptions) (SyncResult, error) {
 	if err := a.migrateHistoricalLIDs(syncCtx); err != nil {
 		return SyncResult{MessagesStored: messagesStored.Load()}, err
 	}
+	handler(scheduledRecheck{})
 	if err := a.syncAppStateDeltas(syncCtx, appStateRecoveries, limits); err != nil {
 		limits.persistenceFailed.Store(true)
 	}
@@ -246,6 +248,10 @@ func (a *App) Sync(ctx context.Context, opts SyncOptions) (SyncResult, error) {
 		_, err = a.runSyncFollow(syncCtx, opts.MaxReconnect, opts.PresenceMode, &messagesStored, &connectionEpoch, disconnected, loggedOut, staleReconnect)
 	} else {
 		_, err = a.runSyncUntilIdle(syncCtx, opts.IdleExit, opts.MaxReconnect, opts.PresenceMode, &messagesStored, &lastEvent, disconnected, loggedOut)
+	}
+	if opts.Mode != SyncModeFollow && err == nil && limits.Err() == nil && syncCtx.Err() == nil {
+		// Offline replay can teach us a mapping after the startup check.
+		handler(scheduledRecheck{})
 	}
 	limitErr := limits.Err()
 	// Successful one-shot modes must finish queued downloads before cleanup
@@ -440,6 +446,7 @@ func (a *App) keepStoredChatName(pm wa.ParsedMessage, name string) string {
 }
 
 type messageStoreOptions struct {
+	scheduled                *store.ScheduledPart
 	incrementUnread          bool
 	localOnly                bool
 	historySync              bool
@@ -592,6 +599,7 @@ func (a *App) storeParsedMessage(ctx context.Context, pm wa.ParsedMessage, optio
 		historyDiagnostic = pm.UnhandledPayload
 	}
 	if err := db.UpsertMessage(store.UpsertMessageParams{
+		Scheduled:                options.scheduled,
 		HistoryDiagnostic:        historyDiagnostic,
 		IncrementUnread:          options.incrementUnread,
 		ResolvePendingRead:       !pm.Edited && readableMessage(pm),

@@ -26,6 +26,14 @@ Standalone commands defer phone recovery and history downloads to sync. Sync sen
 
 After an eligible decryption failure, a one-shot sync allows up to 75 seconds for the SDK’s phone request before treating the queue as idle. The wait ends early when the queue advances. The command timeout still applies.
 
+## Incoming scheduled messages
+
+For messages scheduled by someone else, wacli saves the encrypted envelope and WhatsApp’s release notification separately in `wacli.db`. They can arrive in either order and survive a restart. Protect the database and its backups. They can contain pending ciphertext and decryption keys.
+
+The message becomes searchable when both parts arrive, with the scheduled time supplied by WhatsApp. A local timer never unlocks it. If the parts use different addresses for the same person, sync checks for a verified phone number and linked ID mapping at startup and once a minute in follow mode. If WhatsApp omits the time, wacli uses the release notification time. Cancellation suppresses the pending message. When a cancellation arrives before any envelope, it covers that message ID through the cancellation second. When the canceled key is known, a new key can replace it in the same second. A newer replacement envelope for the same message supersedes its old release key. If two envelopes have the same timestamp down to the second, the first valid release decides which one appears. Completion clears the pending content and retains identifiers to suppress replay.
+
+Live sync queues one ordinary message webhook at release. As with other messages, webhook delivery is best effort. History imports and standalone commands do not post webhooks. Old empty rows need a new copy of the envelope and its release notification. This does not add scheduled sending.
+
 ## Command
 
 ```bash

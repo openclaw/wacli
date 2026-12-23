@@ -29,8 +29,16 @@ func (a *App) stopLoggedOut(messagesStored *atomic.Int64) (SyncResult, error) {
 }
 
 func (a *App) runSyncFollow(ctx context.Context, maxReconnect time.Duration, presenceMode SyncPresenceMode, messagesStored, connectionEpoch *atomic.Int64, disconnected <-chan struct{}, loggedOut <-chan struct{}, staleReconnect <-chan staleReconnectRequest) (SyncResult, error) {
+	// The SDK can learn a sender mapping without a new message event.
+	scheduled := time.NewTicker(time.Minute)
+	defer scheduled.Stop()
 	for {
 		select {
+		case <-scheduled.C:
+			if a.wa.IsConnected() {
+				a.dispatchSessionEvent(scheduledRecheck{})
+			}
+			continue
 		case <-ctx.Done():
 			a.emitOrPrint("stopping", map[string]any{"messages_synced": messagesStored.Load()}, "\nStopping sync.\n")
 			return SyncResult{MessagesStored: messagesStored.Load()}, nil

@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"compress/zlib"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -212,8 +215,15 @@ func newReplayServer(t *testing.T) *replayServer {
 				if id == "queued-history" {
 					target = "nested"
 				}
+				query := "SELECT count(*) FROM messages WHERE msg_id=?"
+				switch id {
+				case "queued-scheduled":
+					query = "SELECT count(*) FROM scheduled_messages WHERE msg_id=? AND envelope IS NOT NULL"
+				case "queued-reveal":
+					query, target = "SELECT count(*) FROM messages WHERE msg_id=? AND text='scheduled fixture'", "queued-scheduled"
+				}
 				var rows int
-				if err := db.QueryRow("SELECT count(*) FROM messages WHERE msg_id=?", target).Scan(&rows); err != nil || rows != 1 {
+				if err := db.QueryRow(query, target).Scan(&rows); err != nil || rows != 1 {
 					a.early = append(a.early, fmt.Sprintf("%s/%v %s rows=%d err=%v", n.Tag, n.Attrs["type"], id, rows, err))
 				}
 				if a.receipts == 0 {
@@ -797,5 +807,94 @@ func testBacklogHistory(t *testing.T, peer bool) {
 				t.Fatalf("history receipts=%d pending=%d", attempt.history, len(s.pending))
 			}
 		}
+	}
+}
+
+// Exercise both the SDK's delivery receipt and its separate MEX notification
+// acknowledgment over loopback, with a fresh standalone connection per attempt.
+func TestBacklogScheduledRealTransport(t *testing.T) {
+	s := newReplayServer(t)
+	dir := t.TempDir()
+	wa.PairedSessionStoreAt(t, filepath.Join(dir, "session.db"))
+	a, cli := s.client(t, dir)
+	send := newTransportPayloadSender(t, t.Context(), cli.Store, replayChat)
+	key := make([]byte, 32)
+	rand.Read(key)
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	rand.Read(nonce)
+	plaintext, err := proto.Marshal(&waE2E.Message{Conversation: proto.String("scheduled fixture")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed := &waE2E.Message{ConditionalRevealMessage: &waE2E.ConditionalRevealMessage{
+		ConditionalRevealMessageType: waE2E.ConditionalRevealMessage_SCHEDULED_MESSAGE.Enum(),
+		RevealKeyID:                  proto.String("fixture"), EncIV: nonce, EncPayload: gcm.Seal(nil, nonce, plaintext, nil),
+	}}
+	s.pending = []waBinary.Node{send("queued-scheduled", replayChat, time.Now().Add(-time.Hour), "", sealed)}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	receive := func(want int) {
+		t.Helper()
+		done := make(chan struct{})
+		observeReplayEnd(cli, done)
+		attempt := s.offer(dir, 0, false)
+		if err := a.Connect(ctx, false, nil); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		if want != 0 {
+			select {
+			case <-attempt.confirmed:
+			case <-ctx.Done():
+				t.Fatal("missing confirmation")
+			}
+		}
+		a.Close()
+		attempt.check(t, want)
+	}
+	receive(1)
+	if n := replayCount(t, dir, "wacli.db", "SELECT count(*) FROM messages"); n != 0 {
+		t.Fatalf("premature message count %d", n)
+	}
+	data, err := json.Marshal(map[string]any{"data": map[string]any{"xwa2_notify_scheduled_message_reveal": map[string]any{
+		"chat_jid": replayChat.String(), "sender_user_jid": replayChat.String(), "rkid": "fixture", "rk": key, "st": time.Now().Unix(),
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.pending = []waBinary.Node{{Tag: "notification", Attrs: waBinary.Attrs{"type": "mex", "from": types.ServerJID, "id": "queued-reveal", "t": time.Now().Unix()},
+		Content: []waBinary.Node{{Tag: "update", Attrs: waBinary.Attrs{"op_name": "NotificationScheduledMessageReveal"}, Content: data}}}}
+	db, err := sql.Open("sqlite3", filepath.Join(dir, "wacli.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec("CREATE TRIGGER reject_reveal BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'fixture'); END"); err != nil {
+		t.Fatal(err)
+	}
+	a, cli = s.client(t, dir)
+	receive(0)
+	if len(s.pending) != 1 {
+		t.Fatal("lost reveal after failed insert")
+	}
+	if _, err = db.Exec("DROP TRIGGER reject_reveal"); err != nil {
+		t.Fatal(err)
+	}
+	a, cli = s.client(t, dir)
+	receive(1)
+	if len(s.pending) != 0 {
+		t.Fatal("reveal still pending after storage")
 	}
 }
