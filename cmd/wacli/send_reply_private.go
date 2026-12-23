@@ -26,6 +26,13 @@ func textDelegateKind(replyToChat string) string {
 	return "text"
 }
 
+func explainPrivateReplyDelegateError(err error) error {
+	if err == nil || !strings.Contains(err.Error(), "unsupported send kind") || !strings.Contains(err.Error(), privateReplyTextKind) {
+		return err
+	}
+	return fmt.Errorf("the running sync process does not support send text --reply-to-chat and sent nothing; restart `wacli sync` after upgrading, then run this again: %w", err)
+}
+
 // parsePrivateReplySource checks the flags that need no store or connection.
 func parsePrivateReplySource(replyTo, replyToChat string) (types.JID, error) {
 	if strings.TrimSpace(replyTo) == "" {
@@ -105,7 +112,11 @@ func requirePrivateReplyAuthor(ctx context.Context, sender textMessageSender, to
 		if err != nil || author.User == "" {
 			return fmt.Errorf("the author of quoted message %s is unknown, so it cannot be quoted privately", quoted.MsgID)
 		}
-		if !sameWhatsAppUser(ctx, sender, author, to) {
+		same, err := sameWhatsAppUser(ctx, sender, author, to)
+		if err != nil {
+			return fmt.Errorf("check the author of quoted message %s: %w", quoted.MsgID, err)
+		}
+		if !same {
 			return notAuthor
 		}
 	}
@@ -116,25 +127,39 @@ func requirePrivateReplyAuthor(ctx context.Context, sender textMessageSender, to
 	if err != nil {
 		return fmt.Errorf("invalid --reply-to-sender: %w", err)
 	}
-	if !sameWhatsAppUser(ctx, sender, claimed, to) {
+	same, err := sameWhatsAppUser(ctx, sender, claimed, to)
+	if err != nil {
+		return fmt.Errorf("check --reply-to-sender: %w", err)
+	}
+	if !same {
 		return fmt.Errorf("--reply-to-sender %s is not the author of quoted message %s", claimed, quoted.MsgID)
 	}
 	return nil
 }
 
 // sameWhatsAppUser compares two user JIDs across the phone-number and LID
-// forms. An unknown mapping counts as a different person.
-func sameWhatsAppUser(ctx context.Context, sender textMessageSender, a, b types.JID) bool {
+// forms. An unknown mapping counts as a different person. A failed lookup is
+// returned as an error, so the send can reconnect and retry instead of blaming
+// the recipient.
+func sameWhatsAppUser(ctx context.Context, sender textMessageSender, a, b types.JID) (bool, error) {
 	a = sender.ResolveLIDToPN(ctx, a).ToNonAD()
 	b = sender.ResolveLIDToPN(ctx, b).ToNonAD()
 	if a == b {
-		return a.User != ""
+		return a.User != "", nil
 	}
 	if a.Server == types.HiddenUserServer {
 		a, b = b, a
 	}
 	if a.Server != types.DefaultUserServer || b.Server != types.HiddenUserServer {
-		return false
+		return false, nil
 	}
-	return sender.ResolvePNToLID(ctx, a).ToNonAD() == b
+	if lid := sender.CachedPNToLID(ctx, a).ToNonAD(); lid.Server == types.HiddenUserServer {
+		return lid == b, nil
+	}
+	info, err := sender.GetUserInfo(ctx, []types.JID{a})
+	if err != nil {
+		// Nothing has been sent yet, and isRetryableSendError matches this text.
+		return false, fmt.Errorf("failed to get user info for %s: %w", a, err)
+	}
+	return info[a].LID.ToNonAD() == b, nil
 }

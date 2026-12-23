@@ -91,7 +91,7 @@ func newSendTextCmd(flags *rootFlags) *cobra.Command {
 
 			a, lk, err := newApp(ctx, flags, true, false)
 			if err != nil {
-				return delegateSendAndPrint(ctx, flags, err, sendDelegateRequest{
+				return explainPrivateReplyDelegateError(delegateSendAndPrint(ctx, flags, err, sendDelegateRequest{
 					Kind:                 textDelegateKind(replyToChat),
 					To:                   to,
 					Pick:                 pick,
@@ -106,7 +106,7 @@ func newSendTextCmd(flags *rootFlags) *cobra.Command {
 					EphemeralDuration:    ephemeralOpts.Duration,
 					EphemeralDurationSet: ephemeralOpts.DurationSet,
 					PostSendWaitMS:       durationMillis(postSendWait),
-				})
+				}))
 			}
 			defer closeApp(a, lk)
 
@@ -260,6 +260,8 @@ type textMessageSender interface {
 	SendText(ctx context.Context, to types.JID, text string) (types.MessageID, error)
 	GetGroupInfo(ctx context.Context, jid types.JID) (*types.GroupInfo, error)
 	ResolvePNToLID(ctx context.Context, jid types.JID) types.JID
+	CachedPNToLID(ctx context.Context, jid types.JID) types.JID
+	GetUserInfo(ctx context.Context, jids []types.JID) (map[types.JID]types.UserInfo, error)
 	ResolveLIDToPN(ctx context.Context, jid types.JID) types.JID
 	LinkedJID() string
 	LinkedLID() string

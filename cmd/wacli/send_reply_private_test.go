@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/openclaw/wacli/internal/app"
 	"github.com/openclaw/wacli/internal/store"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -30,6 +32,9 @@ type privateReplyWA struct {
 	lidToPN    map[types.JID]types.JID
 	pnToLID    map[types.JID]types.JID
 	registered map[string]types.JID
+	// lookup answers GetUserInfo by call number, starting at 1.
+	lookup  func(call int) (types.JID, error)
+	lookups int
 }
 
 func (w *privateReplyWA) ResolveLIDToPN(_ context.Context, jid types.JID) types.JID {
@@ -53,8 +58,20 @@ func (w *privateReplyWA) IsOnWhatsApp(_ context.Context, phones []string) ([]typ
 	return nil, nil
 }
 
-func (w *privateReplyWA) GetUserInfo(context.Context, []types.JID) (map[types.JID]types.UserInfo, error) {
-	return nil, nil
+func (w *privateReplyWA) CachedPNToLID(ctx context.Context, jid types.JID) types.JID {
+	return w.ResolvePNToLID(ctx, jid)
+}
+
+func (w *privateReplyWA) GetUserInfo(_ context.Context, jids []types.JID) (map[types.JID]types.UserInfo, error) {
+	if w.lookup == nil {
+		return nil, nil
+	}
+	w.lookups++
+	lid, err := w.lookup(w.lookups)
+	if err != nil {
+		return nil, err
+	}
+	return map[types.JID]types.UserInfo{jids[0]: {LID: lid}}, nil
 }
 
 func newPrivateReplyWA() *privateReplyWA {
@@ -205,6 +222,65 @@ func TestPrivateReplyRefusesBeforeSending(t *testing.T) {
 	}
 }
 
+// With no stored phone/LID mapping the author check asks WhatsApp. A failed
+// lookup says nothing about the author, so it takes the usual single retry
+// instead of being reported as a wrong recipient.
+func TestPrivateReplyAuthorLookup(t *testing.T) {
+	usyncTimeout := fmt.Errorf("failed to send usync query: %w", whatsmeow.ErrIQTimedOut)
+	disconnected := errors.New("not connected")
+	for _, tc := range []struct {
+		name       string
+		lookup     func(int) (types.JID, error)
+		want       string
+		lookups    int
+		reconnects int
+		sends      int
+	}{
+		{name: "author confirmed", lookup: func(int) (types.JID, error) { return privateAuthorLID, nil }, lookups: 1, sends: 1},
+		{name: "timeout then confirmed", lookup: func(call int) (types.JID, error) {
+			if call == 1 {
+				return types.JID{}, usyncTimeout
+			}
+			return privateAuthorLID, nil
+		}, lookups: 2, reconnects: 1, sends: 1},
+		{name: "disconnected then confirmed", lookup: func(call int) (types.JID, error) {
+			if call == 1 {
+				return types.JID{}, disconnected
+			}
+			return privateAuthorLID, nil
+		}, lookups: 2, reconnects: 1, sends: 1},
+		{name: "timeout then someone else", lookup: func(call int) (types.JID, error) {
+			if call == 1 {
+				return types.JID{}, usyncTimeout
+			}
+			return privateOtherLID, nil
+		}, want: "did not write quoted message", lookups: 2, reconnects: 1},
+		{name: "timeout twice", lookup: func(int) (types.JID, error) { return types.JID{}, usyncTimeout }, want: "failed to get user info", lookups: 2, reconnects: 1},
+		{name: "someone else", lookup: func(int) (types.JID, error) { return privateOtherLID, nil }, want: "did not write quoted message", lookups: 1},
+		{name: "no LID known", lookup: func(int) (types.JID, error) { return types.JID{}, nil }, want: "did not write quoted message", lookups: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openSendTestDB(t)
+			seedPrivateReplySource(t, db, store.UpsertMessageParams{SenderJID: privateAuthor.String(), Text: "Original"})
+			transport := newPrivateReplyWA()
+			transport.lidToPN, transport.pnToLID, transport.lookup = nil, nil, tc.lookup
+			reconnects := 0
+			reconnect := func(context.Context) error { reconnects++; return nil }
+			a := &fakeSendFileApp{wa: transport, db: db}
+			_, _, err := sendTextWithHistory(context.Background(), a, reconnect, privateAuthorLID, "reply", "ORIGINAL", "", nil, nil, textEphemeralOptions{}, textSendOptions{replyToChat: privateGroup.String()})
+			if (err == nil) != (tc.want == "") || (err != nil && !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("error=%v, want %q", err, tc.want)
+			}
+			if tc.want != "did not write quoted message" && err != nil && strings.Contains(err.Error(), "did not write") {
+				t.Fatalf("a failed lookup was reported as a wrong recipient: %v", err)
+			}
+			if transport.lookups != tc.lookups || reconnects != tc.reconnects || transport.sender.protoCalls != tc.sends || transport.sender.textCalls != 0 {
+				t.Fatalf("lookups=%d reconnects=%d sends=%d, want %d/%d/%d", transport.lookups, reconnects, transport.sender.protoCalls, tc.lookups, tc.reconnects, tc.sends)
+			}
+		})
+	}
+}
+
 func TestOrdinaryReplyNamesNoSourceChat(t *testing.T) {
 	for _, chat := range []types.JID{privateAuthor, privateGroup} {
 		db := openSendTestDB(t)
@@ -302,7 +378,7 @@ func TestPrivateReplyIsRefusedByOlderSync(t *testing.T) {
 		"--store", dir, "--json", "--timeout", "2s", "send", "text", "--to", privateAuthor.String(),
 		"--message", "reply", "--reply-to", "ORIGINAL", "--reply-to-chat", privateGroup.String(),
 	})
-	if err == nil || !strings.Contains(stderr, "unsupported send kind") || strings.Contains(stdout, `"sent":true`) {
+	if err == nil || !strings.Contains(stderr, "sent nothing; restart `wacli sync` after upgrading") || !strings.Contains(stderr, "unsupported send kind") || strings.Contains(stdout, `"sent":true`) {
 		t.Fatalf("older sync did not refuse: err=%v stdout=%q stderr=%q", err, stdout, stderr)
 	}
 }
