@@ -103,11 +103,11 @@ func ambiguousRecipientError(input string, candidates []resolve.Candidate) error
 }
 
 func formatCandidate(c resolve.Candidate) string {
-	name := strings.TrimSpace(c.Name)
+	name := sanitize(c.Name)
 	if name == "" {
 		name = c.JID
 	}
-	detail := strings.TrimSpace(c.Detail)
+	detail := sanitize(c.Detail)
 	kind := string(c.Kind)
 	if detail != "" && detail != kind {
 		return fmt.Sprintf("%-30s  %-16s  [%s]  %s", name, detail, kind, c.JID)

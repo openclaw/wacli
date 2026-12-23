@@ -160,7 +160,7 @@ func (l *whatsmeowLogger) outputf(level, msg string, args ...any) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	fmt.Fprintf(l.w, "%s [%s %s] %s\n", time.Now().Format("15:04:05.000"), l.module, level, fmt.Sprintf(msg, args...))
+	fmt.Fprintf(l.w, "%s [%s %s] %s\n", time.Now().Format("15:04:05.000"), l.module, level, out.SanitizeBody(fmt.Sprintf(msg, args...)))
 }
 
 // The pinned SDK reports rejected phone codes as this missing key, without an

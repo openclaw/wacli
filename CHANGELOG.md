@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Apply current-account access to Windows stores on writable opens, including custom store locations.
+- Text output: clean control characters in List names, member labels, edit history, recipient choices and cleanup previews, and keep labels on one line.
 
 ## 0.30.2 - 2026-12-22
 
