@@ -71,16 +71,12 @@ func runChatsDelete(flags *rootFlags, chat, through string) error {
 	if err := a.EnsureAuthed(ctx); err != nil {
 		return err
 	}
-	removePersistenceHandler, err := a.AddChatStatePersistenceHandler(ctx)
-	if err != nil {
+	// The handler stays for the rest of the command. closeApp ends the
+	// connection: it lets an announced backlog finish first, then drains every
+	// persistence task before it closes the store.
+	if _, err := a.AddChatStatePersistenceHandler(ctx); err != nil {
 		return err
 	}
-	defer func() {
-		// As runChatState: close the socket before the handler goes, so
-		// App.Close drains every persistence task first.
-		a.WA().Disconnect()
-		removePersistenceHandler()
-	}()
 	if err := a.Connect(ctx, false, nil); err != nil {
 		return err
 	}
