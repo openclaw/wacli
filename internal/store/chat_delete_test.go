@@ -52,14 +52,34 @@ func TestChatDeleteRangeNamesTheNewestMessageAtOrBeforeThrough(t *testing.T) {
 		t.Fatalf("range = %+v last %+v, want the message in through's second as last", r, r.Last)
 	}
 
-	// Edited within its own second, it is still a message with its own time.
-	add("same-second", through, func(p *UpsertMessageParams) { p.Text, p.Edited = "corrected", true })
-	r, err = db.ChatDeleteRange([]string{chat}, through)
-	if err != nil {
-		t.Fatalf("ChatDeleteRange: %v", err)
-	}
-	if r.Last == nil || r.Last.MsgID != "same-second" || r.Newer != 0 {
-		t.Fatalf("range = %+v last %+v, want the edited message as last", r, r.Last)
+	// Edited within its own second, here by sync and by messages edit, it is
+	// still a message with its own time.
+	for name, edit := range map[string]func(){
+		"received": func() {
+			add("received", through, nil)
+			add("received", through, func(p *UpsertMessageParams) { p.Text, p.Edited = "corrected", true })
+		},
+		"sent": func() {
+			add("sent", through, func(p *UpsertMessageParams) { p.FromMe = true; p.SenderJID = "" })
+			if err := db.UpdateMessageText(chat, "sent", "corrected"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.sql.Exec("UPDATE messages SET edited_ts=ts WHERE msg_id='sent'"); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		if _, err := db.sql.Exec("DELETE FROM messages WHERE ts=?", through.Unix()); err != nil {
+			t.Fatal(err)
+		}
+		edit()
+		r, err = db.ChatDeleteRange([]string{chat}, through)
+		if err != nil {
+			t.Fatalf("ChatDeleteRange: %v", err)
+		}
+		if r.Last == nil || r.Last.MsgID != name || r.Newer != 0 {
+			t.Fatalf("range = %+v last %+v, want the edited message %s as last", r, r.Last, name)
+		}
 	}
 }
 
@@ -126,6 +146,10 @@ func TestChatDeleteRangeCountsALaterEditOfAnEarlierMessage(t *testing.T) {
 	if err := db.UpsertMessage(p); err != nil {
 		t.Fatal(err)
 	}
+	// A store from before v0.27.0 did not keep content_ts.
+	if _, err := db.sql.Exec("UPDATE messages SET content_ts=0"); err != nil {
+		t.Fatal(err)
+	}
 
 	for at, newer := range map[time.Time]int{through: 1, edited: 0} {
 		r, err := db.ChatDeleteRange([]string{chat}, at)
@@ -180,8 +204,9 @@ func TestChatDeleteRangeNamesNoMessageWithoutItsOwnTime(t *testing.T) {
 	through := time.Date(2026, 3, 4, 10, 0, 0, 0, time.UTC)
 	chat := "15550002525@s.whatsapp.net"
 	for name, row := range map[string]UpsertMessageParams{
-		"edited":  {Text: "meet at 9 instead", Edited: true},
-		"revoked": {DisplayText: DeletedMessageDisplayText, Revoked: true},
+		"edited":            {Text: "meet at 9 instead", Edited: true},
+		"edited, older row": {Text: "meet at 9 instead", Edited: true},
+		"revoked":           {DisplayText: DeletedMessageDisplayText, Revoked: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			db := openTestDB(t)
@@ -191,6 +216,11 @@ func TestChatDeleteRangeNamesNoMessageWithoutItsOwnTime(t *testing.T) {
 			row.ChatJID, row.SenderJID, row.MsgID, row.Timestamp = chat, chat, "no-original", through.Add(-time.Minute)
 			if err := db.UpsertMessage(row); err != nil {
 				t.Fatal(err)
+			}
+			if name == "edited, older row" {
+				if _, err := db.sql.Exec("UPDATE messages SET awaiting_original=0"); err != nil {
+					t.Fatal(err)
+				}
 			}
 			r, err := db.ChatDeleteRange([]string{chat}, through)
 			if err != nil {
@@ -209,6 +239,20 @@ func TestChatDeleteRangeNamesNoMessageWithoutItsOwnTime(t *testing.T) {
 			}
 			if r.Newer != 0 || r.Last == nil || r.Last.MsgID != "stored" {
 				t.Fatalf("range = %+v last %+v, want the message with its own time", r, r.Last)
+			}
+
+			// Its original arrives, sent within the same second as the event.
+			row.Text, row.DisplayText, row.Edited, row.Revoked = "meet at 5", "", false, false
+			row.ResolvePendingRead = true
+			if err := db.UpsertMessage(row); err != nil {
+				t.Fatal(err)
+			}
+			r, err = db.ChatDeleteRange([]string{chat}, through)
+			if err != nil {
+				t.Fatalf("ChatDeleteRange: %v", err)
+			}
+			if r.Newer != 0 || r.Last == nil || r.Last.MsgID != "no-original" {
+				t.Fatalf("range = %+v last %+v, want the message whose original arrived", r, r.Last)
 			}
 		})
 	}
