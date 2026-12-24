@@ -183,7 +183,7 @@ func delegateSend(ctx context.Context, flags *rootFlags, req sendDelegateRequest
 	case deleteKind:
 		outcomeUnknown = deleteOutcomeUnknown
 	case deleteChatKind:
-		outcomeUnknown = chatDeleteOutcomeUnknown
+		outcomeUnknown = app.ChatDeleteOutcomeUnknown
 	}
 	if err := json.NewEncoder(conn).Encode(req); err != nil {
 		if outcomeUnknown != nil {
@@ -428,7 +428,8 @@ func writeDelegateResult(conn net.Conn, requestCtx context.Context, req sendDele
 		return
 	}
 	if err != nil {
-		if req.Kind != deleteKind && (requestCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+		// Both deletes say themselves when their outcome is unknown.
+		if req.Kind != deleteKind && req.Kind != deleteChatKind && (requestCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
 			err = fmt.Errorf("delegated %s failed after dispatch and may still have gone through; check before retrying: %w", req.Kind, err)
 		}
 		resp = sendDelegateResponse{OK: false, Error: err.Error()}

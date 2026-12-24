@@ -3,10 +3,13 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/openclaw/wacli/internal/store"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/types"
 )
@@ -287,12 +290,26 @@ func TestDeleteChatReturnsWhatsAppsError(t *testing.T) {
 	f.lids[types.JID{User: "200000000000034", Server: types.HiddenUserServer}] = chat
 	through := time.Date(2026, 3, 4, 10, 0, 0, 0, time.UTC)
 	storeChatMessage(t, a, chat, "last", through.Add(-time.Minute), false)
-	f.deleteChatErr = errors.New("server rejected patch")
 
-	_, err := a.DeleteChat(context.Background(), chat, through)
-	var refusal *ChatDeleteRefusal
-	if err == nil || errors.As(err, &refusal) {
-		t.Fatalf("error = %v, want WhatsApp's failure, not a refusal", err)
+	for name, tt := range map[string]struct {
+		err     error
+		unknown bool
+	}{
+		"rejected":             {err: fmt.Errorf("%w (regular_high): 500", whatsmeow.ErrAppStateUpdate)},
+		"no answer":            {err: whatsmeow.ErrIQTimedOut, unknown: true},
+		"accepted, then ended": {err: errors.New("failed to fetch app state after sending update"), unknown: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f.deleteChatErr = tt.err
+			_, err := a.DeleteChat(context.Background(), chat, through)
+			var refusal *ChatDeleteRefusal
+			if !errors.Is(err, tt.err) || errors.As(err, &refusal) {
+				t.Fatalf("error = %v, want WhatsApp's failure, not a refusal", err)
+			}
+			if got := strings.Contains(err.Error(), "outcome unknown"); got != tt.unknown {
+				t.Fatalf("error = %v, outcome unknown = %v, want %v", err, got, tt.unknown)
+			}
+		})
 	}
 }
 

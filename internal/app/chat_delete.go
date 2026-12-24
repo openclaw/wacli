@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/types"
@@ -30,6 +31,12 @@ func (r *ChatDeleteRefusal) Error() string { return r.Code + ": " + r.Reason }
 
 // RefusalCode lets a caller tell a refusal from a failure without this type.
 func (r *ChatDeleteRefusal) RefusalCode() string { return r.Code }
+
+// ChatDeleteOutcomeUnknown marks an error that came once WhatsApp may have taken
+// the delete, so that it does not read as a delete that did not happen.
+func ChatDeleteOutcomeUnknown(err error) error {
+	return fmt.Errorf("chat delete outcome unknown: the chat may already be deleted, so check it in WhatsApp before retrying: %w", err)
+}
 
 // ChatDeleted is the message range a chat delete sent to WhatsApp.
 type ChatDeleted struct {
@@ -103,13 +110,17 @@ func (a *App) DeleteChat(ctx context.Context, jid types.JID, through time.Time) 
 	}
 	postSendEvents, err := a.wa.DeleteChat(ctx, target, deleted.Through, lastKey, func() { pending.reserve(a) })
 	if err != nil {
+		// Only WhatsApp's own error answer says that it did not take the delete.
+		if !errors.Is(err, whatsmeow.ErrAppStateUpdate) {
+			err = ChatDeleteOutcomeUnknown(err)
+		}
 		return ChatDeleted{}, errors.Join(err, a.failLocalAppStateWrite(ctx, &pending, postSendEvents))
 	}
 	if !pending.reserved {
-		return ChatDeleted{}, fmt.Errorf("WhatsApp app state send completed without an apply boundary")
+		return ChatDeleted{}, ChatDeleteOutcomeUnknown(errors.New("WhatsApp app state send completed without an apply boundary"))
 	}
 	if err := a.completeLocalAppStateWrite(ctx, &pending, postSendEvents, func() error { return nil }); err != nil {
-		return ChatDeleted{}, err
+		return ChatDeleted{}, ChatDeleteOutcomeUnknown(err)
 	}
 	return deleted, nil
 }

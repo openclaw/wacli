@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -63,6 +64,9 @@ func runChatsDelete(flags *rootFlags, chat, through string) error {
 		}
 		if delegateErr != nil {
 			return explainDeleteChatDelegateError(delegateErr)
+		}
+		if resp.Code != deleteChatCode {
+			return app.ChatDeleteOutcomeUnknown(errors.New("unexpected reply from the running sync process"))
 		}
 		return writeChatDeleteResult(flags, resp.Chat, resp.LastMessageID, resp.DeletedThrough)
 	}
@@ -147,10 +151,6 @@ func explainDeleteChatDelegateError(err error) error {
 		return err
 	}
 	return fmt.Errorf("the running sync process does not support chats delete and deleted nothing; restart `wacli sync` after upgrading, then run this again: %w", err)
-}
-
-func chatDeleteOutcomeUnknown(err error) error {
-	return fmt.Errorf("chat delete outcome unknown: the chat may already be deleted, so check it in WhatsApp before retrying: %w", err)
 }
 
 func writeChatDeleteResult(flags *rootFlags, chat, lastMessageID, through string) error {

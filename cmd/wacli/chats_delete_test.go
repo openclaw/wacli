@@ -320,6 +320,48 @@ func TestChatsDeleteReportsAnUnknownOutcomeWhenTheReplyIsLost(t *testing.T) {
 	}
 }
 
+func TestChatsDeleteReportsAnUnknownOutcomeForAnAnswerWithoutACode(t *testing.T) {
+	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
+	storeDir := shortPresenceDelegateStoreDir(t)
+	lk, err := lock.Acquire(storeDir)
+	if err != nil {
+		t.Fatalf("lock store: %v", err)
+	}
+	defer lk.Release()
+	stop, err := startSendDelegateServerForStore(context.Background(), storeDir, sendSpacing{}, func(context.Context, sendDelegateRequest) (sendDelegateResponse, error) {
+		return sendDelegateResponse{OK: true}, nil
+	})
+	if err != nil {
+		t.Fatalf("start delegate server: %v", err)
+	}
+	defer stop()
+
+	stdout, stderr, err := runPresenceDelegateHelper(t, []string{"--store", storeDir, "--json", "chats", "delete", "--chat", "15550001010@s.whatsapp.net", "--through", "2026-03-04T10:00:00Z"})
+	if err == nil || !strings.Contains(stderr, "outcome unknown") {
+		t.Fatalf("error = %v stdout=%q stderr=%q, want an unknown outcome", err, stdout, stderr)
+	}
+}
+
+// DeleteChat marks an unknown outcome itself, so an error it left unmarked,
+// such as a deadline during the sync before the send, deleted nothing.
+func TestDelegatedDeleteChatKeepsAnErrorBeforeTheSendPlain(t *testing.T) {
+	serverConn, clientConn := net.Pipe()
+	defer clientConn.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	go func() {
+		defer serverConn.Close()
+		writeDelegateResult(serverConn, ctx, sendDelegateRequest{Kind: deleteChatKind}, sendDelegateResponse{}, context.DeadlineExceeded)
+	}()
+	var resp sendDelegateResponse
+	if err := json.NewDecoder(clientConn).Decode(&resp); err != nil {
+		t.Fatalf("read answer: %v", err)
+	}
+	if resp.OK || resp.Error != context.DeadlineExceeded.Error() {
+		t.Fatalf("answer = %+v, want the plain error", resp)
+	}
+}
+
 func TestChatsDeleteValidatesBeforeOpeningTheStore(t *testing.T) {
 	storeDir := t.TempDir()
 	tests := []struct {
