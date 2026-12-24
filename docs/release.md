@@ -2,7 +2,7 @@
 
 Read when: preparing or verifying an official wacli release.
 
-wacli uses the fleet-standard reusable Go CLI workflow from `openclaw/release-workflows@v1`. The repository wrapper is intentionally thin: it supplies the wacli artifact contract and maps repository secrets, while the shared workflow owns source freezing, the annotated tag, builds, signing, notarization, independent verification, publication, Homebrew handoff, and changelog closeout.
+wacli uses the fleet-standard reusable Go CLI workflow from a reviewed commit of `openclaw/release-workflows`. The repository wrapper is intentionally thin: it supplies the wacli artifact contract and maps repository secrets, while the shared workflow owns source freezing, the annotated tag, builds, signing, notarization, independent verification, publication, Homebrew handoff, and changelog closeout.
 
 ## Release contract
 
