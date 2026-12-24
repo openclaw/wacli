@@ -71,13 +71,11 @@ func TestChatDeleteRangeCountsOnlyMessagesLaterThanThrough(t *testing.T) {
 		}
 	}
 	add("seen", through.Add(-time.Minute), nil)
-	// Neither a reaction nor a content-free system event is a message the
-	// caller has not seen.
+	// A reaction is no message the caller has not seen.
 	add("reaction", through.Add(time.Minute), func(p *UpsertMessageParams) {
 		p.ReactionToID = "seen"
 		p.ReactionEmoji = "😂"
 	})
-	add("system", through.Add(2*time.Minute), func(p *UpsertMessageParams) { p.Text = ""; p.DisplayText = "(message)" })
 
 	r, err := db.ChatDeleteRange([]string{chat}, through)
 	if err != nil {
@@ -89,13 +87,15 @@ func TestChatDeleteRangeCountsOnlyMessagesLaterThanThrough(t *testing.T) {
 
 	// A message of his own from the phone counts like anybody's.
 	add("from-phone", through.Add(time.Second), func(p *UpsertMessageParams) { p.FromMe = true; p.SenderJID = "" })
-	add("theirs", through.Add(3*time.Minute), nil)
+	add("theirs", through.Add(2*time.Minute), nil)
+	// So does one of an unknown kind, stored without its content.
+	add("unreadable", through.Add(3*time.Minute), func(p *UpsertMessageParams) { p.Text = ""; p.DisplayText = "(message)" })
 	r, err = db.ChatDeleteRange([]string{chat}, through)
 	if err != nil {
 		t.Fatalf("ChatDeleteRange: %v", err)
 	}
-	if r.Newer != 2 || !r.NewestAt.Equal(through.Add(3*time.Minute)) {
-		t.Fatalf("range = %+v, want two newer messages, the newest at %s", r, through.Add(3*time.Minute))
+	if r.Newer != 3 || !r.NewestAt.Equal(through.Add(3*time.Minute)) {
+		t.Fatalf("range = %+v, want three newer messages, the newest at %s", r, through.Add(3*time.Minute))
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waCommon"
@@ -47,6 +48,9 @@ type ChatDeleted struct {
 	// Through is the range's end: that message's time, else the requested time.
 	// WhatsApp keeps the messages after it.
 	Through time.Time
+	// StoreWarning is a failure to update the local app state after WhatsApp
+	// accepted the delete. It is never a reason to send the delete again.
+	StoreWarning error
 }
 
 // DeleteChat deletes a one-to-one chat for this account through the given
@@ -108,20 +112,18 @@ func (a *App) DeleteChat(ctx context.Context, jid types.JID, through time.Time) 
 	if err != nil {
 		return ChatDeleted{}, err
 	}
-	postSendEvents, err := a.wa.DeleteChat(ctx, target, deleted.Through, lastKey, func() { pending.reserve(a) })
-	if err != nil {
-		// Only WhatsApp's own error answer says that it did not take the delete.
-		if !errors.Is(err, whatsmeow.ErrAppStateUpdate) {
+	pending.reserve(a)
+	if err := a.wa.DeleteChatOnce(ctx, target, deleted.Through, lastKey); err != nil {
+		// The delete is submitted once, so WhatsApp's own rejection says that it
+		// did not take it. Any other error can come after it did.
+		if errors.Is(err, whatsmeow.ErrAppStateUpdate) || errors.Is(err, wa.ErrNotConnected) {
+			err = fmt.Errorf("%w; nothing was deleted", err)
+		} else {
 			err = ChatDeleteOutcomeUnknown(err)
 		}
-		return ChatDeleted{}, errors.Join(err, a.failLocalAppStateWrite(ctx, &pending, postSendEvents))
+		return ChatDeleted{}, errors.Join(err, a.failLocalAppStateWrite(ctx, &pending, nil))
 	}
-	if !pending.reserved {
-		return ChatDeleted{}, ChatDeleteOutcomeUnknown(errors.New("WhatsApp app state send completed without an apply boundary"))
-	}
-	if err := a.completeLocalAppStateWrite(ctx, &pending, postSendEvents, func() error { return nil }); err != nil {
-		return ChatDeleted{}, ChatDeleteOutcomeUnknown(err)
-	}
+	deleted.StoreWarning = a.finishAcknowledgedDelete(ctx, &pending, func() error { return nil })
 	return deleted, nil
 }
 

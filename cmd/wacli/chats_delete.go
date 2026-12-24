@@ -74,7 +74,7 @@ func runChatsDelete(flags *rootFlags, chat, through string) error {
 		if resp.Code != deleteChatCode {
 			return app.ChatDeleteOutcomeUnknown(errors.New("unexpected reply from the running sync process"))
 		}
-		return writeChatDeleteResult(flags, resp.Chat, resp.LastMessageID, resp.DeletedThrough)
+		return writeChatDeleteResult(flags, resp)
 	})
 	if a == nil {
 		return err
@@ -97,7 +97,7 @@ func runChatsDelete(flags *rootFlags, chat, through string) error {
 	if err != nil {
 		return err
 	}
-	return writeChatDeleteResult(flags, deleted.Chat.String(), deleted.LastMessageID, formatDeleteChatTime(deleted.Through))
+	return writeChatDeleteResult(flags, chatDeletedResponse(deleted))
 }
 
 // parseDeleteChatTarget takes a JID or a phone number, never a name: a fuzzy
@@ -129,10 +129,6 @@ func parseDeleteChatThrough(raw string) (time.Time, error) {
 	return at, nil
 }
 
-func formatDeleteChatTime(t time.Time) string {
-	return t.UTC().Format(time.RFC3339)
-}
-
 type delegatedDeleteChatApp interface {
 	DeleteChat(context.Context, types.JID, time.Time) (app.ChatDeleted, error)
 }
@@ -150,13 +146,21 @@ func executeDelegatedDeleteChat(ctx context.Context, a delegatedDeleteChatApp, r
 	if err != nil {
 		return sendDelegateResponse{}, err
 	}
-	return sendDelegateResponse{
+	return chatDeletedResponse(deleted), nil
+}
+
+func chatDeletedResponse(deleted app.ChatDeleted) sendDelegateResponse {
+	resp := sendDelegateResponse{
 		OK:             true,
 		Code:           deleteChatCode,
 		Chat:           deleted.Chat.String(),
 		LastMessageID:  deleted.LastMessageID,
-		DeletedThrough: formatDeleteChatTime(deleted.Through),
-	}, nil
+		DeletedThrough: deleted.Through.UTC().Format(time.RFC3339),
+	}
+	if deleted.StoreWarning != nil {
+		resp.StoreWarning = deleted.StoreWarning.Error()
+	}
+	return resp
 }
 
 func explainDeleteChatDelegateError(err error) error {
@@ -166,24 +170,30 @@ func explainDeleteChatDelegateError(err error) error {
 	return fmt.Errorf("the running sync process does not support chats delete and deleted nothing; restart `wacli sync` after upgrading, then run this again: %w", err)
 }
 
-func writeChatDeleteResult(flags *rootFlags, chat, lastMessageID, through string) error {
+func writeChatDeleteResult(flags *rootFlags, resp sendDelegateResponse) error {
+	if resp.StoreWarning != "" {
+		fmt.Fprintf(os.Stderr, "warning: WhatsApp accepted the delete of chat %s but updating the local app state failed: %s; do not retry the delete\n", sanitize(resp.Chat), sanitize(resp.StoreWarning))
+	}
 	if flags.asJSON {
 		result := map[string]any{
 			"ok":              true,
 			"action":          "delete",
 			"code":            deleteChatCode,
-			"chat":            chat,
-			"deleted_through": through,
+			"chat":            resp.Chat,
+			"deleted_through": resp.DeletedThrough,
 		}
-		if lastMessageID != "" {
-			result["last_message_id"] = lastMessageID
+		if resp.LastMessageID != "" {
+			result["last_message_id"] = resp.LastMessageID
+		}
+		if resp.StoreWarning != "" {
+			result["store_warning"] = resp.StoreWarning
 		}
 		return out.WriteJSON(os.Stdout, result)
 	}
-	if lastMessageID == "" {
-		fmt.Fprintf(os.Stdout, "delete: %s through %s (no stored message at or before it)\n", chat, through)
+	if resp.LastMessageID == "" {
+		fmt.Fprintf(os.Stdout, "delete: %s through %s (no stored message at or before it)\n", sanitize(resp.Chat), sanitize(resp.DeletedThrough))
 		return nil
 	}
-	fmt.Fprintf(os.Stdout, "delete: %s through %s (last message %s)\n", chat, through, sanitize(lastMessageID))
+	fmt.Fprintf(os.Stdout, "delete: %s through %s (last message %s)\n", sanitize(resp.Chat), sanitize(resp.DeletedThrough), sanitize(resp.LastMessageID))
 	return nil
 }

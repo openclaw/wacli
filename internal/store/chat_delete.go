@@ -16,8 +16,9 @@ type ChatDeleteRange struct {
 	// Last is the newest message at or before the time, reactions aside, which
 	// the delete names as its last message; nil when there is none.
 	Last *MessageInfo
-	// Newer counts the messages later than the time, reactions and system
-	// placeholders aside; NewestAt is the time of the newest of them.
+	// Newer counts the messages later than the time, reactions aside; NewestAt
+	// is the time of the newest of them. A row without readable content counts:
+	// it can be a message of a kind this version does not know.
 	Newer    int
 	NewestAt time.Time
 }
@@ -77,7 +78,6 @@ func (d *DB) ChatDeleteRange(jids []string, through time.Time) (ChatDeleteRange,
 	if err := tx.QueryRow(
 		"SELECT COUNT(*), COALESCE(MAX(ts),0) FROM messages WHERE chat_jid IN "+in+
 			" AND COALESCE(reaction_to_id,'') = '' AND COALESCE(reaction_emoji,'') = ''"+
-			" AND (COALESCE(display_text,'') != '(message)' OR TRIM(COALESCE(text,'')) != '')"+
 			" AND ts > ?",
 		append(append([]any{}, args...), cut)...,
 	).Scan(&r.Newer, &newest); err != nil {

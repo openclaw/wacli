@@ -40,15 +40,19 @@ func (a *App) DeleteForMe(ctx context.Context, recheck func() (store.Message, ty
 	if err := a.wa.DeleteMessageForMeOnce(ctx, info); err != nil {
 		return nil, errors.Join(fmt.Errorf("delete outcome unknown: check your chat before retrying: %w", err), a.failLocalAppStateWrite(ctx, &pending, nil))
 	}
-	storeWarning = a.completeLocalAppStateWrite(ctx, &pending, nil, func() error {
+	return a.finishAcknowledgedDelete(ctx, &pending, func() error {
 		return a.db.MarkBoundMessageDeletedForMe(msg)
-	})
-	// The single-attempt transport returns at the server acknowledgement.
-	// Fetch the resulting changes under the same coordinator, retaining
-	// recovery debt on any failure without asking the caller to resend.
-	fetchErr, persistErr := a.fetchAndPersistAppState(ctx, collection, false, &appStatePersistenceTracker{})
+	}), nil
+}
+
+// The single-attempt transport returns at the server acknowledgement.
+// Fetch the resulting changes under the same coordinator, retaining
+// recovery debt on any failure without asking the caller to resend.
+func (a *App) finishAcknowledgedDelete(ctx context.Context, pending *pendingLocalAppStateWrite, persist func() error) (storeWarning error) {
+	storeWarning = a.completeLocalAppStateWrite(ctx, pending, nil, persist)
+	fetchErr, persistErr := a.fetchAndPersistAppState(ctx, pending.collection, false, &appStatePersistenceTracker{})
 	if warning := errors.Join(storeWarning, fetchErr, persistErr); warning != nil {
-		return warning, nil
+		return warning
 	}
-	return a.db.ClearAppStateRecoveryIntent(string(collection), pending.generation), nil
+	return a.db.ClearAppStateRecoveryIntent(string(pending.collection), pending.generation)
 }

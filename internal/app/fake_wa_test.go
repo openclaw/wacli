@@ -1115,13 +1115,11 @@ func (f *fakeWA) MarkChatAsRead(ctx context.Context, target types.JID, read bool
 	return nil, nil
 }
 
-func (f *fakeWA) DeleteChat(ctx context.Context, target types.JID, lastMsgTS time.Time, lastMsgKey *waCommon.MessageKey, beforeApply func()) ([]any, error) {
+func (f *fakeWA) DeleteChatOnce(ctx context.Context, target types.JID, lastMsgTS time.Time, lastMsgKey *waCommon.MessageKey) error {
 	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.deleteChatCalls = append(f.deleteChatCalls, fakeDeleteChatCall{target: target, lastMsgTS: lastMsgTS, lastMsgKey: lastMsgKey})
-	err := f.deleteChatErr
-	f.mu.Unlock()
-	beforeApply()
-	return nil, err
+	return f.deleteChatErr
 }
 
 func (f *fakeWA) FetchAppState(ctx context.Context, name string, fullSync, onlyIfNotSynced bool) error {

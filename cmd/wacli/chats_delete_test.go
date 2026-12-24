@@ -269,6 +269,13 @@ func TestChatsDeleteDelegatesThroughProductionServerWhenStoreLocked(t *testing.T
 		"error": nil,
 	})
 
+	fake.deleted.StoreWarning = errors.New("connection lost")
+	stdout, stderr, err = runPresenceDelegateHelper(t, args)
+	<-fake.calls
+	if err != nil || !strings.Contains(stdout, `"store_warning":"connection lost"`) || !strings.Contains(stderr, "do not retry the delete") {
+		t.Fatalf("accepted delete with a warning: %v stdout=%q stderr=%q", err, stdout, stderr)
+	}
+
 	fake.err = &app.ChatDeleteRefusal{Code: app.ChatDeleteNewerMessages, Reason: "2 stored message(s) are later"}
 	stdout, stderr, err = runPresenceDelegateHelper(t, args)
 	if err == nil {

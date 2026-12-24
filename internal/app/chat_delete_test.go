@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/openclaw/wacli/internal/store"
+	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/types"
@@ -295,9 +296,9 @@ func TestDeleteChatReturnsWhatsAppsError(t *testing.T) {
 		err     error
 		unknown bool
 	}{
-		"rejected":             {err: fmt.Errorf("%w (regular_high): 500", whatsmeow.ErrAppStateUpdate)},
-		"no answer":            {err: whatsmeow.ErrIQTimedOut, unknown: true},
-		"accepted, then ended": {err: errors.New("failed to fetch app state after sending update"), unknown: true},
+		"rejected":      {err: fmt.Errorf("%w (regular_high): 500", whatsmeow.ErrAppStateUpdate)},
+		"not connected": {err: wa.ErrNotConnected},
+		"no answer":     {err: whatsmeow.ErrIQTimedOut, unknown: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f.deleteChatErr = tt.err
@@ -309,7 +310,42 @@ func TestDeleteChatReturnsWhatsAppsError(t *testing.T) {
 			if got := strings.Contains(err.Error(), "may still have gone through"); got != tt.unknown {
 				t.Fatalf("error = %v, outcome unknown = %v, want %v", err, got, tt.unknown)
 			}
+			if got := strings.Contains(err.Error(), "nothing was deleted"); got == tt.unknown {
+				t.Fatalf("error = %v, want it to say whether something was deleted", err)
+			}
 		})
+	}
+}
+
+// WhatsApp took the delete, so a failure to catch up afterwards is a warning,
+// and what is missing is fetched again before the next change.
+func TestDeleteChatWarnsWhenOnlyTheLocalUpdateFails(t *testing.T) {
+	a, f := deleteChatTestApp(t)
+	chat := types.JID{User: "15550003535", Server: types.DefaultUserServer}
+	f.lids[types.JID{User: "200000000000035", Server: types.HiddenUserServer}] = chat
+	through := time.Date(2026, 3, 4, 10, 0, 0, 0, time.UTC)
+	storeChatMessage(t, a, chat, "last", through, false)
+	pending := func() bool {
+		t.Helper()
+		required, err := a.db.AppStateRecoveryRequired(string(appstate.WAPatchRegularHigh))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return required
+	}
+
+	deleted, err := a.DeleteChat(context.Background(), chat, through)
+	if err != nil || deleted.StoreWarning != nil || pending() {
+		t.Fatalf("deleted = %+v, error = %v, pending = %v; want a settled delete", deleted, err, pending())
+	}
+	fetchErr := errors.New("connection lost")
+	f.appStateFetchErrs = []error{nil, fetchErr}
+	deleted, err = a.DeleteChat(context.Background(), chat, through)
+	if err != nil || deleted.LastMessageID != "last" || !errors.Is(deleted.StoreWarning, fetchErr) || !pending() {
+		t.Fatalf("deleted = %+v, error = %v, pending = %v; want the delete with a warning", deleted, err, pending())
+	}
+	if calls := deleteChatCalls(f); len(calls) != 2 {
+		t.Fatalf("delete calls = %+v, want one each", calls)
 	}
 }
 

@@ -3,23 +3,40 @@ package wa
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
 	waBinary "go.mau.fi/whatsmeow/binary"
+	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/types"
 	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
-// DeleteMessageForMeOnce submits one mutation and stops at acknowledgement.
-// SendAppState retries a conflict and its IQ can replay after reconnect.
-// Neither retry can revalidate the bound row. The app owns the post-write fetch.
+// DeleteMessageForMeOnce submits a message delete for this account once.
 func (c *Client) DeleteMessageForMeOnce(ctx context.Context, info types.MessageInfo) error {
+	return c.sendDeleteOnce(ctx, buildDeleteForMePatch(info, false))
+}
+
+// DeleteChatOnce submits a chat delete for this account once, through the given
+// last message, keeping media already saved on the phone. lastMsgTS must be
+// set: whatsmeow reads a zero time as now, which would reach past the caller's
+// last message.
+func (c *Client) DeleteChatOnce(ctx context.Context, target types.JID, lastMsgTS time.Time, lastMsgKey *waCommon.MessageKey) error {
+	if lastMsgTS.IsZero() {
+		return fmt.Errorf("delete chat %s: the last message's time is required", target)
+	}
+	return c.sendDeleteOnce(ctx, appstate.BuildDeleteChat(target, lastMsgTS, lastMsgKey, false))
+}
+
+// sendDeleteOnce submits one mutation and stops at acknowledgement.
+// SendAppState retries a conflict and its IQ can replay after reconnect.
+// Neither retry can recheck the target. The app owns the post-write fetch.
+func (c *Client) sendDeleteOnce(ctx context.Context, patch appstate.PatchInfo) error {
 	cli := c.connectedClient()
 	if cli == nil {
 		return ErrNotConnected
 	}
-	patch := buildDeleteForMePatch(info, false)
 	name := string(patch.Type)
 	version, hash, err := cli.Store.AppState.GetAppStateVersion(ctx, name)
 	if err != nil {
