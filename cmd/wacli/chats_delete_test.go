@@ -325,8 +325,9 @@ func TestChatsDeleteReportsAnUnknownOutcomeWhenTheReplyIsLost(t *testing.T) {
 func TestDelegatedDeleteChatStopsWhenItsCallerDisconnects(t *testing.T) {
 	serverConn, clientConn := net.Pipe()
 	defer clientConn.Close()
-	stopped := make(chan struct{})
+	waiting, stopped := make(chan struct{}), make(chan struct{})
 	go handleSendDelegateConn(context.Background(), serverConn, func(ctx context.Context, _ sendDelegateRequest) (sendDelegateResponse, error) {
+		close(waiting)
 		<-ctx.Done()
 		close(stopped)
 		return sendDelegateResponse{}, ctx.Err()
@@ -335,6 +336,11 @@ func TestDelegatedDeleteChatStopsWhenItsCallerDisconnects(t *testing.T) {
 		Version: sendDelegateVersion, Kind: deleteChatKind, To: "15550001010@s.whatsapp.net", Through: "2026-03-04T10:00:00Z", TimeoutMS: 30000,
 	}); err != nil {
 		t.Fatalf("encode request: %v", err)
+	}
+	select {
+	case <-waiting:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the delete did not start")
 	}
 	if err := clientConn.Close(); err != nil {
 		t.Fatalf("disconnect: %v", err)
