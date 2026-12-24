@@ -39,8 +39,7 @@ func newMessagesEditCmd(flags *rootFlags) *cobra.Command {
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
 
-			a, lk, err := newApp(ctx, flags, true, false)
-			if err != nil {
+			a, lk, err := newAppOrDelegate(ctx, flags, func(ctx context.Context, err error) error {
 				resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{
 					Kind:           editDelegateKind(mentionedJIDs),
 					To:             chat,
@@ -65,6 +64,9 @@ func newMessagesEditCmd(flags *rootFlags) *cobra.Command {
 					fmt.Fprintf(os.Stdout, "Edited message %s in %s (id %s)\n", resp.Target, resp.To, resp.ID)
 					return nil
 				}
+				return err
+			})
+			if a == nil {
 				return err
 			}
 			defer closeApp(a, lk)

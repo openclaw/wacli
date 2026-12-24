@@ -27,7 +27,7 @@ Store selection and the supported legacy Linux directory fallback are documented
 
 ## Locking and read-only access
 
-Commands that write local state or access the live WhatsApp session acquire the per-store lock. `--lock-wait` controls bounded waiting. `--read-only` and `WACLI_READONLY=1` reject intentional writes; local readers can inspect the mirror while sync owns the lock.
+Commands that write local state or access the live WhatsApp session acquire the per-store lock. `--lock-wait` controls bounded waiting. When a running `sync --follow` can take the command, it goes there without waiting for the lock. `--read-only` and `WACLI_READONLY=1` reject intentional writes; local readers can inspect the mirror while sync owns the lock.
 
 After startup, `sync --follow` keeps ownership of the session and lock. Its local socket or Windows named pipe accepts supported requests from other commands. Callers still enforce the command's read-only policy and format the result.
 

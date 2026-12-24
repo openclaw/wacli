@@ -29,9 +29,9 @@ const (
 	sendDelegateReplyMargin = 500 * time.Millisecond
 )
 
-var errSendDelegateUnavailable = errors.New("send delegate unavailable")
-
 type sendDelegateRequest struct {
+	ForMe *store.DeleteForMeIdentity `json:"delete_for_me,omitempty"`
+
 	TargetChat           string   `json:"target_chat,omitempty"`
 	TargetAlias          string   `json:"target_alias,omitempty"`
 	HealthVersion        int      `json:"health_version,omitempty"`
@@ -49,6 +49,7 @@ type sendDelegateRequest struct {
 	Mentions             []string `json:"mentions,omitempty"`
 	ReplyTo              string   `json:"reply_to,omitempty"`
 	ReplyToSender        string   `json:"reply_to_sender,omitempty"`
+	ReplyToChat          string   `json:"reply_to_chat,omitempty"`
 	NoPreview            bool     `json:"no_preview,omitempty"`
 	AllowSelf            bool     `json:"allow_self,omitempty"`
 	Ephemeral            bool     `json:"ephemeral,omitempty"`
@@ -109,6 +110,7 @@ type sendDelegateRequest struct {
 }
 
 type sendDelegateResponse struct {
+	DeletedForMe   bool                `json:"deleted_for_me,omitempty"`
 	RapidWarning   string              `json:"rapid_send_warning,omitempty"`
 	Health         *syncHealthResult   `json:"health,omitempty"`
 	OK             bool                `json:"ok"`
@@ -154,47 +156,45 @@ type sendDelegateExecutor func(context.Context, sendDelegateRequest) (sendDelega
 func delegateSend(ctx context.Context, flags *rootFlags, req sendDelegateRequest) (sendDelegateResponse, error) {
 	req.Version = sendDelegateVersion
 	req.TimeoutMS = durationMillis(flags.timeout)
-	storeDir, err := resolveStoreDir(flags)
-	if err != nil {
-		return sendDelegateResponse{}, err
+	conn := delegate.ReadyConn(ctx)
+	if conn == nil {
+		storeDir, err := resolveStoreDir(flags)
+		if err != nil {
+			return sendDelegateResponse{}, err
+		}
+		conn, err = delegate.Dial(ctx, storeDir)
+		if err != nil {
+			return sendDelegateResponse{}, fmt.Errorf("%w: %v", delegate.ErrUnavailable, err)
+		}
+		defer conn.Close()
 	}
-	conn, err := delegate.Dial(ctx, storeDir)
-	if err != nil {
-		return sendDelegateResponse{}, fmt.Errorf("%w: %v", errSendDelegateUnavailable, err)
-	}
-	defer conn.Close()
 
 	deadline := time.Now().Add(commandTimeout(flags))
 	// Lock waits and validation have already consumed part of the caller's budget.
 	if parentDeadline, ok := ctx.Deadline(); ok && parentDeadline.Before(deadline) {
 		deadline = parentDeadline
 	}
-	if req.Kind == mediaDownloadKind || req.Kind == syncHealthKind || req.Kind == deleteKind || req.Kind == deleteChatKind {
-		// DialContext alone does not cancel an established socket. Closing it
-		// wakes a blocked read and lets the owner observe a disconnected caller.
-		stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
-		defer stopCancel()
+	if err := ctx.Err(); err != nil {
+		return sendDelegateResponse{}, err
 	}
+	// DialContext does not cancel an established socket.
+	stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopCancel()
 	req.DeadlineUnixMS = deadline.UnixMilli()
 	_ = conn.SetDeadline(deadline)
-	// A delete whose answer is lost may have run: say so instead of failing it.
-	var outcomeUnknown func(error) error
-	switch req.Kind {
-	case deleteKind:
-		outcomeUnknown = deleteOutcomeUnknown
-	case deleteChatKind:
-		outcomeUnknown = app.ChatDeleteOutcomeUnknown
-	}
 	if err := json.NewEncoder(conn).Encode(req); err != nil {
-		if outcomeUnknown != nil {
-			return sendDelegateResponse{}, outcomeUnknown(err)
+		if errors.Is(err, delegate.ErrUnavailable) {
+			return sendDelegateResponse{}, err
 		}
-		return sendDelegateResponse{}, err
+		if req.isDelete() {
+			return sendDelegateResponse{}, req.deleteOutcomeUnknown(err)
+		}
+		return sendDelegateResponse{}, fmt.Errorf("could not write the %s request to sync; check before retrying: %w", req.Kind, err)
 	}
 	var resp sendDelegateResponse
 	if err := json.NewDecoder(conn).Decode(&resp); err != nil {
-		if outcomeUnknown != nil {
-			return sendDelegateResponse{}, outcomeUnknown(err)
+		if req.isDelete() {
+			return sendDelegateResponse{}, req.deleteOutcomeUnknown(err)
 		}
 		if req.Kind == mediaDownloadKind && ctx.Err() != nil {
 			return sendDelegateResponse{}, fmt.Errorf("media caller stopped waiting; recovery may have completed, check the exact local file before retrying: %w", ctx.Err())
@@ -211,11 +211,14 @@ func delegateSend(ctx context.Context, flags *rootFlags, req sendDelegateRequest
 			// before the deadline. Say so, because a blind retry can send twice.
 			return sendDelegateResponse{}, fmt.Errorf("no reply from the running sync process before the timeout; the %s may still have gone through, so check before retrying: %w", req.Kind, err)
 		}
-		return sendDelegateResponse{}, err
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		return sendDelegateResponse{}, fmt.Errorf("lost reply from the running sync process; the %s may still have gone through, so check before retrying: %w", req.Kind, err)
 	}
 	if !resp.OK {
-		if outcomeUnknown != nil && resp.Error == "" {
-			return sendDelegateResponse{}, outcomeUnknown(errors.New("malformed reply from the running sync process"))
+		if req.isDelete() && resp.Error == "" {
+			return sendDelegateResponse{}, req.deleteOutcomeUnknown(errors.New("malformed reply from the running sync process"))
 		}
 		return sendDelegateResponse{}, errors.New(resp.Error)
 	}
@@ -228,7 +231,7 @@ func tryDelegateSend(ctx context.Context, flags *rootFlags, lockErr error, req s
 	}
 	resp, err := delegateSend(ctx, flags, req)
 	if err != nil {
-		if errors.Is(err, errSendDelegateUnavailable) {
+		if errors.Is(err, delegate.ErrUnavailable) {
 			return sendDelegateResponse{}, false, lockErr
 		}
 		return sendDelegateResponse{}, true, err
@@ -292,6 +295,9 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 
 	var req sendDelegateRequest
 	if err := json.NewDecoder(conn).Decode(&req); err != nil {
+		if errors.Is(err, io.EOF) {
+			return
+		}
 		_ = json.NewEncoder(conn).Encode(sendDelegateResponse{OK: false, Error: err.Error()})
 		return
 	}
@@ -319,10 +325,20 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 	// transport alive through its budget and the final response write.
 	_ = conn.SetDeadline(deadline.Add(sendDelegateResponseGrace))
 
-	if req.Kind == mediaDownloadKind || req.Kind == deleteKind || req.Kind == deleteChatKind {
+	if req.Kind != syncHealthKind {
 		// A disconnected caller cancels queued work. Drain any trailing
-		// framing bytes before treating EOF as the end of the request.
-		go func() { _, _ = io.Copy(io.Discard, conn); cancel() }()
+		// framing bytes first. End of input alone is no disconnect: the caller
+		// may have closed only its writing side and still wait for the reply.
+		go func() {
+			if _, err := io.Copy(io.Discard, conn); err == nil {
+				delegate.WaitPeerClosed(conn)
+			}
+			cancel()
+		}()
+	}
+	// The queue can release a slot before the disconnect watcher runs.
+	callerGone := func() bool {
+		return requestCtx.Err() != nil || delegate.PeerClosed(conn)
 	}
 	if req.Kind == mediaDownloadKind {
 		if mediaSlot == nil || req.Version != sendDelegateVersion {
@@ -336,7 +352,7 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 		case <-mediaSlot:
 			defer func() { mediaSlot <- struct{}{} }()
 		}
-		if requestCtx.Err() != nil {
+		if callerGone() {
 			_ = json.NewEncoder(conn).Encode(sendDelegateResponse{OK: false, Error: "media request expired before recovery dispatch"})
 			return
 		}
@@ -349,10 +365,10 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 		_ = json.NewEncoder(conn).Encode(resp)
 		return
 	}
-	if req.Kind == chatStateKind || req.Kind == contactsSaveKind || req.Kind == deleteChatKind {
+	if req.Kind == chatStateKind || req.Kind == contactsSaveKind || req.Kind == deleteForMeKind || req.Kind == deleteChatKind {
 		// The app-state coordinator owns these writes; recovery must not hold
 		// the message-send queue (#454).
-		if requestCtx.Err() != nil {
+		if callerGone() {
 			_ = json.NewEncoder(conn).Encode(sendDelegateResponse{OK: false, Error: "request deadline passed before dispatch; it was not sent"})
 			return
 		}
@@ -404,7 +420,7 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 	}
 
 	// Timer delivery can lag wall-clock expiry, including while pacing.
-	if requestCtx.Err() != nil || !time.Now().Before(deadline) {
+	if callerGone() || !time.Now().Before(deadline) {
 		refuse()
 		return
 	}
@@ -428,8 +444,8 @@ func writeDelegateResult(conn net.Conn, requestCtx context.Context, req sendDele
 		return
 	}
 	if err != nil {
-		// Both deletes say themselves when their outcome is unknown.
-		if req.Kind != deleteKind && req.Kind != deleteChatKind && (requestCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+		// Deletes say themselves when their outcome is unknown.
+		if !req.isDelete() && (requestCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
 			err = fmt.Errorf("delegated %s failed after dispatch and may still have gone through; check before retrying: %w", req.Kind, err)
 		}
 		resp = sendDelegateResponse{OK: false, Error: err.Error()}
@@ -440,6 +456,9 @@ func writeDelegateResult(conn net.Conn, requestCtx context.Context, req sendDele
 func executeDelegatedSend(parent context.Context, a *app.App, req sendDelegateRequest) (sendDelegateResponse, error) {
 	if req.Version != sendDelegateVersion {
 		return sendDelegateResponse{}, fmt.Errorf("unsupported send delegate version %d", req.Version)
+	}
+	if (req.ForMe != nil) != (req.Kind == deleteForMeKind) {
+		return sendDelegateResponse{}, fmt.Errorf("delete-for-me identity and request kind must match; nothing was deleted")
 	}
 	ctx, cancel := context.WithTimeout(parent, millisDuration(req.TimeoutMS, 5*time.Minute))
 	defer cancel()
@@ -468,7 +487,7 @@ func executeDelegatedSend(parent context.Context, a *app.App, req sendDelegateRe
 		}
 		result, err := executeExactMediaDownload(ctx, a, req.To, req.ID, req.RetryOnPhone, maxSize)
 		return sendDelegateResponse{OK: err == nil, Media: result}, err
-	case "text":
+	case "text", privateReplyTextKind:
 		return executeDelegatedText(ctx, a, req)
 	case "file", "voice", voiceMetadataKind:
 		return executeDelegatedFile(ctx, a, req)
@@ -492,6 +511,8 @@ func executeDelegatedSend(parent context.Context, a *app.App, req sendDelegateRe
 		return executeDelegatedPresenceSubscribe(ctx, a, req)
 	case deleteKind:
 		return executeDelegatedDelete(ctx, delegatedDeleteFor(a), req)
+	case deleteForMeKind:
+		return executeDelegatedDeleteForMe(ctx, delegatedDeleteFor(a), req)
 	case "edit", editMentionsKind:
 		return executeDelegatedEdit(ctx, a, req)
 	case pinMessageKind:
@@ -680,7 +701,10 @@ func executeDelegatedEdit(ctx context.Context, a *app.App, req sendDelegateReque
 	return sendDelegateResponse{OK: true, Sent: true, To: chatJID.String(), ID: string(sentID), Target: msg.MsgID}, nil
 }
 
-func executeDelegatedText(ctx context.Context, a *app.App, req sendDelegateRequest) (sendDelegateResponse, error) {
+func executeDelegatedText(ctx context.Context, a delegatedFileApp, req sendDelegateRequest) (sendDelegateResponse, error) {
+	if err := validateDelegatedPrivateReply(req); err != nil {
+		return sendDelegateResponse{}, err
+	}
 	ephemeral := textEphemeralOptions{
 		Enabled:     req.Ephemeral,
 		Duration:    req.EphemeralDuration,
@@ -708,7 +732,7 @@ func executeDelegatedText(ctx context.Context, a *app.App, req sendDelegateReque
 	}
 	preview, previewWarning := fetchLinkPreview(ctx, req.Message, req.NoPreview)
 	var thumbnailWarning string
-	msgID, storeErr, err := sendTextWithHistory(ctx, a, reconnectForSend(a), toJID, req.Message, req.ReplyTo, req.ReplyToSender, preview, mentionedJIDs, ephemeral, textSendOptions{allowSelf: req.AllowSelf, warn: func(msg string) { thumbnailWarning = msg }})
+	msgID, storeErr, err := sendTextWithHistory(ctx, a, reconnectForSend(a), toJID, req.Message, req.ReplyTo, req.ReplyToSender, preview, mentionedJIDs, ephemeral, textSendOptions{allowSelf: req.AllowSelf, replyToChat: req.ReplyToChat, warn: func(msg string) { thumbnailWarning = msg }})
 	if err != nil {
 		return sendDelegateResponse{}, err
 	}

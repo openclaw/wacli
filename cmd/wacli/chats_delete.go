@@ -54,7 +54,7 @@ func runChatsDelete(flags *rootFlags, chat, through string) error {
 	if err := flags.requireWritable(); err != nil {
 		return err
 	}
-	// The default account can change while this waits for the lock.
+	// The default account can change before a running sync gets the request.
 	flags, err = bindDeleteStore(flags)
 	if err != nil {
 		return err
@@ -63,8 +63,7 @@ func runChatsDelete(flags *rootFlags, chat, through string) error {
 	ctx, cancel := withTimeout(context.Background(), flags)
 	defer cancel()
 
-	a, lk, err := newApp(ctx, flags, true, false)
-	if err != nil {
+	a, lk, err := newAppOrDelegate(ctx, flags, func(ctx context.Context, err error) error {
 		resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{Kind: deleteChatKind, To: jid.String(), Through: at.Format(time.RFC3339Nano)})
 		if !delegated {
 			return err
@@ -76,6 +75,9 @@ func runChatsDelete(flags *rootFlags, chat, through string) error {
 			return app.ChatDeleteOutcomeUnknown(errors.New("unexpected reply from the running sync process"))
 		}
 		return writeChatDeleteResult(flags, resp.Chat, resp.LastMessageID, resp.DeletedThrough)
+	})
+	if a == nil {
+		return err
 	}
 	defer closeApp(a, lk)
 

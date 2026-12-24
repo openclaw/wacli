@@ -60,6 +60,29 @@ var schemaMigrations = []migration{
 	{version: 48, name: "message delivery replay state", up: migrateDeliveryState},
 	{version: 49, name: "separate archive snapshot boundaries", up: migrateChatAutoUnarchive},
 	{version: buttonSearchVersion, name: "search message button labels and URLs", up: migrateButtonSearch},
+	{version: 51, name: "incoming scheduled messages", up: migrateScheduledMessages},
+	{version: 52, name: "group message author identity", up: migrateGroupAuthorLID},
+}
+
+func migrateGroupAuthorLID(d *DB) error {
+	if exists, err := d.tableExists("messages"); err != nil || !exists {
+		return err
+	}
+	if err := d.addMissingColumns("messages", schemaColumn{"group_author_lid", `ALTER TABLE messages ADD COLUMN group_author_lid TEXT`}); err != nil {
+		return err
+	}
+	// Preserve legacy participants before an upsert or LID repair can
+	// normalize their address. Avoid scanning and rewriting old archives.
+	_, err := d.sql.Exec(`CREATE TABLE IF NOT EXISTS private_group_replies (
+		msg_id TEXT PRIMARY KEY, chat_jid TEXT NOT NULL, author_lid TEXT NOT NULL
+	);
+	CREATE INDEX IF NOT EXISTS private_group_replies_chat ON private_group_replies(chat_jid);
+	CREATE INDEX IF NOT EXISTS private_group_replies_author ON private_group_replies(author_lid);
+	CREATE TRIGGER IF NOT EXISTS preserve_group_author AFTER UPDATE OF sender_jid ON messages
+		WHEN old.chat_jid LIKE '%@g.us' AND old.sender_jid LIKE '%@lid'
+		AND new.group_author_lid IS NULL AND new.deleted_at IS NULL AND new.payload_purged_at IS NULL
+		BEGIN UPDATE messages SET group_author_lid=old.sender_jid WHERE rowid=new.rowid; END;`)
+	return err
 }
 
 func migrateDeliveryState(d *DB) error {

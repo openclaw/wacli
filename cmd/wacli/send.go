@@ -47,6 +47,7 @@ func newSendTextCmd(flags *rootFlags) *cobra.Command {
 	var mentions []string
 	var replyTo string
 	var replyToSender string
+	var replyToChat string
 	var noPreview bool
 	var allowSelf bool
 	var ephemeral bool
@@ -63,6 +64,11 @@ func newSendTextCmd(flags *rootFlags) *cobra.Command {
 			}
 			if err := flags.requireWritable(); err != nil {
 				return err
+			}
+			if replyToChat != "" {
+				if _, err := parsePrivateReplySource(replyTo, replyToChat); err != nil {
+					return err
+				}
 			}
 			if messageEscapes {
 				decoded, err := decodeMessageEscapes(message)
@@ -83,23 +89,26 @@ func newSendTextCmd(flags *rootFlags) *cobra.Command {
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
 
-			a, lk, err := newApp(ctx, flags, true, false)
-			if err != nil {
-				return delegateSendAndPrint(ctx, flags, err, sendDelegateRequest{
-					Kind:                 "text",
+			a, lk, err := newAppOrDelegate(ctx, flags, func(ctx context.Context, err error) error {
+				return explainPrivateReplyDelegateError(delegateSendAndPrint(ctx, flags, err, sendDelegateRequest{
+					Kind:                 textDelegateKind(replyToChat),
 					To:                   to,
 					Pick:                 pick,
 					Message:              message,
 					Mentions:             mentions,
 					ReplyTo:              replyTo,
 					ReplyToSender:        replyToSender,
+					ReplyToChat:          replyToChat,
 					NoPreview:            noPreview,
 					AllowSelf:            allowSelf,
 					Ephemeral:            ephemeralOpts.Enabled,
 					EphemeralDuration:    ephemeralOpts.Duration,
 					EphemeralDurationSet: ephemeralOpts.DurationSet,
 					PostSendWaitMS:       durationMillis(postSendWait),
-				})
+				}))
+			})
+			if a == nil {
+				return err
 			}
 			defer closeApp(a, lk)
 
@@ -126,7 +135,7 @@ func newSendTextCmd(flags *rootFlags) *cobra.Command {
 			}
 
 			preview, previewWarning := fetchLinkPreview(ctx, message, noPreview)
-			msgID, storeErr, err := sendTextWithHistory(ctx, a, reconnectForSend(a), toJID, message, replyTo, replyToSender, preview, mentionedJIDs, ephemeralOpts, textSendOptions{allowSelf: allowSelf, warn: func(msg string) { warnSend(os.Stderr, msg) }})
+			msgID, storeErr, err := sendTextWithHistory(ctx, a, reconnectForSend(a), toJID, message, replyTo, replyToSender, preview, mentionedJIDs, ephemeralOpts, textSendOptions{allowSelf: allowSelf, replyToChat: replyToChat, warn: func(msg string) { warnSend(os.Stderr, msg) }})
 			if err != nil {
 				return err
 			}
@@ -154,6 +163,7 @@ func newSendTextCmd(flags *rootFlags) *cobra.Command {
 	cmd.Flags().StringArrayVar(&mentions, "mention", nil, "phone number or user JID to mention (repeatable)")
 	cmd.Flags().StringVar(&replyTo, "reply-to", "", "message ID to quote/reply to")
 	cmd.Flags().StringVar(&replyToSender, "reply-to-sender", "", "sender JID of the quoted message (required for unsynced group replies)")
+	cmd.Flags().StringVar(&replyToChat, "reply-to-chat", "", "group JID holding the --reply-to message, to reply privately to its author")
 	cmd.Flags().BoolVar(&noPreview, "no-preview", false, "disable automatic link previews for the first URL in text")
 	cmd.Flags().BoolVar(&allowSelf, "allow-self", false, "allow sending to the linked account itself (delivery is not guaranteed)")
 	cmd.Flags().BoolVar(&ephemeral, "ephemeral", false, "send with the disappearing-message timer for this chat")
@@ -210,10 +220,18 @@ func outboundTextDisplayText(text string, quote *waProto.ContextInfo) string {
 }
 
 func persistOutboundTextWith(ctx context.Context, db *store.DB, resolver outboundTextResolver, chat types.JID, msgID, text string, now time.Time, contexts ...*waProto.ContextInfo) error {
-	chat = canonicalOutboundChat(ctx, resolver, chat)
 	var quote *waProto.ContextInfo
 	if len(contexts) > 0 {
 		quote = contexts[0]
+	}
+	quotedSender := quote.GetParticipant()
+	if quote.GetRemoteJID() != "" {
+		// A private quote verified the requested address. Do not replace
+		// it or its participant with a potentially stale reverse mapping.
+		chat = chat.ToNonAD()
+	} else {
+		chat = canonicalOutboundChat(ctx, resolver, chat)
+		quotedSender = canonicalOutboundQuoteSender(ctx, resolver, quotedSender)
 	}
 	chatName := resolver.ResolveChatName(ctx, chat, "")
 	var storeErr error
@@ -231,7 +249,7 @@ func persistOutboundTextWith(ctx context.Context, db *store.DB, resolver outboun
 		Text:            text,
 		DisplayText:     outboundTextDisplayText(text, quote),
 		QuotedMsgID:     quote.GetStanzaID(),
-		QuotedSenderJID: canonicalOutboundQuoteSender(ctx, resolver, quote.GetParticipant()),
+		QuotedSenderJID: quotedSender,
 	}); err != nil {
 		storeErr = errors.Join(storeErr, fmt.Errorf("message update: %w", err))
 	}
@@ -252,6 +270,7 @@ type textMessageSender interface {
 	SendText(ctx context.Context, to types.JID, text string) (types.MessageID, error)
 	GetGroupInfo(ctx context.Context, jid types.JID) (*types.GroupInfo, error)
 	ResolvePNToLID(ctx context.Context, jid types.JID) types.JID
+	GetUserInfo(ctx context.Context, jids []types.JID) (map[types.JID]types.UserInfo, error)
 	ResolveLIDToPN(ctx context.Context, jid types.JID) types.JID
 	LinkedJID() string
 	LinkedLID() string
@@ -265,6 +284,9 @@ type textEphemeralOptions struct {
 
 type textSendOptions struct {
 	allowSelf bool
+	// replyToChat is the source group of a private reply; empty quotes a
+	// message from the destination chat.
+	replyToChat string
 	// Capture the context constructed for the accepted native message. History
 	// must not reconstruct its participant from flags or a second store lookup.
 	replyContext **waProto.ContextInfo
@@ -294,7 +316,25 @@ func sendTextMessageWithSender(ctx context.Context, sender textMessageSender, db
 			return "", err
 		}
 	}
-	reply, err := buildReplyContextInfo(ctx, sender, db, to, replyTo, replyToSender)
+	var reply *waProto.ContextInfo
+	var err error
+	if options.replyToChat != "" {
+		reply, err = buildPrivateReplyContextInfo(ctx, sender, db, to, replyTo, replyToSender, options.replyToChat)
+		if err == nil {
+			// Pin delivery to the verified account independently of the
+			// source group's addressing mode.
+			to, err = types.ParseJID(reply.GetParticipant())
+			if err != nil || to.Server != types.HiddenUserServer || to.User == "" {
+				return "", fmt.Errorf("verified linked account LID unavailable for private reply")
+			}
+			to = to.ToNonAD()
+			if !options.allowSelf {
+				err = validateTextRecipient(sender, to)
+			}
+		}
+	} else {
+		reply, err = buildReplyContextInfo(ctx, sender, db, to, replyTo, replyToSender)
+	}
 	if err != nil {
 		return "", err
 	}

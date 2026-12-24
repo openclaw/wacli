@@ -67,8 +67,7 @@ func runPresenceSubscribe(flags *rootFlags, to string, wait time.Duration) error
 	ctx, cancel := withTimeout(context.Background(), flags)
 	defer cancel()
 
-	a, lk, err := newApp(ctx, flags, true, false)
-	if err != nil {
+	a, lk, err := newAppOrDelegate(ctx, flags, func(ctx context.Context, err error) error {
 		resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{
 			Kind:           presenceSubscribeKind,
 			To:             to,
@@ -80,6 +79,9 @@ func runPresenceSubscribe(flags *rootFlags, to string, wait time.Duration) error
 			}
 			return writePresenceSubscribeOutput(flags, resp.To, wait, resp.Presence)
 		}
+		return err
+	})
+	if a == nil {
 		return err
 	}
 	defer closeApp(a, lk)
@@ -183,8 +185,7 @@ func runPresence(flags *rootFlags, to string, state types.ChatPresence, media st
 	ctx, cancel := withTimeout(context.Background(), flags)
 	defer cancel()
 
-	a, lk, err := newApp(ctx, flags, true, false)
-	if err != nil {
+	a, lk, err := newAppOrDelegate(ctx, flags, func(ctx context.Context, err error) error {
 		resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{
 			Kind:          "presence",
 			To:            to,
@@ -197,6 +198,9 @@ func runPresence(flags *rootFlags, to string, state types.ChatPresence, media st
 			}
 			return writePresenceOutput(flags, state, resp)
 		}
+		return err
+	})
+	if a == nil {
 		return err
 	}
 	defer closeApp(a, lk)

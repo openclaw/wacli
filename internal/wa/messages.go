@@ -526,9 +526,58 @@ func extractPlainText(m *waProto.Message, pm *ParsedMessage) {
 		pm.Text = m.GetExtendedTextMessage().GetText()
 	case m.GetRichResponseMessage() != nil:
 		pm.Text = richResponseText(m.GetRichResponseMessage())
+	case m.GetEventMessage() != nil || m.GetEventInviteMessage() != nil:
+		pm.Text = eventText(m)
 	case m.GetGroupInviteMessage() != nil:
 		pm.Text = groupInviteText(m.GetGroupInviteMessage())
 	}
+}
+
+// Events arrive in live messages, history and quoted replies. Keep the
+// absolute start and end times independent of the linked device's time zone.
+func eventText(m *waProto.Message) string {
+	var title, details, place, link, mapLink string
+	var start, end int64
+	var canceled bool
+	label := "[Event]"
+	if invite := m.GetEventInviteMessage(); invite != nil {
+		label = "[Event invite]"
+		title, details, place, link = invite.GetEventTitle(), invite.GetCaption(), invite.GetLocationName(), invite.GetCallLink()
+		start, end = invite.GetStartTime(), invite.GetEndTime()
+		status := invite.GetStatus()
+		canceled = invite.GetIsCanceled() || status == waE2E.EventInviteMessage_CANCELED
+		switch status {
+		case waE2E.EventInviteMessage_SUSPENDED, waE2E.EventInviteMessage_DELETED,
+			waE2E.EventInviteMessage_LEFT_EVENT, waE2E.EventInviteMessage_REMOVED_FROM_INVITE_LIST:
+			label = "[Event invite, " + strings.ToLower(strings.ReplaceAll(status.String(), "_", " ")) + "]"
+		}
+	} else if event := m.GetEventMessage(); event != nil {
+		title, details, link = event.GetName(), event.GetDescription(), event.GetJoinLink()
+		start, end, canceled = event.GetStartTime(), event.GetEndTime(), event.GetIsCanceled()
+		if loc := event.GetLocation(); loc != nil {
+			place = strings.Trim(strings.TrimSpace(loc.GetName())+", "+strings.TrimSpace(loc.GetAddress()), ", ")
+			mapLink = strings.TrimSpace(loc.GetURL())
+			if mapLink == "" && loc.DegreesLatitude != nil && loc.DegreesLongitude != nil {
+				mapLink = fmt.Sprintf("Coordinates %g, %g", loc.GetDegreesLatitude(), loc.GetDegreesLongitude())
+			}
+		}
+	}
+	if canceled {
+		label = "[Canceled event]"
+	}
+	lines := []string{strings.TrimSpace(label + " " + title)}
+	if start > 0 {
+		lines = append(lines, "Start "+time.Unix(start, 0).UTC().Format(time.RFC3339))
+	}
+	if end > 0 {
+		lines = append(lines, "End "+time.Unix(end, 0).UTC().Format(time.RFC3339))
+	}
+	for _, part := range []string{place, mapLink, details, link} {
+		if value := strings.TrimSpace(part); value != "" {
+			lines = append(lines, value)
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 func richResponseText(message *waE2E.AIRichResponseMessage) string {

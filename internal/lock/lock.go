@@ -57,20 +57,31 @@ func ownerInfo(path string) string {
 }
 
 func AcquireWithTimeout(ctx context.Context, storeDir string, wait time.Duration) (*Lock, error) {
+	return AcquireUnless(ctx, storeDir, wait, nil)
+}
+
+// AcquireUnless is AcquireWithTimeout for callers that can finish without the
+// lock. It calls handled after each failed attempt during the wait, and stops
+// waiting with the lock error once handled returns true.
+func AcquireUnless(ctx context.Context, storeDir string, wait time.Duration, handled func(context.Context, error) bool) (*Lock, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if wait <= 0 {
 		return Acquire(storeDir)
 	}
-	deadline := time.NewTimer(wait)
-	defer deadline.Stop()
+	waitCtx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 
+	var lastErr error
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if lastErr != nil && waitCtx.Err() != nil {
+			return nil, fmt.Errorf("timed out waiting for store lock after %s: %w", wait, lastErr)
 		}
 		lk, err := Acquire(storeDir)
 		if err == nil {
@@ -79,11 +90,12 @@ func AcquireWithTimeout(ctx context.Context, storeDir string, wait time.Duration
 		if !IsLocked(err) {
 			return nil, err
 		}
+		lastErr = err
+		if handled != nil && handled(waitCtx, err) {
+			return nil, err
+		}
 		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-deadline.C:
-			return nil, fmt.Errorf("timed out waiting for store lock after %s: %w", wait, err)
+		case <-waitCtx.Done():
 		case <-ticker.C:
 		}
 	}

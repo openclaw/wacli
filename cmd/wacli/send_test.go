@@ -91,6 +91,10 @@ func (s *recordingTextSender) ResolvePNToLID(_ context.Context, _ types.JID) typ
 	return s.linkedLID
 }
 
+func (s *recordingTextSender) GetUserInfo(context.Context, []types.JID) (map[types.JID]types.UserInfo, error) {
+	return nil, nil
+}
+
 func (s *recordingTextSender) ResolveLIDToPN(_ context.Context, jid types.JID) types.JID {
 	if !s.lidToPN.IsEmpty() {
 		return s.lidToPN

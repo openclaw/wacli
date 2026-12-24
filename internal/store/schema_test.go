@@ -29,6 +29,7 @@ func TestOpenCreatesExpectedSchema(t *testing.T) {
 		"downloaded_at", "media_unavailable_at", "revoked", "deleted_for_me", "deleted_at",
 		"deletion_reason", "payload_purged_at", "edited", "edited_ts", "buttons", "content_ts",
 	)
+	requireColumns(t, db, "scheduled_messages", "chat_jid", "sender_jid", "key_id", "msg_id", "envelope", "reveal_key", "scheduled_at", "state")
 	requireColumns(t, db, "message_locations", "chat_jid", "msg_id", "latitude", "longitude", "name", "address", "is_live")
 	requireColumns(t, db, "call_events", "chat_jid", "call_id", "event_type", "direction", "media", "outcome", "duration_secs", "participants")
 	requireColumns(t, db, "starred", "chat_jid", "msg_id", "sender_jid", "from_me", "starred_at")

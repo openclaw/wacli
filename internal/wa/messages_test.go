@@ -1539,3 +1539,85 @@ func TestLegacyNativeFlowIsNotAQuickReply(t *testing.T) {
 		t.Fatalf("unsupported buttons classified as quick replies: %+v", pm.Buttons)
 	}
 }
+
+func TestEventInLiveHistoryAndQuotedReply(t *testing.T) {
+	start := time.Date(2026, 12, 22, 10, 30, 0, 0, time.UTC)
+	const link = "https://meet.google.com/fixture"
+	event := &waE2E.EventMessage{
+		Name:        proto.String("Team walk"),
+		Description: proto.String("Bring water"),
+		StartTime:   proto.Int64(start.Unix()), EndTime: proto.Int64(start.Add(time.Hour).Unix()),
+		Location:    &waE2E.LocationMessage{Name: proto.String("Park"), Address: proto.String("Main gate")},
+		JoinLink:    proto.String(link),
+		ContextInfo: &waE2E.ContextInfo{StanzaID: proto.String("plan")},
+	}
+	msg := &waProto.Message{EventMessage: event}
+	const want = "[Event] Team walk\nStart 2026-12-22T10:30:00Z\nEnd 2026-12-22T11:30:00Z\nPark, Main gate\nBring water\n" + link
+	for _, got := range []ParsedMessage{
+		ParseLiveMessage(&events.Message{Message: msg}),
+		ParseHistoryMessage("123@g.us", &waProto.WebMessageInfo{Message: msg}),
+	} {
+		if got.Text != want || got.ReplyToID != "plan" || got.UnhandledPayload != "" {
+			t.Fatalf("event text=%q reply=%q unhandled=%q", got.Text, got.ReplyToID, got.UnhandledPayload)
+		}
+	}
+	if got := displayTextForProto(msg); got != want {
+		t.Fatalf("quoted event: %q", got)
+	}
+}
+
+func TestCanceledEventWithNoTime(t *testing.T) {
+	evt := &events.Message{Message: &waProto.Message{EventMessage: &waE2E.EventMessage{IsCanceled: proto.Bool(true)}}}
+	if got := ParseLiveMessage(evt).Text; got != "[Canceled event]" {
+		t.Fatalf("cancellation: %q", got)
+	}
+}
+
+func TestEventInviteInHistoryLiveAndQuote(t *testing.T) {
+	start := time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
+	invite := &waE2E.EventInviteMessage{
+		EventTitle: proto.String("Planning meeting"), Caption: proto.String("Bring notes"),
+		StartTime: proto.Int64(start.Unix()), EndTime: proto.Int64(start.Add(90 * time.Minute).Unix()),
+		LocationName: proto.String("Study hall"), CallLink: proto.String("https://meet.google.com/fixture"),
+		Status:      waE2E.EventInviteMessage_ACTIVE.Enum(),
+		ContextInfo: &waE2E.ContextInfo{StanzaID: proto.String("agenda")},
+	}
+	msg := &waProto.Message{EventInviteMessage: invite}
+	const want = "[Event invite] Planning meeting\nStart 2026-12-25T08:00:00Z\nEnd 2026-12-25T09:30:00Z\nStudy hall\nBring notes\nhttps://meet.google.com/fixture"
+	for _, got := range []ParsedMessage{
+		ParseLiveMessage(&events.Message{Message: msg}),
+		ParseHistoryMessage("123@g.us", &waProto.WebMessageInfo{Message: msg}),
+	} {
+		if got.Text != want || got.ReplyToID != "agenda" || got.UnhandledPayload != "" {
+			t.Fatalf("invite text=%q reply=%q unhandled=%q", got.Text, got.ReplyToID, got.UnhandledPayload)
+		}
+	}
+	if got := displayTextForProto(msg); got != want {
+		t.Fatalf("quoted invite: %q", got)
+	}
+	msg.EventInviteMessage = &waE2E.EventInviteMessage{Status: waE2E.EventInviteMessage_CANCELED.Enum()}
+	if got := displayTextForProto(msg); got != "[Canceled event]" {
+		t.Fatalf("canceled invite: %q", got)
+	}
+}
+
+func TestEventLocationAndInviteStatus(t *testing.T) {
+	loc := &waE2E.LocationMessage{DegreesLatitude: proto.Float64(0), DegreesLongitude: proto.Float64(-5)}
+	msg := &waProto.Message{EventMessage: &waE2E.EventMessage{Location: loc}}
+	if got := displayTextForProto(msg); got != "[Event]\nCoordinates 0, -5" {
+		t.Fatalf("coordinate-only event: %q", got)
+	}
+	loc.URL = proto.String("https://example.org/map")
+	if got := displayTextForProto(msg); got != "[Event]\nhttps://example.org/map" {
+		t.Fatalf("event with map URL: %q", got)
+	}
+	invite := &waE2E.EventInviteMessage{Status: waE2E.EventInviteMessage_REMOVED_FROM_INVITE_LIST.Enum()}
+	msg = &waProto.Message{EventInviteMessage: invite}
+	if got := displayTextForProto(msg); got != "[Event invite, removed from invite list]" {
+		t.Fatalf("inactive invite: %q", got)
+	}
+	invite.IsCanceled = proto.Bool(true)
+	if got := displayTextForProto(msg); got != "[Canceled event]" {
+		t.Fatalf("cancellation takes precedence: %q", got)
+	}
+}

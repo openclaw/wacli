@@ -26,6 +26,14 @@ Standalone commands defer phone recovery and history downloads to sync. Sync sen
 
 After an eligible decryption failure, a one-shot sync allows up to 75 seconds for the SDK’s phone request before treating the queue as idle. The wait ends early when the queue advances. The command timeout still applies.
 
+## Incoming scheduled messages
+
+For messages scheduled by someone else, wacli saves the encrypted envelope and WhatsApp’s release notification separately in `wacli.db`. They can arrive in either order and survive a restart. Protect the database and its backups. They can contain pending ciphertext and decryption keys.
+
+The message becomes searchable when both parts arrive, with the scheduled time supplied by WhatsApp. A local timer never unlocks it. If the parts use different addresses for the same person, sync checks for a verified phone number and linked ID mapping at startup and once a minute in follow mode. If WhatsApp omits the time, wacli uses the release notification time. Cancellation suppresses the pending message. When a cancellation arrives before any envelope, it covers that message ID through the cancellation second. When the canceled key is known, a new key can replace it in the same second. A newer replacement envelope for the same message supersedes its old release key. If two envelopes have the same timestamp down to the second, the first valid release decides which one appears. Completion clears the pending content and retains identifiers to suppress replay.
+
+Live sync queues one ordinary message webhook at release. As with other messages, webhook delivery is best effort. History imports and standalone commands do not post webhooks. Old empty rows need a new copy of the envelope and its release notification. This does not add scheduled sending.
+
 ## Command
 
 ```bash
@@ -52,13 +60,16 @@ wacli sync [--once] [--follow] [--idle-exit 30s] [--max-reconnect 5m] [--stale-t
 - Webhook delivery is best-effort: failures, request timeouts, and full-queue drops are logged as warnings and do not stop sync. Retries/backoff are intentionally out of scope for this flag.
 - If neither storage cap is configured, sync prints one warning because WhatsApp history can grow the local database substantially.
 - `WACLI_SYNC_MAX_MESSAGES` and `WACLI_SYNC_MAX_DB_SIZE` apply the same caps to `auth` bootstrap sync and `sync`.
+- With `--lock-wait`, a supported command uses the first available connection to the running sync. A short-lived writer can still release the lock for direct execution. A sync that is starting can accept the command during the wait. The lock wait limits discovery. The original command timeout still covers the whole request, including its reply.
+- If sync stops before any request bytes are written, the command can keep waiting for the lock. After a write, a lost reply or timeout leaves the outcome uncertain. Check the chat before retrying. An explicit refusal from an older sync is final. Restart sync after upgrading.
+- On the macOS and Linux Unix socket, clients can close the write side after sending one JSON request and still read the reply. Closing the connection completely cancels queued work. An operation that already started may still complete.
 - After `sync --follow` finishes startup and opens its local delegate transport, these commands for the same store are delegated to it so they do not fail on the store lock:
   - `send text`, `send file`, `send sticker`, `send voice`, `send status`, `send react`, `send location`, `send contact`, `send poll`, and `send select`.
-  - `poll vote`, `presence typing`, `presence paused`, `messages edit`, `messages pin`, and [delete for everyone](messages.md#edit-and-delete) with `messages delete` or `messages revoke`.
+  - `poll vote`, `presence typing`, `presence paused`, `messages edit`, `messages pin`, and [stored message deletion](messages.md#edit-and-delete) with `messages delete`, `messages revoke` or `messages delete --for-me`.
   - `chats mark-read`, `chats mark-unread`, `chats archive`, `chats unarchive`, `chats pin`, `chats unpin`, `chats mute`, `chats unmute`, and `chats delete`.
   - `contacts check` and `contacts save`.
   - `groups create`, `groups invite link get`, `groups invite link revoke`, and `groups info`.
-- `messages delete` and `messages revoke` use the send queue. The original command timeout includes lock waiting, target lookup and queue time. The follow process makes one revoke call and returns warnings to the caller. An older sync process rejects the request before sending. Restart `sync --follow` after upgrading to enable deletion.
+- Deletes for everyone use the send queue and make one revoke call. `messages delete --for-me` uses the app-state coordinator and makes one account-only patch. Adding `--delete-media` requires the direct lock. The original command timeout includes lock waiting, target lookup and queue time. An older sync process rejects unsupported requests before sending. Restart `sync --follow` after upgrading to enable deletion.
 - Restart `sync --follow` after upgrading to enable newly supported commands such as `send status`; an older process rejects unsupported requests without sending.
 - After connecting, sync fetches WhatsApp chat app-state deltas (`regular_high` and `regular_low`) so starred, delete-for-me, mute, archive, pin, and mark-read changes made while `wacli` was offline are caught up instead of relying only on live push notifications.
 - After an upgrade, sync asks the phone for missing **Keep chats archived** settings and archive timestamps while incremental sync continues. Only a [fully stored snapshot](chats.md) can settle omitted values. Existing replay requests still run. Older versions used the same record for missing metadata and interrupted writes, so sync cannot safely discard those records on upgrade.

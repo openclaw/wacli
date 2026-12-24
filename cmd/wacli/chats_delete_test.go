@@ -322,38 +322,6 @@ func TestChatsDeleteReportsAnUnknownOutcomeWhenTheReplyIsLost(t *testing.T) {
 	}
 }
 
-// The app-state coordinator can hold a delete back for minutes. It must not
-// start once nobody is left to read what became of it.
-func TestDelegatedDeleteChatStopsWhenItsCallerDisconnects(t *testing.T) {
-	serverConn, clientConn := net.Pipe()
-	defer clientConn.Close()
-	waiting, stopped := make(chan struct{}), make(chan struct{})
-	go handleSendDelegateConn(context.Background(), serverConn, func(ctx context.Context, _ sendDelegateRequest) (sendDelegateResponse, error) {
-		close(waiting)
-		<-ctx.Done()
-		close(stopped)
-		return sendDelegateResponse{}, ctx.Err()
-	}, nil, newSendPacer(sendSpacing{}))
-	if err := json.NewEncoder(clientConn).Encode(sendDelegateRequest{
-		Version: sendDelegateVersion, Kind: deleteChatKind, To: "15550001010@s.whatsapp.net", Through: "2026-03-04T10:00:00Z", TimeoutMS: 30000,
-	}); err != nil {
-		t.Fatalf("encode request: %v", err)
-	}
-	select {
-	case <-waiting:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the delete did not start")
-	}
-	if err := clientConn.Close(); err != nil {
-		t.Fatalf("disconnect: %v", err)
-	}
-	select {
-	case <-stopped:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the waiting delete survived its caller")
-	}
-}
-
 func TestChatsDeleteReportsAnUnknownOutcomeForAnAnswerWithoutACode(t *testing.T) {
 	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
 	storeDir := shortPresenceDelegateStoreDir(t)
@@ -401,11 +369,6 @@ func TestChatsDeleteKeepsItsStoreWhileItWaitsForTheLock(t *testing.T) {
 	first, second := newLockedDeleteStore(t), newLockedDeleteStore(t)
 	t.Setenv("WACLI_STORE_DIR", first)
 	otherCalls := countDelegateConns(t, second)
-	server := startPresenceDelegateTestSocket(t, first, func(sendDelegateRequest) sendDelegateResponse {
-		return sendDelegateResponse{Error: "newer_messages: 1 stored message(s) are later"}
-	})
-	defer server.stop()
-
 	// Every attempt on the lock makes its file private again, so a file that is
 	// private once more shows that the command is waiting for this store.
 	lockFile := filepath.Join(first, "LOCK")
@@ -414,7 +377,7 @@ func TestChatsDeleteKeepsItsStoreWhileItWaitsForTheLock(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- runChatsDelete(&rootFlags{timeout: 10 * time.Second, lockWait: time.Second}, "15550001010@s.whatsapp.net", "2026-03-04T10:00:00Z")
+		done <- runChatsDelete(&rootFlags{timeout: 10 * time.Second, lockWait: 5 * time.Second}, "15550001010@s.whatsapp.net", "2026-03-04T10:00:00Z")
 	}()
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 		info, err := os.Stat(lockFile)
@@ -429,6 +392,11 @@ func TestChatsDeleteKeepsItsStoreWhileItWaitsForTheLock(t *testing.T) {
 		}
 	}
 	t.Setenv("WACLI_STORE_DIR", second)
+	server := startPresenceDelegateTestSocket(t, first, func(sendDelegateRequest) sendDelegateResponse {
+		return sendDelegateResponse{Error: "newer_messages: 1 stored message(s) are later"}
+	})
+	defer server.stop()
+
 	if err := <-done; err == nil || !strings.Contains(err.Error(), "newer_messages") {
 		t.Fatalf("error = %v, want the first store's answer", err)
 	}

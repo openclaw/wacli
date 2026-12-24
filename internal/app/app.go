@@ -86,6 +86,7 @@ type WAClient interface {
 	DecryptSecretEncryptedMessage(ctx context.Context, evt *events.Message) (*waE2E.Message, error)
 	RevokeMessage(ctx context.Context, chat, sender types.JID, targetID types.MessageID) (types.MessageID, error)
 	DeleteMessageForMe(ctx context.Context, info types.MessageInfo, deleteMedia bool) error
+	DeleteMessageForMeOnce(ctx context.Context, info types.MessageInfo) error
 	EditMessage(ctx context.Context, chat types.JID, targetID types.MessageID, text string, mentionedJIDs []string) (types.MessageID, error)
 	ArchiveChat(ctx context.Context, target types.JID, archive bool, lastMsgTS time.Time, lastMsgKey *waCommon.MessageKey, beforeApply func()) ([]any, error)
 	PinChat(ctx context.Context, target types.JID, pin bool, beforeApply func()) ([]any, error)
@@ -141,6 +142,7 @@ type App struct {
 	sessionState            *sessionObservation
 	sessionHandler          uint32
 	ingestion               ingestionOwner
+	scheduledMu             sync.Mutex
 	connectGate             chan struct{}
 	sessionResolver         *readOnlySessionResolver
 	db                      *store.DB
@@ -224,6 +226,25 @@ func New(opts Options) (*App, error) {
 	return a, nil
 }
 
+type privateReplyChatKey struct{}
+
+// WithPrivateReplyChat passes the verified history destination to the
+// pre-send hook, which owns the SDK-generated message ID.
+func WithPrivateReplyChat(ctx context.Context, chat types.JID) context.Context {
+	return context.WithValue(ctx, privateReplyChatKey{}, chat.ToNonAD())
+}
+
+// RecordSendIntent records the local destination before the transport sends.
+func (a *App) RecordSendIntent(ctx context.Context, to types.JID, id types.MessageID) error {
+	if chat, ok := ctx.Value(privateReplyChatKey{}).(types.JID); ok {
+		if to.Server != types.HiddenUserServer || (chat.Server != types.DefaultUserServer && chat != to.ToNonAD()) {
+			return fmt.Errorf("invalid private reply destination")
+		}
+		return a.db.RecordPrivateReplyIntent(ctx, chat.String(), string(id), to.ToNonAD().String())
+	}
+	return a.db.RecordLocalSendIntent(ctx, canonicalJIDString(a.canonicalStoreJID(ctx, to)), string(id))
+}
+
 func (a *App) OpenWA() error {
 	a.waMu.Lock()
 	defer a.waMu.Unlock()
@@ -235,9 +256,7 @@ func (a *App) OpenWA() error {
 	}
 	if a.wa == nil {
 		sessionPath := filepath.Join(a.opts.StoreDir, "session.db")
-		cli, err := wa.New(wa.Options{StorePath: sessionPath, KeyStateStore: a.db, RecordSendIntent: func(ctx context.Context, to types.JID, id types.MessageID) error {
-			return a.db.RecordLocalSendIntent(ctx, canonicalJIDString(a.canonicalStoreJID(ctx, to)), string(id))
-		}})
+		cli, err := wa.New(wa.Options{StorePath: sessionPath, KeyStateStore: a.db, RecordSendIntent: a.RecordSendIntent})
 		if err != nil {
 			return err
 		}

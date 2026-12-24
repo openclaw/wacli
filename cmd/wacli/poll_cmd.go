@@ -47,13 +47,16 @@ type pollVoteApp interface {
 }
 
 func newPollVoteCmd(flags *rootFlags) *cobra.Command {
-	return newPollVoteCmdWithApp(flags, func(ctx context.Context) (pollVoteApp, func(), error) {
-		a, lk, err := newApp(ctx, flags, true, false)
-		return a, func() { closeApp(a, lk) }, err
+	return newPollVoteCmdWithApp(flags, func(ctx context.Context, delegate func(context.Context, error) error) (pollVoteApp, func(), error) {
+		a, lk, err := newAppOrDelegate(ctx, flags, delegate)
+		if a == nil {
+			return nil, nil, err
+		}
+		return a, func() { closeApp(a, lk) }, nil
 	})
 }
 
-func newPollVoteCmdWithApp(flags *rootFlags, open func(context.Context) (pollVoteApp, func(), error)) *cobra.Command {
+func newPollVoteCmdWithApp(flags *rootFlags, open func(context.Context, func(context.Context, error) error) (pollVoteApp, func(), error)) *cobra.Command {
 	var to string
 	var pick int
 	var msgID string
@@ -79,8 +82,7 @@ func newPollVoteCmdWithApp(flags *rootFlags, open func(context.Context) (pollVot
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
 
-			a, close, err := open(ctx)
-			if err != nil {
+			a, close, err := open(ctx, func(ctx context.Context, err error) error {
 				return delegateSendAndPrint(ctx, flags, err, sendDelegateRequest{
 					Kind:           "poll_vote",
 					To:             to,
@@ -90,6 +92,9 @@ func newPollVoteCmdWithApp(flags *rootFlags, open func(context.Context) (pollVot
 					Options:        cleaned,
 					PostSendWaitMS: durationMillis(postSendWait),
 				})
+			})
+			if a == nil {
+				return err
 			}
 			defer close()
 

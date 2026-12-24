@@ -15,6 +15,8 @@ import (
 var ErrMessageNotTombstoned = errors.New("message is not tombstoned")
 
 type UpsertMessageParams struct {
+	GroupAuthorLID           string
+	Scheduled                *ScheduledPart
 	ResolvePendingRead       bool
 	IncrementUnread          bool
 	HistoryDiagnostic        string
@@ -149,7 +151,11 @@ func (d *DB) UpsertMessage(p UpsertMessageParams) error {
 		MsgID_2:         strings.TrimSpace(p.MsgID),
 	}
 	markRead := p.marksChatRead()
-	if !p.ArchiveIncoming && !p.IncrementUnread && !p.ResolvePendingRead && !markRead && p.MentionedJIDs == nil && p.ParentMsgID == "" && p.HistoryDiagnostic == "" && !p.Edited {
+	group := strings.HasSuffix(p.ChatJID, "@g.us")
+	if group && p.GroupAuthorLID == "" && strings.HasSuffix(p.SenderJID, "@lid") {
+		p.GroupAuthorLID = p.SenderJID
+	}
+	if !group && p.Scheduled == nil && !p.ArchiveIncoming && !p.IncrementUnread && !p.ResolvePendingRead && !markRead && p.MentionedJIDs == nil && p.ParentMsgID == "" && p.HistoryDiagnostic == "" && !p.Edited {
 		return d.q.UpsertMessage(storeCtx(), params)
 	}
 	tx, err := d.sql.Begin()
@@ -227,8 +233,44 @@ func (d *DB) UpsertMessage(p UpsertMessageParams) error {
 			return err
 		}
 	}
+	if p.Scheduled != nil {
+		if err := commitScheduledRelease(tx, *p.Scheduled); err != nil {
+			return err
+		}
+	}
+	if group && !p.Revoked {
+		// When only one delivery carries a LID, require the same sender
+		// and quote payload. Pending edits and empty placeholders can
+		// acquire the original payload from the same participant.
+		if _, err := tx.Exec(`UPDATE messages SET group_author_lid=''
+			WHERE chat_jid=? AND msg_id=? AND deleted_at IS NULL AND payload_purged_at IS NULL
+			AND CASE WHEN ?='' THEN group_author_lid LIKE '%@lid' OR sender_jid LIKE '%@lid'
+				ELSE group_author_lid IS NULL AND coalesce(sender_jid,'') NOT LIKE '%@lid'
+					AND (sender_jid IS NOT ? OR from_me!=? OR (awaiting_original=0 AND NOT (
+						coalesce(display_text,'')='(message)' AND trim(coalesce(text,''))='' AND from_me=0
+						AND edited=0 AND revoked=0 AND deleted_for_me=0 AND buttons IS NULL
+						AND media_type IS NULL AND reaction_to_id IS NULL AND reaction_emoji IS NULL))) END
+			AND (sender_jid,from_me,text,media_type,media_caption,filename,mime_type,direct_path,
+				media_key,file_sha256,file_enc_sha256,file_length) IS NOT (?,?,?,?,?,?,?,?,?,?,?,?)`,
+			p.ChatJID, p.MsgID, p.GroupAuthorLID, params.SenderJid, params.FromMe,
+			params.SenderJid, params.FromMe, params.Text, params.MediaType, params.MediaCaption,
+			params.Filename, params.MimeType, params.DirectPath, params.MediaKey, params.FileSha256, params.FileEncSha256, params.FileLength); err != nil {
+			return err
+		}
+	}
 	if err := d.q.WithTx(tx).UpsertMessage(storeCtx(), params); err != nil {
 		return err
+	}
+	if group && p.GroupAuthorLID != "" && !p.Revoked {
+		// Keep the delivery identity across number changes. Conflicting
+		// evidence disables private quotes instead of choosing a winner.
+		if _, err := tx.Exec(`UPDATE messages SET group_author_lid=CASE
+			WHEN group_author_lid IS NULL THEN ? ELSE '' END
+			WHERE chat_jid=? AND msg_id=? AND from_me=? AND deleted_at IS NULL AND payload_purged_at IS NULL
+			AND (group_author_lid IS NULL OR group_author_lid NOT IN ('',?))`,
+			p.GroupAuthorLID, p.ChatJID, p.MsgID, p.FromMe, p.GroupAuthorLID); err != nil {
+			return err
+		}
 	}
 	if awaitingOriginal || p.ResolvePendingRead || countedLive {
 		if _, err := tx.Exec(`UPDATE messages SET awaiting_original=?, counted_live=counted_live OR ?
@@ -309,6 +351,41 @@ func (d *DB) MarkMessageRevoked(chatJID, msgID string) error {
 	}
 	if n == 0 {
 		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// DeleteForMeIdentity binds the local row and the fields used by WhatsApp's
+// patch. The chat and case-sensitive message ID travel separately.
+type DeleteForMeIdentity struct {
+	RowID     int64  `json:"row_id"`
+	FromMe    bool   `json:"from_me"`
+	Sender    string `json:"sender"`
+	Timestamp int64  `json:"timestamp"`
+}
+
+func (m Message) DeleteForMeIdentity() DeleteForMeIdentity {
+	return DeleteForMeIdentity{RowID: m.rowID, FromMe: m.FromMe, Sender: m.SenderJID, Timestamp: unix(m.Timestamp)}
+}
+
+// An accepted local patch must never create a placeholder or tombstone a
+// replacement inserted under the same chat and message ID during the call.
+func (d *DB) MarkBoundMessageDeletedForMe(msg Message) error {
+	result, err := d.sql.Exec(`UPDATE messages SET deleted_for_me=1,
+		deleted_at=coalesce(deleted_at,?), deletion_reason=CASE WHEN deleted_at IS NULL THEN ? ELSE deletion_reason END,
+		edited=0, edited_ts=0
+		WHERE rowid=? AND chat_jid=? AND msg_id=? AND from_me=? AND coalesce(sender_jid,'')=? AND ts=?
+		AND revoked=0 AND payload_purged_at IS NULL AND (deleted_at IS NULL OR deleted_for_me=1)`,
+		nowUTC().Unix(), MessageDeletionReasonWhatsAppDeleteForMe, msg.rowID, msg.ChatJID, msg.MsgID, msg.FromMe, msg.SenderJID, unix(msg.Timestamp))
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errors.New("the stored message changed during deletion")
 	}
 	return nil
 }
@@ -498,7 +575,7 @@ func (d *DB) PurgeMessage(chatJID, msgID string) error {
 		}
 	}
 	if _, err := tx.Exec(clearMessagePayloadSQL+`,
-			payload_purged_at = COALESCE(payload_purged_at, ?)
+			group_author_lid = NULL, payload_purged_at = COALESCE(payload_purged_at, ?)
 		WHERE chat_jid = ? AND msg_id = ?
 	`, purgedAt, chatJID, msgID); err != nil {
 		return err
@@ -672,6 +749,14 @@ func (d *DB) GetMessage(chatJID, msgID string) (Message, error) {
 		return Message{}, err
 	}
 	return messages[0], nil
+}
+
+// A number alone cannot identify who owned it when a group message arrived.
+func (d *DB) GroupAuthorLID(m Message) (string, error) {
+	var lid string
+	err := d.sql.QueryRow(`SELECT coalesce(group_author_lid,CASE WHEN sender_jid LIKE '%@lid' THEN sender_jid ELSE '' END)
+		FROM messages WHERE rowid=? AND chat_jid=? AND msg_id=? AND deleted_at IS NULL AND payload_purged_at IS NULL`, m.rowID, m.ChatJID, m.MsgID).Scan(&lid)
+	return lid, err
 }
 
 func (d *DB) CountMessages() (int64, error) {

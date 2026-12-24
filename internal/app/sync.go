@@ -57,6 +57,7 @@ func (m SyncPresenceMode) SendsAvailablePresence() bool {
 }
 
 type SyncOptions struct {
+	scheduled           *store.ScheduledPart
 	Mode                SyncMode
 	PresenceMode        SyncPresenceMode
 	AllowQR             bool
@@ -203,6 +204,7 @@ func (a *App) Sync(ctx context.Context, opts SyncOptions) (SyncResult, error) {
 	if err := a.migrateHistoricalLIDs(syncCtx); err != nil {
 		return SyncResult{MessagesStored: messagesStored.Load()}, err
 	}
+	handler(scheduledRecheck{})
 	if err := a.syncAppStateDeltas(syncCtx, appStateRecoveries, limits); err != nil {
 		limits.persistenceFailed.Store(true)
 	}
@@ -246,6 +248,10 @@ func (a *App) Sync(ctx context.Context, opts SyncOptions) (SyncResult, error) {
 		_, err = a.runSyncFollow(syncCtx, opts.MaxReconnect, opts.PresenceMode, &messagesStored, &connectionEpoch, disconnected, loggedOut, staleReconnect)
 	} else {
 		_, err = a.runSyncUntilIdle(syncCtx, opts.IdleExit, opts.MaxReconnect, opts.PresenceMode, &messagesStored, &lastEvent, disconnected, loggedOut)
+	}
+	if opts.Mode != SyncModeFollow && err == nil && limits.Err() == nil && syncCtx.Err() == nil {
+		// Offline replay can teach us a mapping after the startup check.
+		handler(scheduledRecheck{})
 	}
 	limitErr := limits.Err()
 	// Successful one-shot modes must finish queued downloads before cleanup
@@ -440,6 +446,7 @@ func (a *App) keepStoredChatName(pm wa.ParsedMessage, name string) string {
 }
 
 type messageStoreOptions struct {
+	scheduled                *store.ScheduledPart
 	incrementUnread          bool
 	localOnly                bool
 	historySync              bool
@@ -448,6 +455,8 @@ type messageStoreOptions struct {
 	archiveSettingObservedMS int64
 	// Historical imports are not evidence of a new read action.
 	skipOwnReadMark bool
+	// Check a split conversation before applying its unread snapshot.
+	privateAliases map[string]bool
 }
 
 // ownMessageIsReply reports whether pm, sent by this account, answers the chat.
@@ -459,11 +468,37 @@ func ownMessageIsReply(pm wa.ParsedMessage) bool {
 		pm.PollVote == nil && pm.PollAdd == nil && pm.Call == nil
 }
 
+// A sync echo may name the phone chat even when the local send deliberately
+// kept its quote under the author's LID. Only match our own stored send.
+func (a *App) storedMessageChat(ctx context.Context, chat types.JID, fromMe bool, id string) (types.JID, string, error) {
+	if fromMe && (chat.Server == types.HiddenUserServer || chat.Server == types.DefaultUserServer) {
+		saved, author, err := a.messageDB(ctx).PrivateReplyDestination(id)
+		if err != nil {
+			return types.JID{}, "", err
+		}
+		if saved != "" {
+			dest, err := types.ParseJID(saved)
+			return dest, author, err
+		}
+	}
+	return a.canonicalStoreJID(ctx, chat), "", nil
+}
+
 func (a *App) storeParsedMessage(ctx context.Context, pm wa.ParsedMessage, options messageStoreOptions) error {
 	db := a.messageDB(ctx)
-	pm.Chat = a.canonicalStoreJID(ctx, pm.Chat)
+	chat, quotedSender, err := a.storedMessageChat(ctx, pm.Chat, pm.FromMe, pm.ID)
+	if err != nil {
+		return err
+	}
+	private := quotedSender != ""
+	if !private {
+		quotedSender = a.canonicalStoreJIDString(ctx, pm.ReplyToSenderJID)
+	} else if options.privateAliases != nil && (chat.Server == types.DefaultUserServer || a.canonicalStoreJID(ctx, pm.Chat) != chat) {
+		options.privateAliases[quotedSender] = true
+	}
+	pm.Chat = chat
 	chatJID := canonicalJIDString(pm.Chat)
-	if pm.FromMe && pm.Chat.Server == types.DefaultUserServer {
+	if !private && pm.FromMe && pm.Chat.Server == types.DefaultUserServer {
 		resolve := a.wa.ResolvePNToLID
 		if options.localOnly {
 			resolve = a.wa.CachedPNToLID
@@ -523,9 +558,14 @@ func (a *App) storeParsedMessage(ctx context.Context, pm wa.ParsedMessage, optio
 	} else if s := strings.TrimSpace(pm.PushName); s != "" && s != "-" {
 		senderName = s
 	}
+	var groupAuthorLID string
 	senderJID := pm.SenderJID
 	if pm.SenderJID != "" {
 		if jid, err := types.ParseJID(pm.SenderJID); err == nil {
+			if pm.Chat.Server == types.GroupServer && jid.Server == types.HiddenUserServer {
+				// SenderAlt can come from the SDK cache after a number change.
+				groupAuthorLID = jid.ToNonAD().String()
+			}
 			contactJID := a.canonicalStoreJID(ctx, jid)
 			senderJID = contactJID.String()
 			if info, err := a.wa.GetContact(ctx, contactJID); err == nil {
@@ -592,6 +632,8 @@ func (a *App) storeParsedMessage(ctx context.Context, pm wa.ParsedMessage, optio
 		historyDiagnostic = pm.UnhandledPayload
 	}
 	if err := db.UpsertMessage(store.UpsertMessageParams{
+		GroupAuthorLID:           groupAuthorLID,
+		Scheduled:                options.scheduled,
 		HistoryDiagnostic:        historyDiagnostic,
 		IncrementUnread:          options.incrementUnread,
 		ResolvePendingRead:       !pm.Edited && readableMessage(pm),
@@ -611,7 +653,7 @@ func (a *App) storeParsedMessage(ctx context.Context, pm wa.ParsedMessage, optio
 		Text:                     pm.Text,
 		DisplayText:              displayText,
 		QuotedMsgID:              pm.ReplyToID,
-		QuotedSenderJID:          a.canonicalStoreJIDString(ctx, pm.ReplyToSenderJID),
+		QuotedSenderJID:          quotedSender,
 		Buttons:                  waButtonsToStore(pm.Buttons),
 		IsForwarded:              pm.IsForwarded,
 		ForwardingScore:          pm.ForwardingScore,

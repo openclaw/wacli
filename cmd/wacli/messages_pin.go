@@ -53,8 +53,7 @@ func newMessagesPinCmd(flags *rootFlags) *cobra.Command {
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
 
-			a, lk, err := newApp(ctx, flags, true, false)
-			if err != nil {
+			a, lk, err := newAppOrDelegate(ctx, flags, func(ctx context.Context, err error) error {
 				resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{
 					Kind:           pinMessageKind,
 					To:             chat,
@@ -69,6 +68,9 @@ func newMessagesPinCmd(flags *rootFlags) *cobra.Command {
 					}
 					return writePinOutput(flags, resp.To, resp.ID, resp.Target, unpin, seconds)
 				}
+				return err
+			})
+			if a == nil {
 				return err
 			}
 			defer closeApp(a, lk)

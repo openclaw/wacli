@@ -13,7 +13,7 @@ Generic connection errors do not automatically start a fresh send: a disconnect 
 ## Commands
 
 ```bash
-wacli send text --to RECIPIENT --message TEXT [--message-escapes] [--pick N] [--mention USER] [--no-preview] [--allow-self] [--ephemeral] [--ephemeral-duration DURATION] [--reply-to MSG_ID] [--reply-to-sender JID] [--post-send-wait 2s]
+wacli send text --to RECIPIENT --message TEXT [--message-escapes] [--pick N] [--mention USER] [--no-preview] [--allow-self] [--ephemeral] [--ephemeral-duration DURATION] [--reply-to MSG_ID] [--reply-to-sender JID] [--reply-to-chat GROUP_JID] [--post-send-wait 2s]
 wacli send file --to RECIPIENT --file PATH [--pick N] [--caption TEXT] [--filename NAME] [--mime TYPE] [--as auto|document|audio|image|video] [--ptt [--seconds N] [--waveform L1,...,L64]] [--reply-to MSG_ID] [--reply-to-sender JID] [--post-send-wait 2s]
 wacli send sticker --to RECIPIENT --file PATH [--pick N] [--reply-to MSG_ID] [--reply-to-sender JID] [--post-send-wait 2s]
 wacli send voice --to RECIPIENT --file PATH [--pick N] [--mime TYPE] [--seconds N] [--waveform L1,...,L64] [--reply-to MSG_ID] [--reply-to-sender JID] [--post-send-wait 2s]
@@ -53,6 +53,12 @@ wacli polls list [--chat RECIPIENT] [--limit N] [--json]
 - `send text`, `send file`, `send voice`, and `send sticker` build the same quote for `--reply-to`: they reconstruct the stored text or supported media quote content (image, video/GIF, audio, document, or sticker), looking the message up under the chat's phone or LID identity; stored media must have complete sync metadata. Local history retains the quoted ID and sender for sticker replies too.
 - A `--reply-to` message that is not in the local store, was deleted, or has content that cannot be quoted is refused before any upload or send. Run `wacli sync` first.
 - For unsynced group replies, pass `--reply-to-sender`; the reply then quotes the message ID and sender without its content.
+- To reply privately to a group message, send to its author and pass `--reply-to-chat GROUP_JID` with `--reply-to`. The quote carries the stored message and names the group it came from. Only `send text` has this flag.
+- A private reply requires a message stored in that group and a recipient matching its saved sender address. A matching linked ID remains valid after a phone number change. For a phone destination, wacli asks WhatsApp to confirm that the number still belongs to the saved linked ID. The quote and delivery both use the verified linked ID. `--reply-to-sender` may repeat the stored author but cannot replace it, and it does not make an unsynced message quotable.
+- Sync preserves the original linked ID when WhatsApp supplies it as the group participant. A cached alias alone is insufficient. A private quote requires that ID. An older message containing only a phone number cannot establish who owned the number when the message was sent. Wacli refuses these quotes and any conflicting identity information. You can still send an unquoted message.
+- Local history uses an existing phone chat when a fresh lookup confirms it belongs to the linked ID. Otherwise it keeps the requested address. Sync verifies the mapping before moving these replies into a phone chat. A later number change does not move a previously verified phone chat's history. New sends still check the current owner.
+- History retains the quoted ID and original linked ID and omits the source group. Wacli keeps the outgoing ID, destination and linked ID after a payload purge so a replay can find the deletion record.
+- Delegated private replies use the `text_private_reply` request kind. Restart `sync --follow` after upgrading: an older daemon rejects this kind rather than sending the reply without its group quote.
 - `send react` defaults to thumbs-up.
 - Pass `--reaction ""` to clear a reaction.
 - Sent reactions are stored locally immediately under the canonical phone/LID chat, including reaction target and display text. Sent text replies also retain their quoted display text before the next sync.
@@ -146,6 +152,7 @@ wacli send text --to mom --message "line1\nline2" --message-escapes
 wacli send text --to "Family" --pick 2 --message "on my way"
 wacli send text --to "Family" --message "hey @15551234567" --mention +15551234567
 wacli send text --to 1234567890 --message "replying" --reply-to ABC123
+wacli send text --to 1234567890 --message "replying privately" --reply-to ABC123 --reply-to-chat 123456789@g.us
 wacli send file --to 1234567890 --file ./pic.jpg --caption "hi"
 wacli send file --to 1234567890 --file /tmp/report --filename report.pdf
 wacli send sticker --to 1234567890 --file ./sticker-512.webp

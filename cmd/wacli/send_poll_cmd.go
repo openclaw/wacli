@@ -53,8 +53,7 @@ func newSendPollCmd(flags *rootFlags) *cobra.Command {
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
 
-			a, lk, err := newApp(ctx, flags, true, false)
-			if err != nil {
+			a, lk, err := newAppOrDelegate(ctx, flags, func(ctx context.Context, err error) error {
 				return delegateSendAndPrint(ctx, flags, err, sendDelegateRequest{
 					Kind:           "poll",
 					To:             to,
@@ -65,6 +64,9 @@ func newSendPollCmd(flags *rootFlags) *cobra.Command {
 					Ephemeral:      ephemeral,
 					PostSendWaitMS: durationMillis(postSendWait),
 				})
+			})
+			if a == nil {
+				return err
 			}
 			defer closeApp(a, lk)
 
