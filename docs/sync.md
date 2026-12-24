@@ -60,6 +60,8 @@ wacli sync [--once] [--follow] [--idle-exit 30s] [--max-reconnect 5m] [--stale-t
 - Webhook delivery is best-effort: failures, request timeouts, and full-queue drops are logged as warnings and do not stop sync. Retries/backoff are intentionally out of scope for this flag.
 - If neither storage cap is configured, sync prints one warning because WhatsApp history can grow the local database substantially.
 - `WACLI_SYNC_MAX_MESSAGES` and `WACLI_SYNC_MAX_DB_SIZE` apply the same caps to `auth` bootstrap sync and `sync`.
+- With `--lock-wait`, a supported command uses the first available connection to the running sync. A short-lived writer can still release the lock for direct execution. A sync that is starting can accept the command during the wait. The lock wait limits discovery. The original command timeout still covers the whole request, including its reply.
+- If sync stops before any request bytes are written, the command can keep waiting for the lock. After a write, a lost reply or timeout leaves the outcome uncertain. Check the chat before retrying. An explicit refusal from an older sync is final. Restart sync after upgrading.
 - After `sync --follow` finishes startup and opens its local delegate transport, these commands for the same store are delegated to it so they do not fail on the store lock:
   - `send text`, `send file`, `send sticker`, `send voice`, `send status`, `send react`, `send location`, `send contact`, `send poll`, and `send select`.
   - `poll vote`, `presence typing`, `presence paused`, `messages edit`, `messages pin`, and [delete for everyone](messages.md#edit-and-delete) with `messages delete` or `messages revoke`.

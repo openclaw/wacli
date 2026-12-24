@@ -9,8 +9,35 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/openclaw/wacli/internal/lock"
 	"golang.org/x/sys/windows"
 )
+
+func TestBusyPipeRespectsLockWait(t *testing.T) {
+	dir := t.TempDir()
+	owner, err := lock.Acquire(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Release()
+	// The pipe exists, but there is no accepting instance.
+	ln, err := Listen(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	calls := 0
+	lk, err := AcquireOrDelegate(ctx, dir, 50*time.Millisecond, func(context.Context, error) error {
+		calls++
+		return nil
+	})
+	if lk != nil || !lock.IsLocked(err) || calls != 0 || time.Since(start) > time.Second {
+		t.Fatalf("busy pipe lock=%v calls=%d elapsed=%s err=%v", lk, calls, time.Since(start), err)
+	}
+}
 
 func TestPipePathResolvesStoreAlias(t *testing.T) {
 	dir := t.TempDir()

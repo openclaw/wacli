@@ -48,8 +48,7 @@ func newGroupsInviteActionCmd(flags *rootFlags, use, short string, reset bool) *
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
 
-			a, lk, err := newApp(ctx, flags, true, false)
-			if err != nil {
+			a, lk, err := newAppOrDelegate(ctx, flags, func(ctx context.Context, err error) error {
 				resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{
 					Kind:             groupInviteLinkKind,
 					To:               gjid.String(),
@@ -61,6 +60,9 @@ func newGroupsInviteActionCmd(flags *rootFlags, use, short string, reset bool) *
 					}
 					return writeGroupInviteLinkResult(flags, resp.To, resp.Link, reset)
 				}
+				return err
+			})
+			if a == nil {
 				return err
 			}
 			defer closeApp(a, lk)

@@ -29,8 +29,6 @@ const (
 	sendDelegateReplyMargin = 500 * time.Millisecond
 )
 
-var errSendDelegateUnavailable = errors.New("send delegate unavailable")
-
 type sendDelegateRequest struct {
 	TargetChat           string   `json:"target_chat,omitempty"`
 	TargetAlias          string   `json:"target_alias,omitempty"`
@@ -150,34 +148,40 @@ type sendDelegateExecutor func(context.Context, sendDelegateRequest) (sendDelega
 func delegateSend(ctx context.Context, flags *rootFlags, req sendDelegateRequest) (sendDelegateResponse, error) {
 	req.Version = sendDelegateVersion
 	req.TimeoutMS = durationMillis(flags.timeout)
-	storeDir, err := resolveStoreDir(flags)
-	if err != nil {
-		return sendDelegateResponse{}, err
+	conn := delegate.ReadyConn(ctx)
+	if conn == nil {
+		storeDir, err := resolveStoreDir(flags)
+		if err != nil {
+			return sendDelegateResponse{}, err
+		}
+		conn, err = delegate.Dial(ctx, storeDir)
+		if err != nil {
+			return sendDelegateResponse{}, fmt.Errorf("%w: %v", delegate.ErrUnavailable, err)
+		}
+		defer conn.Close()
 	}
-	conn, err := delegate.Dial(ctx, storeDir)
-	if err != nil {
-		return sendDelegateResponse{}, fmt.Errorf("%w: %v", errSendDelegateUnavailable, err)
-	}
-	defer conn.Close()
 
 	deadline := time.Now().Add(commandTimeout(flags))
 	// Lock waits and validation have already consumed part of the caller's budget.
 	if parentDeadline, ok := ctx.Deadline(); ok && parentDeadline.Before(deadline) {
 		deadline = parentDeadline
 	}
-	if req.Kind == mediaDownloadKind || req.Kind == syncHealthKind || req.Kind == deleteKind {
-		// DialContext alone does not cancel an established socket. Closing it
-		// wakes a blocked read and lets the owner observe a disconnected caller.
-		stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
-		defer stopCancel()
+	if err := ctx.Err(); err != nil {
+		return sendDelegateResponse{}, err
 	}
+	// DialContext does not cancel an established socket.
+	stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopCancel()
 	req.DeadlineUnixMS = deadline.UnixMilli()
 	_ = conn.SetDeadline(deadline)
 	if err := json.NewEncoder(conn).Encode(req); err != nil {
+		if errors.Is(err, delegate.ErrUnavailable) {
+			return sendDelegateResponse{}, err
+		}
 		if req.Kind == deleteKind {
 			return sendDelegateResponse{}, deleteOutcomeUnknown(err)
 		}
-		return sendDelegateResponse{}, err
+		return sendDelegateResponse{}, fmt.Errorf("could not write the %s request to sync; check before retrying: %w", req.Kind, err)
 	}
 	var resp sendDelegateResponse
 	if err := json.NewDecoder(conn).Decode(&resp); err != nil {
@@ -199,7 +203,10 @@ func delegateSend(ctx context.Context, flags *rootFlags, req sendDelegateRequest
 			// before the deadline. Say so, because a blind retry can send twice.
 			return sendDelegateResponse{}, fmt.Errorf("no reply from the running sync process before the timeout; the %s may still have gone through, so check before retrying: %w", req.Kind, err)
 		}
-		return sendDelegateResponse{}, err
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		return sendDelegateResponse{}, fmt.Errorf("lost reply from the running sync process; the %s may still have gone through, so check before retrying: %w", req.Kind, err)
 	}
 	if !resp.OK {
 		if req.Kind == deleteKind && resp.Error == "" {
@@ -216,7 +223,7 @@ func tryDelegateSend(ctx context.Context, flags *rootFlags, lockErr error, req s
 	}
 	resp, err := delegateSend(ctx, flags, req)
 	if err != nil {
-		if errors.Is(err, errSendDelegateUnavailable) {
+		if errors.Is(err, delegate.ErrUnavailable) {
 			return sendDelegateResponse{}, false, lockErr
 		}
 		return sendDelegateResponse{}, true, err
@@ -280,6 +287,9 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 
 	var req sendDelegateRequest
 	if err := json.NewDecoder(conn).Decode(&req); err != nil {
+		if errors.Is(err, io.EOF) {
+			return
+		}
 		_ = json.NewEncoder(conn).Encode(sendDelegateResponse{OK: false, Error: err.Error()})
 		return
 	}
@@ -307,7 +317,7 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 	// transport alive through its budget and the final response write.
 	_ = conn.SetDeadline(deadline.Add(sendDelegateResponseGrace))
 
-	if req.Kind == mediaDownloadKind || req.Kind == deleteKind {
+	if req.Kind != syncHealthKind {
 		// A disconnected caller cancels queued work. Drain any trailing
 		// framing bytes before treating EOF as the end of the request.
 		go func() { _, _ = io.Copy(io.Discard, conn); cancel() }()

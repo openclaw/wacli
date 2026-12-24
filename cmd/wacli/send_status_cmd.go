@@ -49,8 +49,7 @@ func newSendStatusCmd(flags *rootFlags) *cobra.Command {
 			}
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
-			a, lk, err := newApp(ctx, flags, true, false)
-			if err != nil {
+			a, lk, err := newAppOrDelegate(ctx, flags, func(ctx context.Context, err error) error {
 				if req.File != "" {
 					absolute, absErr := filepath.Abs(req.File)
 					if absErr != nil {
@@ -65,6 +64,9 @@ func newSendStatusCmd(flags *rootFlags) *cobra.Command {
 					}
 					return writeStatusSendOutput(flags, resp)
 				}
+				return err
+			})
+			if a == nil {
 				return err
 			}
 			defer closeApp(a, lk)

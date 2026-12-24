@@ -32,8 +32,7 @@ func newGroupsInfoCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			a, lk, err := newApp(ctx, flags, true, false)
-			if err != nil {
+			a, lk, err := newAppOrDelegate(ctx, flags, func(ctx context.Context, err error) error {
 				// A running `sync --follow` holds the store lock: ask it, on
 				// its live connection, instead of failing.
 				resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{
@@ -52,6 +51,9 @@ func newGroupsInfoCmd(flags *rootFlags) *cobra.Command {
 				warnGroupInfoStoreFailure(os.Stderr, gjid.String(), resp.StoreWarning)
 				warnGroupInfoSuperseded(os.Stderr, gjid.String(), resp.GroupInfoSuperseded)
 				return writeGroupInfoResult(flags, resp.Group)
+			})
+			if a == nil {
+				return err
 			}
 			defer closeApp(a, lk)
 

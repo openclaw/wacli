@@ -91,8 +91,7 @@ func runContactsCheck(flags *rootFlags, args []string) error {
 	ctx, cancel := withTimeout(context.Background(), flags)
 	defer cancel()
 
-	a, lk, err := newApp(ctx, flags, true, false)
-	if err != nil {
+	a, lk, err := newAppOrDelegate(ctx, flags, func(ctx context.Context, err error) error {
 		resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{
 			Kind:   contactsCheckKind,
 			Phones: args,
@@ -103,6 +102,9 @@ func runContactsCheck(flags *rootFlags, args []string) error {
 			}
 			return writeContactCheckResults(flags, resp.Contacts)
 		}
+		return err
+	})
+	if a == nil {
 		return err
 	}
 	defer closeApp(a, lk)

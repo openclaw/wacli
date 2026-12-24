@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Sync: hand supported commands to a running `sync --follow` right away with `--lock-wait`, while still waiting for short-lived writers. Thanks @brandon-julio-t (#701, #702).
 - Send: reply privately to the author of a stored group message with `send text --reply-to-chat`, keeping the original quote and group on the wire. The original group message must have a saved author linked ID. Thanks @GodsBoy (#696).
 - Sync: reveal incoming scheduled messages at their scheduled time, including after a restart, and suppress canceled, superseded and duplicate deliveries. Thanks @davegri (#695).
 - Messages: keep event and invitation details in search, quotes and webhooks, including UTC times, locations and join links. Thanks @davegri (#694).

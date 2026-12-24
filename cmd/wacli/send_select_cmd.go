@@ -92,8 +92,7 @@ func newSendSelectCmd(flags *rootFlags) *cobra.Command {
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
 
-			a, lk, err := newApp(ctx, flags, true, false)
-			if err != nil {
+			a, lk, err := newAppOrDelegate(ctx, flags, func(ctx context.Context, err error) error {
 				return delegateSendAndPrint(ctx, flags, err, sendDelegateRequest{
 					Kind:           "button_list_select",
 					To:             to,
@@ -106,6 +105,9 @@ func newSendSelectCmd(flags *rootFlags) *cobra.Command {
 					Sender:         senderOverride,
 					PostSendWaitMS: durationMillis(postSendWait),
 				})
+			})
+			if a == nil {
+				return err
 			}
 			defer closeApp(a, lk)
 

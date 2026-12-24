@@ -99,12 +99,26 @@ func TestProfilePictureKeepsDeadlineAfterLockWait(t *testing.T) {
 	}
 	defer lk.Release()
 	var deadline atomic.Int64
-	server := startPresenceDelegateTestSocket(t, dir, func(req sendDelegateRequest) sendDelegateResponse {
-		deadline.Store(req.DeadlineUnixMS)
-		return sendDelegateResponse{OK: true, ProfilePicture: &profilePictureInfo{JID: req.JID, URL: "https://example.invalid/synthetic.jpg"}}
+	// Sync opens its socket late, so the command spends 300ms on the lock wait.
+	var stop func()
+	var listenErr error
+	ready := make(chan struct{})
+	time.AfterFunc(300*time.Millisecond, func() {
+		defer close(ready)
+		stop, listenErr = startSendDelegateServerForStore(context.Background(), dir, sendSpacing{}, func(_ context.Context, req sendDelegateRequest) (sendDelegateResponse, error) {
+			deadline.Store(req.DeadlineUnixMS)
+			return sendDelegateResponse{OK: true, ProfilePicture: &profilePictureInfo{JID: req.JID, URL: "https://example.invalid/synthetic.jpg"}}, nil
+		})
 	})
-	defer server.stop()
-	flags := &rootFlags{storeDir: dir, timeout: time.Second, lockWait: 300 * time.Millisecond}
+	defer func() {
+		<-ready
+		if listenErr != nil {
+			t.Error(listenErr)
+			return
+		}
+		stop()
+	}()
+	flags := &rootFlags{storeDir: dir, timeout: time.Second, lockWait: 5 * time.Second}
 	cmd := newProfilePictureInfoCmd(flags)
 	cmd.SetArgs([]string{"--jid", "15550000001@s.whatsapp.net"})
 	started := time.Now()
