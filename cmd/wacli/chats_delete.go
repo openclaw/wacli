@@ -101,7 +101,8 @@ func runChatsDelete(flags *rootFlags, chat, through string) error {
 }
 
 // parseDeleteChatTarget takes a JID or a phone number, never a name: a fuzzy
-// match must not pick the chat a delete reaches.
+// match must not pick the chat a delete reaches. It refuses a chat that can
+// never be deleted, before the store opens or WhatsApp is asked.
 func parseDeleteChatTarget(raw string) (types.JID, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -115,7 +116,7 @@ func parseDeleteChatTarget(raw string) (types.JID, error) {
 	if strings.Contains(raw, "@") && (jid.User == "" || jid.String() != raw) {
 		return types.JID{}, fmt.Errorf("--chat %q is not an exact JID", raw)
 	}
-	return jid, nil
+	return app.ChatDeleteTarget(jid)
 }
 
 func parseDeleteChatThrough(raw string) (time.Time, error) {

@@ -444,6 +444,8 @@ func TestChatsDeleteValidatesBeforeOpeningTheStore(t *testing.T) {
 		{args: []string{"--chat", "@s.whatsapp.net", "--through", "2026-03-04T10:00:00Z"}, want: "is not an exact JID"},
 		// An unquoted number: the rest must not be dropped.
 		{args: []string{"--chat", "15550001", "010", "--through", "2026-03-04T10:00:00Z"}, want: `unknown command "010"`},
+		{args: []string{"--chat", "120363000000000001@g.us", "--through", "2026-03-04T10:00:00Z"}, want: "not_one_to_one: "},
+		{args: []string{"--chat", "13135550002", "--through", "2026-03-04T10:00:00Z"}, want: "not_one_to_one: "},
 		{args: []string{"--chat", "15550001010@s.whatsapp.net", "--through", "yesterday"}, want: "--through must be an RFC 3339 time"},
 	}
 	for _, tt := range tests {
