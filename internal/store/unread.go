@@ -92,11 +92,14 @@ func (d *DB) clearChatUnreadThroughAt(jid string, through time.Time, ids []strin
 	return tx.Commit()
 }
 
-// A deletion received before the original creates a contentless row dated
-// at deletion. That timestamp cannot locate the message the phone read.
-const resolvedReadAnchor = `awaiting_original=0
+// An edit received before the original creates a row dated at the edit, and a
+// deletion a contentless row dated at deletion. Neither timestamp can locate
+// the message on the phone.
+const hasOriginalTimestamp = `awaiting_original=0
  AND (deleted_at IS NOT ts OR COALESCE(text,'')!='' OR COALESCE(media_type,'')!='' OR buttons IS NOT NULL
-      OR COALESCE(display_text,'') NOT IN ('','This message was deleted','This message was deleted for me'))
+      OR COALESCE(display_text,'') NOT IN ('','This message was deleted','This message was deleted for me'))`
+
+const resolvedReadAnchor = hasOriginalTimestamp + `
  AND (COALESCE(display_text,'') != '(message)' OR TRIM(COALESCE(text,'')) != '' OR deleted_at IS NOT NULL OR revoked != 0 OR deleted_for_me != 0)`
 
 func (d *DB) ReceiptAnchorTimestamp(chat, id string) (time.Time, error) {

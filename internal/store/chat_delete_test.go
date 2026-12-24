@@ -164,6 +164,52 @@ func TestChatDeleteRangeLeavesDeletedMessagesOut(t *testing.T) {
 	}
 }
 
+// The store can learn of a message from its edit or deletion alone. The row then
+// has the time of that event, which must not become the end of the range.
+func TestChatDeleteRangeNamesNoMessageWithoutItsOwnTime(t *testing.T) {
+	through := time.Date(2026, 3, 4, 10, 0, 0, 0, time.UTC)
+	chat := "15550002525@s.whatsapp.net"
+	for name, row := range map[string]UpsertMessageParams{
+		"edited":            {Text: "meet at 9 instead", Edited: true},
+		"edited, older row": {Text: "meet at 9 instead", Edited: true},
+		"revoked":           {DisplayText: DeletedMessageDisplayText, Revoked: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := openTestDB(t)
+			if err := db.UpsertChat(chat, "dm", "Elsa Moretti", time.Now()); err != nil {
+				t.Fatalf("UpsertChat: %v", err)
+			}
+			row.ChatJID, row.SenderJID, row.MsgID, row.Timestamp = chat, chat, "no-original", through.Add(-time.Minute)
+			if err := db.UpsertMessage(row); err != nil {
+				t.Fatal(err)
+			}
+			if name == "edited, older row" {
+				if _, err := db.sql.Exec("UPDATE messages SET awaiting_original=0"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r, err := db.ChatDeleteRange([]string{chat}, through)
+			if err != nil {
+				t.Fatalf("ChatDeleteRange: %v", err)
+			}
+			if !r.Known || r.Newer != 0 || r.Last != nil {
+				t.Fatalf("range = %+v last %+v, want no last message", r, r.Last)
+			}
+
+			if err := db.UpsertMessage(UpsertMessageParams{ChatJID: chat, MsgID: "stored", SenderJID: chat, Timestamp: through.Add(-time.Hour), Text: "stored"}); err != nil {
+				t.Fatal(err)
+			}
+			r, err = db.ChatDeleteRange([]string{chat}, through)
+			if err != nil {
+				t.Fatalf("ChatDeleteRange: %v", err)
+			}
+			if r.Newer != 0 || r.Last == nil || r.Last.MsgID != "stored" {
+				t.Fatalf("range = %+v last %+v, want the message with its own time", r, r.Last)
+			}
+		})
+	}
+}
+
 func TestChatDeleteRangeReadsEveryJIDOfTheChat(t *testing.T) {
 	db := openTestDB(t)
 	pn := "15550003333@s.whatsapp.net"
