@@ -35,7 +35,7 @@ func (r *ChatDeleteRefusal) RefusalCode() string { return r.Code }
 // ChatDeleteOutcomeUnknown marks an error that came once WhatsApp may have taken
 // the delete, so that it does not read as a delete that did not happen.
 func ChatDeleteOutcomeUnknown(err error) error {
-	return fmt.Errorf("chat delete outcome unknown: the chat may already be deleted, so check it in WhatsApp before retrying: %w", err)
+	return fmt.Errorf("chat delete outcome unknown: it may still have gone through, so check the chat in WhatsApp before retrying: %w", err)
 }
 
 // ChatDeleted is the message range a chat delete sent to WhatsApp.

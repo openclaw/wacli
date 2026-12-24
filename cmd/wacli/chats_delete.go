@@ -102,6 +102,10 @@ func parseDeleteChatTarget(raw string) (types.JID, error) {
 	if err != nil {
 		return types.JID{}, fmt.Errorf("--chat must be a JID or a phone number: %w", err)
 	}
+	// The SDK's parser drops what follows a second "@".
+	if strings.Contains(raw, "@") && (jid.User == "" || jid.String() != raw) {
+		return types.JID{}, fmt.Errorf("--chat %q is not an exact JID", raw)
+	}
 	return jid, nil
 }
 

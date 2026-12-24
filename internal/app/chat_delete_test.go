@@ -306,7 +306,7 @@ func TestDeleteChatReturnsWhatsAppsError(t *testing.T) {
 			if !errors.Is(err, tt.err) || errors.As(err, &refusal) {
 				t.Fatalf("error = %v, want WhatsApp's failure, not a refusal", err)
 			}
-			if got := strings.Contains(err.Error(), "outcome unknown"); got != tt.unknown {
+			if got := strings.Contains(err.Error(), "may still have gone through"); got != tt.unknown {
 				t.Fatalf("error = %v, outcome unknown = %v, want %v", err, got, tt.unknown)
 			}
 		})

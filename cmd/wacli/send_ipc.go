@@ -169,7 +169,7 @@ func delegateSend(ctx context.Context, flags *rootFlags, req sendDelegateRequest
 	if parentDeadline, ok := ctx.Deadline(); ok && parentDeadline.Before(deadline) {
 		deadline = parentDeadline
 	}
-	if req.Kind == mediaDownloadKind || req.Kind == syncHealthKind || req.Kind == deleteKind {
+	if req.Kind == mediaDownloadKind || req.Kind == syncHealthKind || req.Kind == deleteKind || req.Kind == deleteChatKind {
 		// DialContext alone does not cancel an established socket. Closing it
 		// wakes a blocked read and lets the owner observe a disconnected caller.
 		stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
@@ -319,7 +319,7 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 	// transport alive through its budget and the final response write.
 	_ = conn.SetDeadline(deadline.Add(sendDelegateResponseGrace))
 
-	if req.Kind == mediaDownloadKind || req.Kind == deleteKind {
+	if req.Kind == mediaDownloadKind || req.Kind == deleteKind || req.Kind == deleteChatKind {
 		// A disconnected caller cancels queued work. Drain any trailing
 		// framing bytes before treating EOF as the end of the request.
 		go func() { _, _ = io.Copy(io.Discard, conn); cancel() }()

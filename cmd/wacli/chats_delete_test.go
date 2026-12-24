@@ -315,8 +315,34 @@ func TestChatsDeleteReportsAnUnknownOutcomeWhenTheReplyIsLost(t *testing.T) {
 	_, err = delegateSend(contextWithTestTimeout(t), &rootFlags{storeDir: storeDir, timeout: 5 * time.Second}, sendDelegateRequest{
 		Kind: deleteChatKind, To: "15550001010@s.whatsapp.net", Through: "2026-03-04T10:00:00Z",
 	})
-	if err == nil || !errors.Is(err, io.EOF) || !strings.Contains(err.Error(), "outcome unknown") || !strings.Contains(err.Error(), "before retrying") {
+	if err == nil || !errors.Is(err, io.EOF) || !strings.Contains(err.Error(), "may still have gone through") {
 		t.Fatalf("error = %v, want an unknown outcome", err)
+	}
+}
+
+// The app-state coordinator can hold a delete back for minutes. It must not
+// start once nobody is left to read what became of it.
+func TestDelegatedDeleteChatStopsWhenItsCallerDisconnects(t *testing.T) {
+	serverConn, clientConn := net.Pipe()
+	defer clientConn.Close()
+	stopped := make(chan struct{})
+	go handleSendDelegateConn(context.Background(), serverConn, func(ctx context.Context, _ sendDelegateRequest) (sendDelegateResponse, error) {
+		<-ctx.Done()
+		close(stopped)
+		return sendDelegateResponse{}, ctx.Err()
+	}, nil, newSendPacer(sendSpacing{}))
+	if err := json.NewEncoder(clientConn).Encode(sendDelegateRequest{
+		Version: sendDelegateVersion, Kind: deleteChatKind, To: "15550001010@s.whatsapp.net", Through: "2026-03-04T10:00:00Z", TimeoutMS: 30000,
+	}); err != nil {
+		t.Fatalf("encode request: %v", err)
+	}
+	if err := clientConn.Close(); err != nil {
+		t.Fatalf("disconnect: %v", err)
+	}
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the waiting delete survived its caller")
 	}
 }
 
@@ -337,7 +363,7 @@ func TestChatsDeleteReportsAnUnknownOutcomeForAnAnswerWithoutACode(t *testing.T)
 	defer stop()
 
 	stdout, stderr, err := runPresenceDelegateHelper(t, []string{"--store", storeDir, "--json", "chats", "delete", "--chat", "15550001010@s.whatsapp.net", "--through", "2026-03-04T10:00:00Z"})
-	if err == nil || !strings.Contains(stderr, "outcome unknown") {
+	if err == nil || !strings.Contains(stderr, "may still have gone through") {
 		t.Fatalf("error = %v stdout=%q stderr=%q, want an unknown outcome", err, stdout, stderr)
 	}
 }
@@ -370,6 +396,9 @@ func TestChatsDeleteValidatesBeforeOpeningTheStore(t *testing.T) {
 	}{
 		{args: []string{"--through", "2026-03-04T10:00:00Z"}, want: "--chat is required"},
 		{args: []string{"--chat", "15550001010@s.whatsapp.net"}, want: "--through is required"},
+		{args: []string{"--chat", "15550001010@s.whatsapp.net@", "--through", "2026-03-04T10:00:00Z"}, want: "is not an exact JID"},
+		{args: []string{"--chat", "200000000000002@lid@s.whatsapp.net", "--through", "2026-03-04T10:00:00Z"}, want: "is not an exact JID"},
+		{args: []string{"--chat", "@s.whatsapp.net", "--through", "2026-03-04T10:00:00Z"}, want: "is not an exact JID"},
 		{args: []string{"--chat", "15550001010@s.whatsapp.net", "--through", "yesterday"}, want: "--through must be an RFC 3339 time"},
 	}
 	for _, tt := range tests {
