@@ -71,8 +71,7 @@ func runGroupsLeave(flags *rootFlags, gjid types.JID) error {
 	ctx, cancel := withTimeout(context.Background(), flags)
 	defer cancel()
 
-	a, lk, err := newApp(ctx, flags, true, false)
-	if err != nil {
+	a, lk, err := newAppOrDelegate(ctx, flags, func(ctx context.Context, err error) error {
 		// A running `sync --follow` holds the store lock: ask it, on its
 		// live connection, instead of failing.
 		resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{
@@ -91,6 +90,9 @@ func runGroupsLeave(flags *rootFlags, gjid types.JID) error {
 		}
 		warnLeaveStoreFailure(resp.StoreWarning)
 		return writeGroupLeaveResult(flags, gjid)
+	})
+	if a == nil {
+		return err
 	}
 	defer closeApp(a, lk)
 

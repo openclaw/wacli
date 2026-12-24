@@ -82,8 +82,7 @@ func runContactsBlock(flags *rootFlags, command string, jid types.JID, block boo
 	ctx, cancel := withTimeout(context.Background(), flags)
 	defer cancel()
 
-	a, lk, err := newApp(ctx, flags, true, false)
-	if err != nil {
+	a, lk, err := newAppOrDelegate(ctx, flags, func(ctx context.Context, err error) error {
 		// A running `sync --follow` holds the store lock: ask it, on its
 		// live connection, instead of failing.
 		resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{
@@ -102,6 +101,9 @@ func runContactsBlock(flags *rootFlags, command string, jid types.JID, block boo
 			return fmt.Errorf("the running sync process did not say whether %s is blocked; restart `wacli sync` after upgrading", jid)
 		}
 		return writeBlockResult(flags, blockResult{JID: resp.JID, Blocked: *resp.Blocked})
+	})
+	if a == nil {
+		return err
 	}
 	defer closeApp(a, lk)
 
