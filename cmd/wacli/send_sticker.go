@@ -68,13 +68,15 @@ func sendSticker(ctx context.Context, a sendApp, to types.JID, filePath string, 
 
 	now := time.Now().UTC()
 	name := filepath.Base(filePath)
-	chatName := a.WA().ResolveChatName(ctx, to, "")
+	// Keep the wire destination. History has one chat per person.
+	chat := canonicalOutboundChat(ctx, a.WA(), to)
+	chatName := a.WA().ResolveChatName(ctx, chat, "")
 	var storeErr error
-	if err := a.DB().UpsertChat(to.String(), chatKindFromJID(to), chatName, now); err != nil {
+	if err := a.DB().UpsertChat(chat.String(), chatKindFromJID(chat), chatName, now); err != nil {
 		storeErr = fmt.Errorf("chat update: %w", err)
 	}
 	if err := a.DB().UpsertMessage(store.UpsertMessageParams{
-		ChatJID:         to.String(),
+		ChatJID:         chat.String(),
 		ChatName:        chatName,
 		MsgID:           id,
 		SenderJID:       "",
