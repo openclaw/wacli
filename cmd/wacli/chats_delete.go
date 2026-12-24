@@ -127,10 +127,10 @@ func parseDeleteChatThrough(raw string) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, fmt.Errorf("--through must be an RFC 3339 time such as 2026-10-22T09:30:00Z: %w", err)
 	}
-	// No stored message is later than a mistyped year, so the check for unseen
-	// messages would pass. A minute allows for clocks that differ.
-	if time.Until(at) > time.Minute {
-		return time.Time{}, fmt.Errorf("--through %s is in the future", at.Format(time.RFC3339))
+	// No stored message is later than a time still to come, so the check for
+	// unseen messages would pass.
+	if at.After(time.Now()) {
+		return time.Time{}, fmt.Errorf("--through %s is in the future; pass the time of the newest message or edit you have read", at.Format(time.RFC3339))
 	}
 	return at, nil
 }
