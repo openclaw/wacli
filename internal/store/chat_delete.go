@@ -61,12 +61,10 @@ func (d *DB) ChatDeleteRange(jids []string, through time.Time) (ChatDeleteRange,
 	var last MessageInfo
 	var ts int64
 	var fromMe int
-	// A row stored from an edit alone before awaiting_original existed shows only
-	// in its two equal times.
 	err = tx.QueryRow(
 		"SELECT chat_jid, msg_id, ts, from_me, COALESCE(sender_jid,''), COALESCE(sender_name,'') FROM messages WHERE chat_jid IN "+in+
 			" AND COALESCE(reaction_to_id,'') = '' AND COALESCE(reaction_emoji,'') = ''"+
-			" AND deleted_for_me = 0 AND "+hasOriginalTimestamp+" AND (edited = 0 OR edited_ts > ts) AND ts > 0 AND ts <= ? ORDER BY ts DESC, rowid DESC LIMIT 1",
+			" AND deleted_for_me = 0 AND "+hasOriginalTimestamp+" AND ts > 0 AND ts <= ? ORDER BY ts DESC, rowid DESC LIMIT 1",
 		append(append([]any{}, args...), cut)...,
 	).Scan(&last.ChatJID, &last.MsgID, &ts, &fromMe, &last.SenderJID, &last.SenderName)
 	switch {

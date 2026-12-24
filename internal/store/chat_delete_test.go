@@ -51,6 +51,16 @@ func TestChatDeleteRangeNamesTheNewestMessageAtOrBeforeThrough(t *testing.T) {
 	if r.Last == nil || r.Last.MsgID != "same-second" || r.Newer != 0 {
 		t.Fatalf("range = %+v last %+v, want the message in through's second as last", r, r.Last)
 	}
+
+	// Edited within its own second, it is still a message with its own time.
+	add("same-second", through, func(p *UpsertMessageParams) { p.Text, p.Edited = "corrected", true })
+	r, err = db.ChatDeleteRange([]string{chat}, through)
+	if err != nil {
+		t.Fatalf("ChatDeleteRange: %v", err)
+	}
+	if r.Last == nil || r.Last.MsgID != "same-second" || r.Newer != 0 {
+		t.Fatalf("range = %+v last %+v, want the edited message as last", r, r.Last)
+	}
 }
 
 func TestChatDeleteRangeCountsOnlyMessagesLaterThanThrough(t *testing.T) {
@@ -170,9 +180,8 @@ func TestChatDeleteRangeNamesNoMessageWithoutItsOwnTime(t *testing.T) {
 	through := time.Date(2026, 3, 4, 10, 0, 0, 0, time.UTC)
 	chat := "15550002525@s.whatsapp.net"
 	for name, row := range map[string]UpsertMessageParams{
-		"edited":            {Text: "meet at 9 instead", Edited: true},
-		"edited, older row": {Text: "meet at 9 instead", Edited: true},
-		"revoked":           {DisplayText: DeletedMessageDisplayText, Revoked: true},
+		"edited":  {Text: "meet at 9 instead", Edited: true},
+		"revoked": {DisplayText: DeletedMessageDisplayText, Revoked: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			db := openTestDB(t)
@@ -182,11 +191,6 @@ func TestChatDeleteRangeNamesNoMessageWithoutItsOwnTime(t *testing.T) {
 			row.ChatJID, row.SenderJID, row.MsgID, row.Timestamp = chat, chat, "no-original", through.Add(-time.Minute)
 			if err := db.UpsertMessage(row); err != nil {
 				t.Fatal(err)
-			}
-			if name == "edited, older row" {
-				if _, err := db.sql.Exec("UPDATE messages SET awaiting_original=0"); err != nil {
-					t.Fatal(err)
-				}
 			}
 			r, err := db.ChatDeleteRange([]string{chat}, through)
 			if err != nil {
