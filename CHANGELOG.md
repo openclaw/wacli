@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Sync: answer socket clients that close only their writing side after a request, including media downloads and deletes. A client that disconnects completely still cancels its request (#704).
 - Messages: use `messages delete --for-me` while `sync --follow` is running. Removing downloaded media still requires the direct lock. Thanks @greenido (#699).
 - Sync: hand supported commands to a running `sync --follow` right away with `--lock-wait`, while still waiting for short-lived writers. Thanks @brandon-julio-t (#701, #702).
 - Send: reply privately to the author of a stored group message with `send text --reply-to-chat`, keeping the original quote and group on the wire. The original group message must have a saved author linked ID. Thanks @GodsBoy (#696).

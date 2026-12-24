@@ -322,8 +322,13 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 
 	if req.Kind != syncHealthKind {
 		// A disconnected caller cancels queued work. Drain any trailing
-		// framing bytes before treating EOF as the end of the request.
-		go func() { _, _ = io.Copy(io.Discard, conn); cancel() }()
+		// framing bytes first. End of input alone is no disconnect: the caller
+		// may have closed only its writing side and still wait for the reply.
+		go func() {
+			_, _ = io.Copy(io.Discard, conn)
+			delegate.WaitPeerClosed(requestCtx, conn)
+			cancel()
+		}()
 	}
 	if req.Kind == mediaDownloadKind {
 		if mediaSlot == nil || req.Version != sendDelegateVersion {
