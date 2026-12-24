@@ -30,7 +30,7 @@ func newChatsDeleteCmd(flags *rootFlags) *cobra.Command {
 		Short: "Delete a one-to-one chat for you, through a time",
 		Long: "Delete a one-to-one chat from WhatsApp on all your devices (not for the other person), " +
 			"through the newest stored message at or before --through; messages after it stay. " +
-			"Refused when a stored message is later than --through. The local store keeps the chat.",
+			"Refused when a stored message came or was edited later than --through. The local store keeps the chat.",
 		// The rest of an unquoted phone number must not be dropped.
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -38,7 +38,7 @@ func newChatsDeleteCmd(flags *rootFlags) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&chat, "chat", "", "JID or phone number of a one-to-one chat (names are not resolved)")
-	cmd.Flags().StringVar(&through, "through", "", "RFC 3339 time the delete reaches through, for example 2026-10-22T09:30:00Z")
+	cmd.Flags().StringVar(&through, "through", "", "RFC 3339 time of the newest message or edit you have read, for example 2026-10-22T09:30:00Z")
 	return cmd
 }
 
@@ -126,6 +126,11 @@ func parseDeleteChatThrough(raw string) (time.Time, error) {
 	at, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(raw))
 	if err != nil {
 		return time.Time{}, fmt.Errorf("--through must be an RFC 3339 time such as 2026-10-22T09:30:00Z: %w", err)
+	}
+	// No stored message is later than a mistyped year, so the check for unseen
+	// messages would pass. A minute allows for clocks that differ.
+	if time.Until(at) > time.Minute {
+		return time.Time{}, fmt.Errorf("--through %s is in the future", at.Format(time.RFC3339))
 	}
 	return at, nil
 }

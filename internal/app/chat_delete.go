@@ -68,10 +68,10 @@ func ChatDeleteTarget(jid types.JID) (types.JID, error) {
 // DeleteChat deletes a one-to-one chat for this account through the given
 // time. It names the newest stored message at or before that time as the last
 // message, so anything after it stays, and refuses when the store holds a
-// message later than the time: the caller has not seen it. It also refuses a
-// phone number whose LID is unknown, which WhatsApp would delete only in part.
-// The local store keeps the chat, as it does when the chat is deleted on the
-// phone.
+// message or an edit later than the time: the caller has not seen it. It also
+// refuses a phone number whose LID is unknown, which WhatsApp would delete only
+// in part. The local store keeps the chat, as it does when the chat is deleted
+// on the phone.
 func (a *App) DeleteChat(ctx context.Context, jid types.JID, through time.Time) (ChatDeleted, error) {
 	jid, err := ChatDeleteTarget(jid)
 	if err != nil {
@@ -83,7 +83,7 @@ func (a *App) DeleteChat(ctx context.Context, jid types.JID, through time.Time) 
 
 	release, err := a.beginChatStateWrite(ctx, appstate.WAPatchRegularHigh)
 	if err != nil {
-		return ChatDeleted{}, err
+		return ChatDeleted{}, fmt.Errorf("prepare chat delete: %w; nothing was deleted", err)
 	}
 	defer release()
 	jids, target, err := a.chatDeleteIdentity(ctx, jid)
@@ -94,14 +94,14 @@ func (a *App) DeleteChat(ctx context.Context, jid types.JID, through time.Time) 
 	// WhatsApp: as close to the send as it gets.
 	r, err := a.db.ChatDeleteRange(jids, through)
 	if err != nil {
-		return ChatDeleted{}, fmt.Errorf("read chat %s for delete: %w", jid, err)
+		return ChatDeleted{}, fmt.Errorf("read chat %s for delete: %w; nothing was deleted", jid, err)
 	}
 	if !r.Known {
 		return ChatDeleted{}, &ChatDeleteRefusal{Code: ChatDeleteNotFound, Reason: fmt.Sprintf("no chat %s is stored; check the JID or number, and sync the chat before deleting it", jid)}
 	}
 	if r.Newer > 0 {
 		return ChatDeleted{}, &ChatDeleteRefusal{Code: ChatDeleteNewerMessages, Reason: fmt.Sprintf(
-			"%d stored message(s) in %s are later than %s, the newest at %s; nothing was deleted, so read them before choosing a later time",
+			"%d stored message(s) in %s came or were edited later than %s, the newest at %s; nothing was deleted, so read them before choosing a later time",
 			r.Newer, jid, through.UTC().Format(time.RFC3339), r.NewestAt.Format(time.RFC3339))}
 	}
 	if target.IsEmpty() {
@@ -120,14 +120,14 @@ func (a *App) DeleteChat(ctx context.Context, jid types.JID, through time.Time) 
 
 	pending, err := a.beginLocalAppStateWrite(appstate.WAPatchRegularHigh)
 	if err != nil {
-		return ChatDeleted{}, err
+		return ChatDeleted{}, fmt.Errorf("%w; nothing was deleted", err)
 	}
 	pending.reserve(a)
 	if err := a.wa.DeleteChatOnce(ctx, target, deleted.Through, lastKey); err != nil {
 		// The delete is submitted once, so WhatsApp's own rejection says that it
 		// did not take it. Any other error can come after it did.
-		if errors.Is(err, whatsmeow.ErrAppStateUpdate) || errors.Is(err, wa.ErrNotConnected) {
-			err = fmt.Errorf("%w; nothing was deleted", err)
+		if errors.Is(err, whatsmeow.ErrAppStateUpdate) || errors.Is(err, wa.ErrNotSubmitted) {
+			err = fmt.Errorf("%w; nothing was deleted, so it is safe to run this again", err)
 		} else {
 			err = ChatDeleteOutcomeUnknown(err)
 		}

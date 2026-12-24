@@ -99,6 +99,71 @@ func TestChatDeleteRangeCountsOnlyMessagesLaterThanThrough(t *testing.T) {
 	}
 }
 
+// An edit made later changed a message that the delete would take with it.
+func TestChatDeleteRangeCountsALaterEditOfAnEarlierMessage(t *testing.T) {
+	db := openTestDB(t)
+	chat := "15550002323@s.whatsapp.net"
+	if err := db.UpsertChat(chat, "dm", "Elsa Moretti", time.Now()); err != nil {
+		t.Fatalf("UpsertChat: %v", err)
+	}
+	through := time.Date(2026, 3, 4, 10, 0, 0, 0, time.UTC)
+	edited := through.Add(5 * time.Minute)
+	p := UpsertMessageParams{ChatJID: chat, MsgID: "seen", SenderJID: chat, Timestamp: through.Add(-time.Minute), Text: "meet at 5"}
+	if err := db.UpsertMessage(p); err != nil {
+		t.Fatal(err)
+	}
+	p.Timestamp, p.Text, p.Edited = edited, "meet at 9 instead", true
+	if err := db.UpsertMessage(p); err != nil {
+		t.Fatal(err)
+	}
+
+	for at, newer := range map[time.Time]int{through: 1, edited: 0} {
+		r, err := db.ChatDeleteRange([]string{chat}, at)
+		if err != nil {
+			t.Fatalf("ChatDeleteRange: %v", err)
+		}
+		if r.Newer != newer || r.Last == nil || !r.Last.Timestamp.Equal(through.Add(-time.Minute)) {
+			t.Fatalf("range through %s = %+v last %+v, want %d newer", at, r, r.Last, newer)
+		}
+		if newer > 0 && !r.NewestAt.Equal(edited) {
+			t.Fatalf("newest at %s, want the edit's time %s", r.NewestAt, edited)
+		}
+	}
+}
+
+// messages list shows no deleted message, so one must not stop the delete, and
+// one deleted for this account cannot be the last message the phone knows.
+func TestChatDeleteRangeLeavesDeletedMessagesOut(t *testing.T) {
+	db := openTestDB(t)
+	chat := "15550002424@s.whatsapp.net"
+	if err := db.UpsertChat(chat, "dm", "Elsa Moretti", time.Now()); err != nil {
+		t.Fatalf("UpsertChat: %v", err)
+	}
+	through := time.Date(2026, 3, 4, 10, 0, 0, 0, time.UTC)
+	for id, at := range map[string]time.Time{"seen": through.Add(-time.Minute), "revoked": through.Add(time.Minute)} {
+		if err := db.UpsertMessage(UpsertMessageParams{ChatJID: chat, MsgID: id, SenderJID: chat, Timestamp: at, Text: "text " + id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.MarkMessageRevoked(chat, "revoked"); err != nil {
+		t.Fatal(err)
+	}
+	// Not stored before, so its row carries the time of the deletion.
+	if err := db.MarkMessageDeletedForMe(chat, "deleted-for-me", chat, false, through.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	for at, last := range map[time.Time]string{through: "seen", through.Add(time.Hour): "revoked"} {
+		r, err := db.ChatDeleteRange([]string{chat}, at)
+		if err != nil {
+			t.Fatalf("ChatDeleteRange: %v", err)
+		}
+		if r.Newer != 0 || r.Last == nil || r.Last.MsgID != last {
+			t.Fatalf("range through %s = %+v last %+v, want nothing newer and %s as last", at, r, r.Last, last)
+		}
+	}
+}
+
 func TestChatDeleteRangeReadsEveryJIDOfTheChat(t *testing.T) {
 	db := openTestDB(t)
 	pn := "15550003333@s.whatsapp.net"

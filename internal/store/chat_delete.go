@@ -13,12 +13,15 @@ import (
 type ChatDeleteRange struct {
 	// Known is whether the store has a chat row under any of them.
 	Known bool
-	// Last is the newest message at or before the time, reactions aside, which
-	// the delete names as its last message; nil when there is none.
+	// Last is the newest message at or before the time, which the delete names
+	// as its last message; nil when there is none. Reactions are left out, and
+	// so is a message deleted for this account: the phone no longer has it, and
+	// its row can carry the time of the deletion.
 	Last *MessageInfo
-	// Newer counts the messages later than the time, reactions aside; NewestAt
-	// is the time of the newest of them. A row without readable content counts:
-	// it can be a message of a kind this version does not know.
+	// Newer counts the messages that came or were edited later than the time;
+	// NewestAt is the latest of those times. Reactions and deleted messages are
+	// left out, as there is nothing to read. A row without readable content
+	// counts: it can be a message of a kind this version does not know.
 	Newer    int
 	NewestAt time.Time
 }
@@ -61,7 +64,7 @@ func (d *DB) ChatDeleteRange(jids []string, through time.Time) (ChatDeleteRange,
 	err = tx.QueryRow(
 		"SELECT chat_jid, msg_id, ts, from_me, COALESCE(sender_jid,''), COALESCE(sender_name,'') FROM messages WHERE chat_jid IN "+in+
 			" AND COALESCE(reaction_to_id,'') = '' AND COALESCE(reaction_emoji,'') = ''"+
-			" AND ts > 0 AND ts <= ? ORDER BY ts DESC, rowid DESC LIMIT 1",
+			" AND deleted_for_me = 0 AND ts > 0 AND ts <= ? ORDER BY ts DESC, rowid DESC LIMIT 1",
 		append(append([]any{}, args...), cut)...,
 	).Scan(&last.ChatJID, &last.MsgID, &ts, &fromMe, &last.SenderJID, &last.SenderName)
 	switch {
@@ -76,9 +79,9 @@ func (d *DB) ChatDeleteRange(jids []string, through time.Time) (ChatDeleteRange,
 
 	var newest int64
 	if err := tx.QueryRow(
-		"SELECT COUNT(*), COALESCE(MAX(ts),0) FROM messages WHERE chat_jid IN "+in+
+		"SELECT COUNT(*), COALESCE(MAX(MAX(ts, edited_ts)),0) FROM messages WHERE chat_jid IN "+in+
 			" AND COALESCE(reaction_to_id,'') = '' AND COALESCE(reaction_emoji,'') = ''"+
-			" AND ts > ?",
+			" AND deleted_at IS NULL AND MAX(ts, edited_ts) > ?",
 		append(append([]any{}, args...), cut)...,
 	).Scan(&r.Newer, &newest); err != nil {
 		return ChatDeleteRange{}, fmt.Errorf("count newer messages: %w", err)

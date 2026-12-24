@@ -296,9 +296,9 @@ func TestDeleteChatReturnsWhatsAppsError(t *testing.T) {
 		err     error
 		unknown bool
 	}{
-		"rejected":      {err: fmt.Errorf("%w (regular_high): 500", whatsmeow.ErrAppStateUpdate)},
-		"not connected": {err: wa.ErrNotConnected},
-		"no answer":     {err: whatsmeow.ErrIQTimedOut, unknown: true},
+		"rejected":  {err: fmt.Errorf("%w (regular_high): 500", whatsmeow.ErrAppStateUpdate)},
+		"not sent":  {err: fmt.Errorf("%w: %w", wa.ErrNotSubmitted, wa.ErrNotConnected)},
+		"no answer": {err: whatsmeow.ErrIQTimedOut, unknown: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f.deleteChatErr = tt.err
@@ -346,6 +346,47 @@ func TestDeleteChatWarnsWhenOnlyTheLocalUpdateFails(t *testing.T) {
 	}
 	if calls := deleteChatCalls(f); len(calls) != 2 {
 		t.Fatalf("delete calls = %+v, want one each", calls)
+	}
+}
+
+func TestDeleteChatSaysThatAFailedPreparationDeletedNothing(t *testing.T) {
+	a, f := deleteChatTestApp(t)
+	chat := types.JID{User: "15550003636", Server: types.DefaultUserServer}
+	f.lids[types.JID{User: "200000000000036", Server: types.HiddenUserServer}] = chat
+	through := time.Date(2026, 3, 4, 10, 0, 0, 0, time.UTC)
+	storeChatMessage(t, a, chat, "last", through, false)
+	f.appStateFetchErr = errors.New("connection lost")
+
+	_, err := a.DeleteChat(context.Background(), chat, through)
+	if !errors.Is(err, f.appStateFetchErr) || !strings.Contains(err.Error(), "nothing was deleted") {
+		t.Fatalf("error = %v, want the failed sync and that nothing was deleted", err)
+	}
+	if calls := deleteChatCalls(f); len(calls) != 0 {
+		t.Fatalf("delete calls = %+v, want none", calls)
+	}
+}
+
+// storelessLIDs is a client whose own store has no mapping yet.
+type storelessLIDs struct{ *fakeWA }
+
+func (storelessLIDs) LocalChatAlias(context.Context, types.JID) (types.JID, error) {
+	return types.EmptyJID, nil
+}
+
+func TestDeleteChatAsksWhatsAppForALIDTheStoreDoesNotHold(t *testing.T) {
+	a, f := deleteChatTestApp(t)
+	a.wa = storelessLIDs{f}
+	pn := types.JID{User: "15550003737", Server: types.DefaultUserServer}
+	lid := types.JID{User: "200000000000037", Server: types.HiddenUserServer}
+	f.lids[lid] = pn
+	through := time.Date(2026, 3, 4, 10, 0, 0, 0, time.UTC)
+	storeChatMessage(t, a, pn, "last", through, false)
+
+	if _, err := a.DeleteChat(context.Background(), pn, through); err != nil {
+		t.Fatalf("DeleteChat: %v", err)
+	}
+	if calls := deleteChatCalls(f); len(calls) != 1 || calls[0].target != lid {
+		t.Fatalf("delete calls = %+v, want one for %s", calls, lid)
 	}
 }
 

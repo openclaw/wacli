@@ -48,6 +48,17 @@ func (f *fakeDeleteChatApp) DeleteChat(_ context.Context, chat types.JID, throug
 	return deleted, nil
 }
 
+func (f *fakeDeleteChatApp) nextCall(t *testing.T) fakeDeleteChatCall {
+	t.Helper()
+	select {
+	case call := <-f.calls:
+		return call
+	case <-contextWithTestTimeout(t).Done():
+		t.Fatal("timed out waiting for the delete")
+		return fakeDeleteChatCall{}
+	}
+}
+
 func newFakeDeleteChatApp() *fakeDeleteChatApp {
 	return &fakeDeleteChatApp{
 		calls: make(chan fakeDeleteChatCall, 4),
@@ -68,7 +79,7 @@ func TestExecuteDelegatedDeleteChatPassesTheChatAndTheTime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("executeDelegatedDeleteChat: %v", err)
 	}
-	call := <-fake.calls
+	call := fake.nextCall(t)
 	if call.chat.String() != "15550001010@s.whatsapp.net" || !call.through.Equal(time.Date(2026, 3, 4, 10, 0, 0, 250_000_000, time.UTC)) {
 		t.Fatalf("call = %+v, want the chat through 10:00:00.250", call)
 	}
@@ -86,6 +97,7 @@ func TestExecuteDelegatedDeleteChatValidatesBeforeAppUse(t *testing.T) {
 		{name: "a name", to: "Nora Vitale", through: "2026-03-04T10:00:00Z", want: "--chat must be a JID or a phone number"},
 		{name: "no time", to: "15550001010@s.whatsapp.net", want: "--through is required"},
 		{name: "not RFC 3339", to: "15550001010@s.whatsapp.net", through: "1772618400", want: "--through must be an RFC 3339 time"},
+		{name: "a mistyped year", to: "15550001010@s.whatsapp.net", through: time.Now().AddDate(1, 0, 0).Format(time.RFC3339), want: "is in the future"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -192,7 +204,7 @@ func TestDeleteChatSocketContract(t *testing.T) {
 					t.Fatalf("answer = %s: %s = %v, want %v", line, key, got[key], want)
 				}
 			}
-			call := <-fake.calls
+			call := fake.nextCall(t)
 			if call.chat.String() != "15550001010@s.whatsapp.net" || !call.through.Equal(time.Date(2026, 3, 4, 10, 0, 0, 0, time.UTC)) {
 				t.Fatalf("call = %+v", call)
 			}
@@ -255,13 +267,8 @@ func TestChatsDeleteDelegatesThroughProductionServerWhenStoreLocked(t *testing.T
 	if err != nil {
 		t.Fatalf("chats delete failed: %v stdout=%q stderr=%q", err, stdout, stderr)
 	}
-	select {
-	case call := <-fake.calls:
-		if call.chat.String() != "15550001010@s.whatsapp.net" || !call.through.Equal(time.Date(2026, 3, 4, 10, 0, 0, 0, time.UTC)) {
-			t.Fatalf("delegated call = %+v", call)
-		}
-	case <-contextWithTestTimeout(t).Done():
-		t.Fatal("timed out waiting for the delegated delete")
+	if call := fake.nextCall(t); call.chat.String() != "15550001010@s.whatsapp.net" || !call.through.Equal(time.Date(2026, 3, 4, 10, 0, 0, 0, time.UTC)) {
+		t.Fatalf("delegated call = %+v", call)
 	}
 	// The envelope docs/chats.md shows, not the raw delegate response.
 	assertJSONLine(t, "stdout", stdout, map[string]any{
@@ -447,6 +454,8 @@ func TestChatsDeleteValidatesBeforeOpeningTheStore(t *testing.T) {
 		{args: []string{"--chat", "120363000000000001@g.us", "--through", "2026-03-04T10:00:00Z"}, want: "not_one_to_one: "},
 		{args: []string{"--chat", "13135550002", "--through", "2026-03-04T10:00:00Z"}, want: "not_one_to_one: "},
 		{args: []string{"--chat", "15550001010@s.whatsapp.net", "--through", "yesterday"}, want: "--through must be an RFC 3339 time"},
+		{args: []string{"--chat", "15550001010@s.whatsapp.net", "--through", time.Now().AddDate(1, 0, 0).Format(time.RFC3339)}, want: "is in the future"},
+		{args: []string{"--chat", "15550001010@s.whatsapp.net", "--through", "2026-03-04T10:00:00Z", "--read-only"}, want: "read-only mode"},
 	}
 	for _, tt := range tests {
 		err := execute(append([]string{"--store", storeDir, "chats", "delete"}, tt.args...))

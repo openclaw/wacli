@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/openclaw/wacli/internal/store"
+	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/types"
 )
@@ -38,7 +39,12 @@ func (a *App) DeleteForMe(ctx context.Context, recheck func() (store.Message, ty
 	}
 	pending.reserve(a)
 	if err := a.wa.DeleteMessageForMeOnce(ctx, info); err != nil {
-		return nil, errors.Join(fmt.Errorf("delete outcome unknown: check your chat before retrying: %w", err), a.failLocalAppStateWrite(ctx, &pending, nil))
+		if errors.Is(err, wa.ErrNotSubmitted) {
+			err = fmt.Errorf("%w; nothing was deleted", err)
+		} else {
+			err = fmt.Errorf("delete outcome unknown: check your chat before retrying: %w", err)
+		}
+		return nil, errors.Join(err, a.failLocalAppStateWrite(ctx, &pending, nil))
 	}
 	return a.finishAcknowledgedDelete(ctx, &pending, func() error {
 		return a.db.MarkBoundMessageDeletedForMe(msg)
