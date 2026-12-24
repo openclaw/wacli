@@ -45,15 +45,17 @@ func withFate(err error) error { return &fateError{err: err} }
 
 // explainWireFailure words a failed WhatsApp request by what is known of its
 // fate: never sent, refused by WhatsApp, or unknown. Only the first two say
-// that nothing changed.
+// that nothing changed. whatsmeow's own ErrNotConnected is unknown: it can end
+// the retry of a request that went out before the connection dropped. So is an
+// IQError without a 4xx code: an unexpected reply, or a failure on WhatsApp's side.
 func explainWireFailure(action string, err error) error {
 	var iqErr *whatsmeow.IQError
 	switch {
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return withFate(fmt.Errorf("%s: no answer before the deadline, so it may still have gone through; check before retrying: %w", action, err))
-	case errors.Is(err, wa.ErrNotConnected), errors.Is(err, whatsmeow.ErrNotConnected):
+	case errors.Is(err, wa.ErrNotConnected):
 		return withFate(fmt.Errorf("%s: not connected to WhatsApp, so nothing was sent; retry once connected: %w", action, err))
-	case errors.As(err, &iqErr):
+	case errors.As(err, &iqErr) && iqErr.Code >= 400 && iqErr.Code < 500:
 		return withFate(fmt.Errorf("%s: WhatsApp refused it, so nothing changed: %w", action, err))
 	default:
 		return withFate(fmt.Errorf("%s failed and may still have gone through; check before retrying: %w", action, err))

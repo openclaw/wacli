@@ -28,7 +28,7 @@ const (
 // leaveGroupClient is the part of the WhatsApp client a leave uses, on the
 // direct path and inside a running sync.
 type leaveGroupClient interface {
-	GetGroupInfo(context.Context, types.JID) (*types.GroupInfo, error)
+	GroupInfoSnapshot(context.Context, types.JID) (*types.GroupInfo, error)
 	LeaveGroup(context.Context, types.JID) error
 }
 
@@ -150,13 +150,15 @@ func parseLeaveTarget(raw string) (types.JID, error) {
 
 // leaveGroup asks WhatsApp for the group first, a read: the answer to a leave
 // says neither whether the group exists nor whether this account is in it, and
-// the group query does. Then it leaves and marks the group left locally.
+// the group query does. The query is a snapshot: a lookup that replaced the send
+// roster could undo a membership change the running sync has just applied. Then
+// it leaves and marks the group left locally.
 func leaveGroup(ctx context.Context, client leaveGroupClient, db leaveGroupStore, gjid types.JID) (sendDelegateResponse, error) {
-	if _, err := client.GetGroupInfo(ctx, gjid); err != nil {
+	if _, err := client.GroupInfoSnapshot(ctx, gjid); err != nil {
 		switch {
-		case errors.Is(err, whatsmeow.ErrGroupNotFound):
+		case errors.Is(err, whatsmeow.ErrIQNotFound):
 			return sendDelegateResponse{}, refuseDelegated(delegateNotFound, "WhatsApp has no group %s", gjid)
-		case errors.Is(err, whatsmeow.ErrNotInGroup):
+		case errors.Is(err, whatsmeow.ErrIQForbidden):
 			return sendDelegateResponse{}, refuseDelegated(leaveGroupNotAMember, "this account is not a member of %s", gjid)
 		}
 		return sendDelegateResponse{}, withFate(fmt.Errorf("leave %s: looking up the group failed, so it was not left: %w", gjid, err))

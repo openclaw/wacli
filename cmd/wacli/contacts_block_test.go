@@ -16,6 +16,7 @@ import (
 	"github.com/openclaw/wacli/internal/out"
 	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/whatsmeow"
+	waBinary "go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -52,7 +53,7 @@ func (f *fakeBlockClient) UpdateBlocklist(ctx context.Context, jid types.JID, bl
 	return f.list, f.err
 }
 
-func (f *fakeBlockClient) ResolvePNToLID(_ context.Context, jid types.JID) types.JID {
+func (f *fakeBlockClient) CachedPNToLID(_ context.Context, jid types.JID) types.JID {
 	if jid.String() == testBlockPN && !f.unmapped {
 		return mustJID(testBlockLID)
 	}
@@ -133,7 +134,12 @@ func TestBlockUserWordsFailuresByWhatIsKnown(t *testing.T) {
 		wantWords   string
 	}{
 		{name: "not connected", err: wa.ErrNotConnected, wantWords: "so nothing was sent"},
-		{name: "refused", err: &whatsmeow.IQError{Code: 400}, wantWords: "WhatsApp refused it, so nothing changed"},
+		{name: "refused", err: whatsmeow.ErrIQNotAuthorized, wantWords: "WhatsApp refused it, so nothing changed"},
+		// whatsmeow answers these three after the request went out: a reconnect cut
+		// its retry short, the reply was no iq result, WhatsApp failed over it.
+		{name: "connection lost over the retry", err: whatsmeow.ErrNotConnected, wantWords: "may still have gone through"},
+		{name: "unexpected reply", err: &whatsmeow.IQError{RawNode: &waBinary.Node{Tag: "ack"}}, wantWords: "may still have gone through"},
+		{name: "server error", err: whatsmeow.ErrIQInternalServerError, wantWords: "may still have gone through"},
 		{name: "deadline", err: context.DeadlineExceeded, wantWords: "may still have gone through"},
 		{name: "other", err: errors.New("socket closed"), wantWords: "may still have gone through"},
 		{name: "no blocklist", list: nil, wantWords: "may still have gone through"},
@@ -159,6 +165,7 @@ func TestBlockLooksUpAnUnknownLIDFirst(t *testing.T) {
 	tests := []struct {
 		name     string
 		lookup   func(context.Context) (map[types.JID]types.UserInfo, error)
+		list     *types.Blocklist
 		wantCode string
 		want     string
 		sent     bool
@@ -168,6 +175,16 @@ func TestBlockLooksUpAnUnknownLIDFirst(t *testing.T) {
 			lookup: func(context.Context) (map[types.JID]types.UserInfo, error) {
 				return map[types.JID]types.UserInfo{mustJID(testBlockPN): {LID: mustJID(testBlockLID)}}, nil
 			},
+			wantCode: blockBlocked,
+			sent:     true,
+		},
+		{
+			// No mapping is stored afterwards, and the list names the LID alone.
+			name: "found, listed by LID alone",
+			lookup: func(context.Context) (map[types.JID]types.UserInfo, error) {
+				return map[types.JID]types.UserInfo{mustJID(testBlockPN): {LID: mustJID(testBlockLID)}}, nil
+			},
+			list:     blocklistOf(testBlockLID, ""),
 			wantCode: blockBlocked,
 			sent:     true,
 		},
@@ -193,7 +210,10 @@ func TestBlockLooksUpAnUnknownLIDFirst(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			client := &fakeBlockClient{unmapped: true, lookup: tt.lookup, list: blocklistOf(testBlockLID, testBlockPN)}
+			client := &fakeBlockClient{unmapped: true, lookup: tt.lookup, list: tt.list}
+			if client.list == nil {
+				client.list = blocklistOf(testBlockLID, testBlockPN)
+			}
 			got := exchangeRawDelegateLine(t, `{"version":1,"kind":"block","jid":"`+testBlockPN+`","block":true,"confirm":true,"timeout_ms":300}`,
 				func(ctx context.Context, req sendDelegateRequest) (sendDelegateResponse, error) {
 					return executeDelegatedBlock(ctx, client, req)

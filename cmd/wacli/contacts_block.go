@@ -31,7 +31,7 @@ const (
 type blockClient interface {
 	UpdateBlocklist(context.Context, types.JID, bool) (*types.Blocklist, error)
 	GetUserInfo(context.Context, []types.JID) (map[types.JID]types.UserInfo, error)
-	ResolvePNToLID(context.Context, types.JID) types.JID
+	CachedPNToLID(context.Context, types.JID) types.JID
 	ResolveLIDToPN(context.Context, types.JID) types.JID
 }
 
@@ -170,7 +170,7 @@ func blockUser(ctx context.Context, client blockClient, jid types.JID, want bool
 	if list == nil {
 		return sendDelegateResponse{}, withFate(fmt.Errorf("%s: WhatsApp answered without a blocklist, so it may still have gone through; check before retrying", action))
 	}
-	blocked := blocklistHolds(ctx, client, list, jid)
+	blocked := blocklistHolds(ctx, client, list, jid, lid)
 	if blocked != want {
 		state := "not blocked"
 		if blocked {
@@ -192,7 +192,10 @@ func blockUser(ctx context.Context, client blockClient, jid types.JID, want bool
 // because a failure here has sent nothing, which could not be told of the lookup
 // UpdateBlocklist does for a number it has no LID for.
 func blockLID(ctx context.Context, client blockClient, action string, jid types.JID) (types.JID, error) {
-	if lid := client.ResolvePNToLID(ctx, jid); lid.Server == types.HiddenUserServer {
+	if jid.Server == types.HiddenUserServer {
+		return jid, nil
+	}
+	if lid := client.CachedPNToLID(ctx, jid); lid.Server == types.HiddenUserServer {
 		return lid, nil
 	}
 	users, err := client.GetUserInfo(ctx, []types.JID{jid})
@@ -221,16 +224,12 @@ func parseBlockTarget(raw string) (types.JID, error) {
 	return jid.ToNonAD(), nil
 }
 
-// blocklistHolds says whether the blocklist lists the user under its JID or
-// its other form: WhatsApp keys the list by LID and may add the phone number.
-func blocklistHolds(ctx context.Context, client blockClient, list *types.Blocklist, jid types.JID) bool {
-	forms := []types.JID{jid}
-	switch jid.Server {
-	case types.DefaultUserServer:
-		if lid := client.ResolvePNToLID(ctx, jid); lid.Server == types.HiddenUserServer {
-			forms = append(forms, lid)
-		}
-	case types.HiddenUserServer:
+// blocklistHolds says whether the blocklist lists the user under jid, the LID the
+// request named, or the number known for it: WhatsApp keys the list by LID and
+// may add the phone number.
+func blocklistHolds(ctx context.Context, client blockClient, list *types.Blocklist, jid, lid types.JID) bool {
+	forms := []types.JID{jid, lid}
+	if jid.Server == types.HiddenUserServer {
 		if pn := client.ResolveLIDToPN(ctx, jid); pn.Server == types.DefaultUserServer {
 			forms = append(forms, pn)
 		}

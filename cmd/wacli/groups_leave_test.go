@@ -25,7 +25,8 @@ type fakeLeaveClient struct {
 	waitInfo bool
 }
 
-func (f *fakeLeaveClient) GetGroupInfo(ctx context.Context, jid types.JID) (*types.GroupInfo, error) {
+// GroupInfoSnapshot is the lookup that leaves the running sync's send roster alone.
+func (f *fakeLeaveClient) GroupInfoSnapshot(ctx context.Context, jid types.JID) (*types.GroupInfo, error) {
 	f.mu.Lock()
 	f.lookups = append(f.lookups, jid.String())
 	f.mu.Unlock()
@@ -107,10 +108,10 @@ func TestLeaveGroupFailuresNeverLeaveBlindly(t *testing.T) {
 		wantWords   string
 		wantLeave   bool
 	}{
-		{name: "no such group", client: &fakeLeaveClient{infoErr: whatsmeow.ErrGroupNotFound}, wantRefusal: delegateNotFound, wantWords: "WhatsApp has no group"},
-		{name: "not a member", client: &fakeLeaveClient{infoErr: whatsmeow.ErrNotInGroup}, wantRefusal: leaveGroupNotAMember, wantWords: "not a member"},
+		{name: "no such group", client: &fakeLeaveClient{infoErr: whatsmeow.ErrIQNotFound}, wantRefusal: delegateNotFound, wantWords: "WhatsApp has no group"},
+		{name: "not a member", client: &fakeLeaveClient{infoErr: whatsmeow.ErrIQForbidden}, wantRefusal: leaveGroupNotAMember, wantWords: "not a member"},
 		{name: "lookup failed", client: &fakeLeaveClient{infoErr: errors.New("socket closed")}, wantWords: "so it was not left"},
-		{name: "leave refused", client: &fakeLeaveClient{leaveErr: &whatsmeow.IQError{Code: 403}}, wantWords: "WhatsApp refused it, so nothing changed", wantLeave: true},
+		{name: "leave refused", client: &fakeLeaveClient{leaveErr: whatsmeow.ErrIQForbidden}, wantWords: "WhatsApp refused it, so nothing changed", wantLeave: true},
 		{name: "leave timed out", client: &fakeLeaveClient{leaveErr: context.DeadlineExceeded}, wantWords: "may still have gone through", wantLeave: true},
 	}
 	for _, tt := range tests {
@@ -186,7 +187,7 @@ func TestLeaveGroupSocketContract(t *testing.T) {
 		},
 		{
 			name:   "not a member",
-			client: &fakeLeaveClient{infoErr: whatsmeow.ErrNotInGroup},
+			client: &fakeLeaveClient{infoErr: whatsmeow.ErrIQForbidden},
 			line:   `{"version":1,"kind":"leave_group","jid":"` + testGroupJID + `","confirm":true}`,
 			want:   `{"ok":false,"code":"not_a_member","error":"not_a_member: this account is not a member of ` + testGroupJID + `"}`,
 		},
@@ -272,7 +273,7 @@ func TestGroupsLeaveDelegatedWarnsWhenTheStoreWriteFails(t *testing.T) {
 
 func TestGroupsLeaveDelegatedRefusalFailsTheCommand(t *testing.T) {
 	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
-	storeDir := startLockedGroupDelegate(t, blockDelegateExecutor(nil, &fakeLeaveClient{infoErr: whatsmeow.ErrGroupNotFound}, &fakeLeaveStore{}, nil))
+	storeDir := startLockedGroupDelegate(t, blockDelegateExecutor(nil, &fakeLeaveClient{infoErr: whatsmeow.ErrIQNotFound}, &fakeLeaveStore{}, nil))
 	stdout, stderr, err := runPresenceDelegateHelper(t, []string{
 		"--store", storeDir, "--timeout", "2s", "groups", "leave", "--jid", testGroupJID, "--confirm",
 	})
