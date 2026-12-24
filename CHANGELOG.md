@@ -2,14 +2,20 @@
 
 ## Unreleased
 
-- Sync: media downloads and message deletes now return replies to Unix socket clients that close only their writing side. Thanks @brandon-julio-t (#704, #705).
-- Messages: use `messages delete --for-me` while `sync --follow` is running. Removing downloaded media still requires the direct lock. Thanks @greenido (#699).
-- Sync: hand supported commands to a running `sync --follow` right away with `--lock-wait`, while still waiting for short-lived writers. Thanks @brandon-julio-t (#701, #702).
-- Send: reply privately to the author of a stored group message with `send text --reply-to-chat`, keeping the original quote and group on the wire. The original group message must have a saved author linked ID. Thanks @GodsBoy (#696).
-- Sync: reveal incoming scheduled messages at their scheduled time, including after a restart, and suppress canceled, superseded and duplicate deliveries. Thanks @davegri (#695).
-- Messages: keep event and invitation details in search, quotes and webhooks, including UTC times, locations and join links. Thanks @davegri (#694).
-- Apply current-account access to Windows stores on writable opens, including custom store locations.
-- Text output: clean control characters in List names, member labels, edit history, recipient choices and cleanup previews, and keep labels on one line.
+## 0.31.0 - 2026-12-23
+
+**Highlights:** Messages others schedule now appear at the set time instead of staying empty, even after a restart. Security fixes tighten Windows store permissions and escape control characters in text output.
+
+**After updating, restart `sync --follow`** so your commands and sync use the same version.
+
+- Sync shows scheduled messages when WhatsApp releases them. It skips canceled, replaced and duplicate messages. **Messages already empty in your archive fill in only if WhatsApp delivers them again.** Thanks @davegri (#695).
+- With `--lock-wait`, supported commands go straight to a running `sync --follow`. Previously, `--lock-wait 60s` could add a minute per message. Commands still wait for short writes to finish. Thanks @brandon-julio-t (#701, #702).
+- Use `messages delete --for-me` while sync is running. Stop sync first if you also want to remove downloaded files with `--delete-media`. Thanks @greenido (#699).
+- Use `send text --reply-to-chat` with `--reply-to` to reply privately to a group message’s author. The quote includes the group and requires the author’s saved linked ID. Tests used a fake client. We haven’t verified how the quote looks on a phone. Thanks @GodsBoy (#696).
+- Events and invitations keep their UTC times, places and join links in search, quotes and webhooks. Thanks @davegri (#694).
+- Media downloads and message deletes now send replies to Unix socket clients that close only the write side of the connection. Thanks @brandon-julio-t (#704, #705).
+- On Windows, opening a store for writing restricts access to the current account, including at custom store locations (#697).
+- Text output shows control characters as codes in List names, member labels, edit history, recipient choices and cleanup previews. Labels stay on one line (#698).
 
 ## 0.30.2 - 2026-12-22
 
