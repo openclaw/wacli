@@ -61,8 +61,7 @@ func runContactsSave(flags *rootFlags, target types.JID, name, firstName string,
 	ctx, cancel := withTimeout(context.Background(), flags)
 	defer cancel()
 
-	a, lk, err := newApp(ctx, flags, true, false)
-	if err != nil {
+	a, lk, err := newAppOrDelegate(ctx, flags, func(ctx context.Context, err error) error {
 		// A same-store `sync --follow` owns the lock and the connected
 		// session; it saves on our behalf like the `chats` state commands.
 		resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{
@@ -82,6 +81,9 @@ func runContactsSave(flags *rootFlags, target types.JID, name, firstName string,
 			}
 			return writeContactSaveResult(flags, *resp.Contact)
 		}
+		return err
+	})
+	if a == nil {
 		return err
 	}
 	defer closeApp(a, lk)

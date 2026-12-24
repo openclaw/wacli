@@ -29,8 +29,7 @@ func newGroupsCreateCmd(flags *rootFlags) *cobra.Command {
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
 
-			a, lk, err := newApp(ctx, flags, true, false)
-			if err != nil {
+			a, lk, err := newAppOrDelegate(ctx, flags, func(ctx context.Context, err error) error {
 				// A same-store `sync --follow` owns the lock and the connected
 				// session; it creates the group on our behalf (#551).
 				resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, opts.delegateRequest())
@@ -40,6 +39,9 @@ func newGroupsCreateCmd(flags *rootFlags) *cobra.Command {
 					}
 					return writeGroupCreateResult(flags, resp.Group)
 				}
+				return err
+			})
+			if a == nil {
 				return err
 			}
 			defer closeApp(a, lk)

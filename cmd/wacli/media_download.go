@@ -110,24 +110,28 @@ func downloadExactMedia(ctx context.Context, flags *rootFlags, chat, id, output 
 
 	// A running owner already owns the writable session. Delegate rather than
 	// stopping it, stealing its lock, or opening another authenticated writer.
-	a, lk, err := newApp(ctx, flags, true, false)
 	var result *mediaDownloadResult
-	if err != nil {
+	a, lk, err := newAppOrDelegate(ctx, flags, func(ctx context.Context, err error) error {
 		resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{Kind: mediaDownloadKind, To: chat, ID: id, RetryOnPhone: retry, MaxSizeBytes: maxSize})
 		if !delegated {
 			if lock.IsLocked(delegateErr) {
-				return nil, fmt.Errorf("%w; cached/read-only downloads use --read-only --output PATH; phone recovery needs a sync owner supporting media delegation", delegateErr)
+				return fmt.Errorf("%w; cached/read-only downloads use --read-only --output PATH; phone recovery needs a sync owner supporting media delegation", delegateErr)
 			}
-			return nil, delegateErr
+			return delegateErr
 		}
 		if delegateErr != nil {
-			return nil, delegateErr
+			return delegateErr
 		}
 		result = resp.Media
 		if result == nil || result.Chat != chat || result.ID != id {
-			return nil, fmt.Errorf("sync owner returned a mismatched media result")
+			return fmt.Errorf("sync owner returned a mismatched media result")
 		}
-	} else {
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if a != nil {
 		defer closeApp(a, lk)
 		if err := a.EnsureAuthed(ctx); err != nil {
 			return nil, err

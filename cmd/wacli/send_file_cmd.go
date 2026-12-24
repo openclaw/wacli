@@ -89,10 +89,12 @@ func sendAttachment(flags *rootFlags, req sendDelegateRequest, postSendWait time
 	}
 	ctx, cancel := withTimeout(context.Background(), flags)
 	defer cancel()
-	a, lk, err := newApp(ctx, flags, true, false)
-	if err != nil {
+	a, lk, err := newAppOrDelegate(ctx, flags, func(ctx context.Context, err error) error {
 		req.PostSendWaitMS = durationMillis(postSendWait)
 		return delegateSendAndPrint(ctx, flags, err, req)
+	})
+	if a == nil {
+		return err
 	}
 	defer closeApp(a, lk)
 

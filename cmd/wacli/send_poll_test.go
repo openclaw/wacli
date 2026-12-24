@@ -254,7 +254,7 @@ func TestPollVoteExecutionPathsPreserveUnread(t *testing.T) {
 						t.Fatalf("delegated vote: %+v, %v", resp, err)
 					}
 				} else {
-					cmd := newPollVoteCmdWithApp(&rootFlags{asJSON: true, timeout: time.Second}, func(context.Context) (pollVoteApp, func(), error) {
+					cmd := newPollVoteCmdWithApp(&rootFlags{asJSON: true, timeout: time.Second}, func(context.Context, func(context.Context, error) error) (pollVoteApp, func(), error) {
 						return a, func() {}, nil
 					})
 					cmd.SetArgs([]string{"--to", chat.String(), "--id", "poll", "--option", "Yes", "--post-send-wait", "0"})

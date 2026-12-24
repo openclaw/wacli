@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/openclaw/wacli/internal/app"
+	"github.com/openclaw/wacli/internal/delegate"
 	"github.com/openclaw/wacli/internal/lock"
 	"github.com/openclaw/wacli/internal/out"
 	"github.com/openclaw/wacli/internal/store"
@@ -79,7 +80,7 @@ func tryDelegateDelete(ctx context.Context, flags *rootFlags, lockErr error, cha
 	req.PostSendWaitMS = durationMillis(postSendWait)
 	resp, err := delegateSend(ctx, flags, req)
 	if err != nil {
-		if errors.Is(err, errSendDelegateUnavailable) {
+		if errors.Is(err, delegate.ErrUnavailable) {
 			return sendDelegateResponse{}, false, lockErr
 		}
 		return sendDelegateResponse{}, true, err
@@ -124,7 +125,7 @@ func bindDelegatedDelete(ctx context.Context, flags *rootFlags, chat, id, sender
 		return sendDelegateRequest{}, err
 	}
 	if requested.Server == types.GroupServer && !msg.FromMe && strings.TrimSpace(msg.SenderJID) == "" {
-		return sendDelegateRequest{}, fmt.Errorf("delegated delete requires a stored group sender; message %s was not deleted", id)
+		return sendDelegateRequest{}, &delegate.RequireLock{Cause: fmt.Errorf("delegated delete requires a stored group sender; message %s was not deleted", id)}
 	}
 	resolver, _ := view.ReadOnlyResolver()
 	author, err := resolveRevokeSender(ctx, resolver, msg, true, requested, sender)
@@ -186,7 +187,7 @@ func findExactStoredMessage(ctx context.Context, db exactMessageGetter, alias ch
 	}
 	switch len(found) {
 	case 0:
-		return store.Message{}, "", fmt.Errorf("message %s is not stored for %s; it was not deleted", id, chat)
+		return store.Message{}, "", &delegate.RequireLock{Cause: fmt.Errorf("message %s is not stored for %s; it was not deleted", id, chat)}
 	case 1:
 		return found[0], counterpart, nil
 	default:

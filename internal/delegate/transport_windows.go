@@ -29,7 +29,50 @@ func Dial(ctx context.Context, storeDir string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return winio.DialPipeContext(ctx, path)
+	conn, err := winio.DialPipeContext(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkPipeServer(conn); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("verify delegate pipe server: %w", err)
+	}
+	return conn, nil
+}
+
+// The listener ACL checks the client. Verify the server independently on
+// the connected handle before writing any command data.
+func checkPipeServer(conn net.Conn) error {
+	f, ok := conn.(interface{ Fd() uintptr })
+	if !ok {
+		return fmt.Errorf("missing pipe handle")
+	}
+	var pid uint32
+	if err := windows.GetNamedPipeServerProcessId(windows.Handle(f.Fd()), &pid); err != nil {
+		return err
+	}
+	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(process)
+	var token windows.Token
+	if err := windows.OpenProcessToken(process, windows.TOKEN_QUERY, &token); err != nil {
+		return err
+	}
+	defer token.Close()
+	owner, err := token.GetTokenUser()
+	if err != nil {
+		return err
+	}
+	me, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return err
+	}
+	if !owner.User.Sid.Equals(me.User.Sid) {
+		return fmt.Errorf("delegate process belongs to another user")
+	}
+	return nil
 }
 
 func Listen(storeDir string) (net.Listener, error) {
