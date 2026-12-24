@@ -30,6 +30,8 @@ const (
 )
 
 type sendDelegateRequest struct {
+	ForMe *store.DeleteForMeIdentity `json:"delete_for_me,omitempty"`
+
 	TargetChat           string   `json:"target_chat,omitempty"`
 	TargetAlias          string   `json:"target_alias,omitempty"`
 	HealthVersion        int      `json:"health_version,omitempty"`
@@ -107,6 +109,7 @@ type sendDelegateRequest struct {
 }
 
 type sendDelegateResponse struct {
+	DeletedForMe   bool                `json:"deleted_for_me,omitempty"`
 	RapidWarning   string              `json:"rapid_send_warning,omitempty"`
 	Health         *syncHealthResult   `json:"health,omitempty"`
 	OK             bool                `json:"ok"`
@@ -178,15 +181,15 @@ func delegateSend(ctx context.Context, flags *rootFlags, req sendDelegateRequest
 		if errors.Is(err, delegate.ErrUnavailable) {
 			return sendDelegateResponse{}, err
 		}
-		if req.Kind == deleteKind {
-			return sendDelegateResponse{}, deleteOutcomeUnknown(err)
+		if req.Kind == deleteKind || req.Kind == deleteForMeKind {
+			return sendDelegateResponse{}, req.deleteOutcomeUnknown(err)
 		}
 		return sendDelegateResponse{}, fmt.Errorf("could not write the %s request to sync; check before retrying: %w", req.Kind, err)
 	}
 	var resp sendDelegateResponse
 	if err := json.NewDecoder(conn).Decode(&resp); err != nil {
-		if req.Kind == deleteKind {
-			return sendDelegateResponse{}, deleteOutcomeUnknown(err)
+		if req.Kind == deleteKind || req.Kind == deleteForMeKind {
+			return sendDelegateResponse{}, req.deleteOutcomeUnknown(err)
 		}
 		if req.Kind == mediaDownloadKind && ctx.Err() != nil {
 			return sendDelegateResponse{}, fmt.Errorf("media caller stopped waiting; recovery may have completed, check the exact local file before retrying: %w", ctx.Err())
@@ -209,8 +212,8 @@ func delegateSend(ctx context.Context, flags *rootFlags, req sendDelegateRequest
 		return sendDelegateResponse{}, fmt.Errorf("lost reply from the running sync process; the %s may still have gone through, so check before retrying: %w", req.Kind, err)
 	}
 	if !resp.OK {
-		if req.Kind == deleteKind && resp.Error == "" {
-			return sendDelegateResponse{}, deleteOutcomeUnknown(errors.New("malformed reply from the running sync process"))
+		if (req.Kind == deleteKind || req.Kind == deleteForMeKind) && resp.Error == "" {
+			return sendDelegateResponse{}, req.deleteOutcomeUnknown(errors.New("malformed reply from the running sync process"))
 		}
 		return sendDelegateResponse{}, errors.New(resp.Error)
 	}
@@ -347,7 +350,7 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 		_ = json.NewEncoder(conn).Encode(resp)
 		return
 	}
-	if req.Kind == chatStateKind || req.Kind == contactsSaveKind {
+	if req.Kind == chatStateKind || req.Kind == contactsSaveKind || req.Kind == deleteForMeKind {
 		// The app-state coordinator owns these writes; recovery must not hold
 		// the message-send queue (#454).
 		if requestCtx.Err() != nil {
@@ -419,7 +422,7 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 
 func writeDelegateResult(conn net.Conn, requestCtx context.Context, req sendDelegateRequest, resp sendDelegateResponse, err error) {
 	if err != nil {
-		if req.Kind != deleteKind && (requestCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+		if req.Kind != deleteKind && req.Kind != deleteForMeKind && (requestCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
 			err = fmt.Errorf("delegated %s failed after dispatch and may still have gone through; check before retrying: %w", req.Kind, err)
 		}
 		resp = sendDelegateResponse{OK: false, Error: err.Error()}
@@ -430,6 +433,9 @@ func writeDelegateResult(conn net.Conn, requestCtx context.Context, req sendDele
 func executeDelegatedSend(parent context.Context, a *app.App, req sendDelegateRequest) (sendDelegateResponse, error) {
 	if req.Version != sendDelegateVersion {
 		return sendDelegateResponse{}, fmt.Errorf("unsupported send delegate version %d", req.Version)
+	}
+	if (req.ForMe != nil) != (req.Kind == deleteForMeKind) {
+		return sendDelegateResponse{}, fmt.Errorf("delete-for-me identity and request kind must match; nothing was deleted")
 	}
 	ctx, cancel := context.WithTimeout(parent, millisDuration(req.TimeoutMS, 5*time.Minute))
 	defer cancel()
@@ -482,6 +488,8 @@ func executeDelegatedSend(parent context.Context, a *app.App, req sendDelegateRe
 		return executeDelegatedPresenceSubscribe(ctx, a, req)
 	case deleteKind:
 		return executeDelegatedDelete(ctx, delegatedDeleteFor(a), req)
+	case deleteForMeKind:
+		return executeDelegatedDeleteForMe(ctx, delegatedDeleteFor(a), req)
 	case "edit", editMentionsKind:
 		return executeDelegatedEdit(ctx, a, req)
 	case pinMessageKind:

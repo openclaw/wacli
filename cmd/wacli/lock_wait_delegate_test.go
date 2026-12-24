@@ -419,7 +419,7 @@ func TestLockWaitDirectOnlyRevoke(t *testing.T) {
 			var calls int
 			a, held, err := newAppOrDelegate(t.Context(), flags, func(ctx context.Context, locked error) error {
 				calls++
-				return delegateDeleteOrLockError(ctx, flags, locked, delGroup, delID, sender, 0)
+				return delegateDeleteOrLockError(ctx, flags, locked, delGroup, delID, sender, 0, false)
 			})
 			_ = ln.Close()
 			readErr := <-done
@@ -447,7 +447,7 @@ func TestLockWaitRevokeBecomesBindable(t *testing.T) {
 	attempts := 0
 	a, held, err := newAppOrDelegate(t.Context(), flags, func(ctx context.Context, locked error) error {
 		attempts++
-		_, _, err := tryDelegateDelete(ctx, flags, locked, delGroup, delID, "", 0)
+		_, _, err := tryDelegateDelete(ctx, flags, locked, delGroup, delID, "", 0, false)
 		if attempts == 1 {
 			if err == nil || !strings.Contains(err.Error(), "not stored") {
 				t.Fatalf("missing target: %v", err)
@@ -461,11 +461,11 @@ func TestLockWaitRevokeBecomesBindable(t *testing.T) {
 	}
 }
 
-func TestLockWaitStillAppliesToDeleteForMe(t *testing.T) {
+func TestLockWaitStillAppliesToDeleteMedia(t *testing.T) {
 	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
 	storeDir := newLockedDeleteStore(t)
 	accepted := countDelegateConns(t, storeDir)
-	_, stderr, err := runPresenceDelegateHelper(t, []string{"--store", storeDir, "--lock-wait", "300ms", "messages", "delete", "--chat", delLID, "--id", delID, "--for-me"})
+	_, stderr, err := runPresenceDelegateHelper(t, []string{"--store", storeDir, "--lock-wait", "300ms", "messages", "delete", "--chat", delLID, "--id", delID, "--for-me", "--delete-media"})
 	if n := accepted(); err == nil || !strings.Contains(stderr, "timed out waiting for store lock after 300ms") || n != 0 {
 		t.Fatalf("err=%v stderr=%q connections=%d, want the full lock wait", err, stderr, n)
 	}

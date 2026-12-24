@@ -50,11 +50,11 @@ func newMessagesDeleteCmd(flags *rootFlags) *cobra.Command {
 			}
 			var a *app.App
 			var lk *lock.Lock
-			if forMe {
+			if deleteMedia {
 				a, lk, err = newApp(ctx, flags, true, false)
 			} else {
 				a, lk, err = newAppOrDelegate(ctx, flags, func(ctx context.Context, err error) error {
-					return delegateDeleteOrLockError(ctx, flags, err, chat, id, sender, postSendWait)
+					return delegateDeleteOrLockError(ctx, flags, err, chat, id, sender, postSendWait, forMe)
 				})
 			}
 			if a == nil {
@@ -185,7 +185,7 @@ func newMessagesRevokeCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 			a, lk, err := newAppOrDelegate(ctx, flags, func(ctx context.Context, err error) error {
-				return delegateDeleteOrLockError(ctx, flags, err, chat, id, sender, postSendWait)
+				return delegateDeleteOrLockError(ctx, flags, err, chat, id, sender, postSendWait, false)
 			})
 			if a == nil {
 				return err
