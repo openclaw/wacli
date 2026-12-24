@@ -27,6 +27,8 @@ const (
 	// refusal can reach the caller before it gives up on the connection. An
 	// explicit "not sent" is only useful if it arrives.
 	sendDelegateReplyMargin = 500 * time.Millisecond
+	// sendDelegateProbeTimeout keeps a busy endpoint from holding up --lock-wait.
+	sendDelegateProbeTimeout = 250 * time.Millisecond
 )
 
 var errSendDelegateUnavailable = errors.New("send delegate unavailable")
@@ -207,6 +209,19 @@ func delegateSend(ctx context.Context, flags *rootFlags, req sendDelegateRequest
 		return sendDelegateResponse{}, errors.New(resp.Error)
 	}
 	return resp, nil
+}
+
+// syncAcceptsDelegates reports whether a sync --follow process is listening for
+// this store's commands.
+func syncAcceptsDelegates(ctx context.Context, storeDir string) bool {
+	ctx, cancel := context.WithTimeout(ctx, sendDelegateProbeTimeout)
+	defer cancel()
+	conn, err := delegate.Dial(ctx, storeDir)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
 }
 
 func tryDelegateSend(ctx context.Context, flags *rootFlags, lockErr error, req sendDelegateRequest) (sendDelegateResponse, bool, error) {

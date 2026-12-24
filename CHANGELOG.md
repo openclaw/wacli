@@ -5,6 +5,7 @@
 - Sync: reveal incoming scheduled messages at their scheduled time, including after a restart, and suppress canceled, superseded and duplicate deliveries. Thanks @davegri (#695).
 - Messages: keep event and invitation details in search, quotes and webhooks, including UTC times, locations and join links. Thanks @davegri (#694).
 - Apply current-account access to Windows stores on writable opens, including custom store locations.
+- Sync: hand supported commands to a running `sync --follow` right away when `--lock-wait` is set, instead of after the whole wait (#701).
 - Text output: clean control characters in List names, member labels, edit history, recipient choices and cleanup previews, and keep labels on one line.
 
 ## 0.30.2 - 2026-12-22

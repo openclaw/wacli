@@ -57,6 +57,13 @@ func ownerInfo(path string) string {
 }
 
 func AcquireWithTimeout(ctx context.Context, storeDir string, wait time.Duration) (*Lock, error) {
+	return AcquireUnless(ctx, storeDir, wait, nil)
+}
+
+// AcquireUnless is AcquireWithTimeout for callers that can finish without the
+// lock. It calls handled after each failed attempt during the wait, and stops
+// waiting with the lock error once handled returns true.
+func AcquireUnless(ctx context.Context, storeDir string, wait time.Duration, handled func(lockErr error) bool) (*Lock, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -77,6 +84,9 @@ func AcquireWithTimeout(ctx context.Context, storeDir string, wait time.Duration
 			return lk, nil
 		}
 		if !IsLocked(err) {
+			return nil, err
+		}
+		if handled != nil && handled(err) {
 			return nil, err
 		}
 		select {

@@ -205,8 +205,7 @@ func runChatState(flags *rootFlags, opts chatStateOptions, action string, delega
 	ctx, cancel := withTimeout(context.Background(), flags)
 	defer cancel()
 
-	a, lk, err := newApp(ctx, flags, true, false)
-	if err != nil {
+	a, lk, err := newAppOrDelegate(ctx, flags, func(err error) error {
 		delegate.To = opts.chat
 		delegate.Pick = opts.pick
 		resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, delegate)
@@ -226,6 +225,9 @@ func runChatState(flags *rootFlags, opts chatStateOptions, action string, delega
 			}
 			return writeChatStateResult(flags, action, resp.Chat, receipts)
 		}
+		return err
+	})
+	if a == nil {
 		return err
 	}
 	defer closeApp(a, lk)

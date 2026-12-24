@@ -83,8 +83,7 @@ func newSendTextCmd(flags *rootFlags) *cobra.Command {
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
 
-			a, lk, err := newApp(ctx, flags, true, false)
-			if err != nil {
+			a, lk, err := newAppOrDelegate(ctx, flags, func(err error) error {
 				return delegateSendAndPrint(ctx, flags, err, sendDelegateRequest{
 					Kind:                 "text",
 					To:                   to,
@@ -100,6 +99,9 @@ func newSendTextCmd(flags *rootFlags) *cobra.Command {
 					EphemeralDurationSet: ephemeralOpts.DurationSet,
 					PostSendWaitMS:       durationMillis(postSendWait),
 				})
+			})
+			if a == nil {
+				return err
 			}
 			defer closeApp(a, lk)
 

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/openclaw/wacli/internal/app"
+	"github.com/openclaw/wacli/internal/lock"
 	"github.com/openclaw/wacli/internal/out"
 	"github.com/openclaw/wacli/internal/store"
 	"github.com/openclaw/wacli/internal/wa"
@@ -47,12 +48,17 @@ func newMessagesDeleteCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			a, lk, err := newApp(ctx, flags, true, false)
-			if err != nil {
-				if forMe {
-					return err
-				}
-				return delegateDeleteOrLockError(ctx, flags, err, chat, id, sender, postSendWait)
+			var a *app.App
+			var lk *lock.Lock
+			if forMe {
+				a, lk, err = newApp(ctx, flags, true, false)
+			} else {
+				a, lk, err = newAppOrDelegate(ctx, flags, func(err error) error {
+					return delegateDeleteOrLockError(ctx, flags, err, chat, id, sender, postSendWait)
+				})
+			}
+			if a == nil {
+				return err
 			}
 			defer closeApp(a, lk)
 
@@ -178,9 +184,11 @@ func newMessagesRevokeCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			a, lk, err := newApp(ctx, flags, true, false)
-			if err != nil {
+			a, lk, err := newAppOrDelegate(ctx, flags, func(err error) error {
 				return delegateDeleteOrLockError(ctx, flags, err, chat, id, sender, postSendWait)
+			})
+			if a == nil {
+				return err
 			}
 			defer closeApp(a, lk)
 

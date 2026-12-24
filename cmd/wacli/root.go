@@ -94,7 +94,7 @@ func newRootCmd() (*cobra.Command, *rootFlags) {
 	rootCmd.PersistentFlags().BoolVar(&flags.fullOutput, "full", false, "disable truncation in table output")
 	rootCmd.PersistentFlags().BoolVar(&flags.events, "events", false, "emit machine-readable NDJSON lifecycle events on stderr")
 	rootCmd.PersistentFlags().DurationVar(&flags.timeout, "timeout", 5*time.Minute, "command timeout (non-sync commands)")
-	rootCmd.PersistentFlags().DurationVar(&flags.lockWait, "lock-wait", 0, "wait for the store lock before failing (write commands)")
+	rootCmd.PersistentFlags().DurationVar(&flags.lockWait, "lock-wait", 0, "wait for the store lock before failing (write commands); a running sync --follow takes supported commands at once")
 	rootCmd.PersistentFlags().BoolVar(&flags.readOnly, "read-only", false, "reject commands that intentionally write WhatsApp or the local store (or set WACLI_READONLY=1)")
 
 	rootCmd.AddCommand(newVersionCmd())
@@ -148,7 +148,47 @@ func newApp(ctx context.Context, flags *rootFlags, needLock bool, allowUnauthed 
 			return nil, nil, err
 		}
 	}
+	return openStoreApp(flags, storeDir, lk, allowUnauthed)
+}
 
+// newAppOrDelegate opens a writable app, or lets a running sync --follow do the
+// command while it holds the store lock. A nil app means the command is over:
+// return the error, which is nil when sync completed the command.
+//
+// delegate hands the command to sync. It must return an error matching
+// lock.ErrLocked only when nothing reached sync, because --lock-wait then keeps
+// waiting for the lock or for another sync. Any other result is final, so a
+// command that may have run is never repeated.
+func newAppOrDelegate(ctx context.Context, flags *rootFlags, delegate func(lockErr error) error) (*app.App, *lock.Lock, error) {
+	storeDir, err := resolveStoreDir(flags)
+	if err != nil {
+		return nil, nil, err
+	}
+	var result error
+	delegated := false
+	lk, err := lock.AcquireUnless(ctx, storeDir, flags.lockWait, func(lockErr error) bool {
+		// Other writers hold the lock without a socket, and so does a sync that
+		// is still starting. Wait for those before doing any delegation work.
+		if !syncAcceptsDelegates(ctx, storeDir) {
+			return false
+		}
+		result = delegate(lockErr)
+		delegated = !lock.IsLocked(result)
+		return delegated
+	})
+	if delegated {
+		return nil, nil, result
+	}
+	if err != nil {
+		if lock.IsLocked(err) {
+			err = delegate(err)
+		}
+		return nil, nil, err
+	}
+	return openStoreApp(flags, storeDir, lk, false)
+}
+
+func openStoreApp(flags *rootFlags, storeDir string, lk *lock.Lock, allowUnauthed bool) (*app.App, *lock.Lock, error) {
 	a, err := app.New(app.Options{
 		StoreDir:      storeDir,
 		Version:       effectiveVersion(),

@@ -185,13 +185,18 @@ func newProfilePictureInfoCmd(flags *rootFlags) *cobra.Command {
 			}
 			ctx, cancel := withTimeout(context.Background(), flags)
 			defer cancel()
-			a, lk, err := openLiveApp(ctx, flags)
-			if err != nil {
+			a, lk, err := newAppOrDelegate(ctx, flags, func(err error) error {
 				// A running `sync --follow` holds the store lock: ask it, on
 				// its live connection, instead of failing.
 				return delegateProfilePictureInfo(ctx, flags, err, target, preview, existingID)
+			})
+			if a == nil {
+				return err
 			}
 			defer closeApp(a, lk)
+			if err := connectAuthenticated(ctx, a); err != nil {
+				return err
+			}
 			info, err := a.WA().GetProfilePictureInfo(ctx, target, preview, existingID)
 			if err != nil {
 				return fmt.Errorf("get profile picture info: %w", err)
