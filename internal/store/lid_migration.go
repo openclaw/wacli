@@ -35,6 +35,7 @@ func (d *DB) HistoricalLIDJIDs() ([]string, error) {
 		SELECT sender_jid FROM messages WHERE sender_jid GLOB '*@lid'
 		UNION
 		SELECT quoted_sender_jid FROM messages WHERE quoted_sender_jid GLOB '*@lid'
+		AND NOT EXISTS (SELECT 1 FROM private_group_replies p WHERE p.msg_id=messages.msg_id AND p.chat_jid=messages.chat_jid)
 		UNION
 		SELECT owner_jid FROM groups WHERE owner_jid GLOB '*@lid'
 		UNION
@@ -160,6 +161,9 @@ func (d *DB) MigrateLIDToPN(lidJID, pnJID string) error {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM local_send_intents WHERE chat_jid=?`, lidJID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE private_group_replies SET chat_jid=? WHERE chat_jid=?`, pnJID, lidJID); err != nil {
 		return err
 	}
 	if err := migrateLIDMessagesToPN(tx, lidJID, pnJID); err != nil {
@@ -391,7 +395,8 @@ func migrateLIDMessagesToPN(tx *sql.Tx, lidJID, pnJID string) error {
 			text,
 			display_text,
 			quoted_msg_id,
-			CASE WHEN quoted_sender_jid = ? THEN ? ELSE quoted_sender_jid END,
+			CASE WHEN quoted_sender_jid = ? AND NOT EXISTS (SELECT 1 FROM private_group_replies p
+				WHERE p.msg_id=source.msg_id AND p.author_lid=source.chat_jid) THEN ? ELSE quoted_sender_jid END,
 			is_forwarded,
 			forwarding_score,
 			reaction_to_id,
@@ -631,7 +636,8 @@ func migrateLIDSenderToPN(tx *sql.Tx, lidJID, pnJID string) error {
 	if _, err := tx.Exec(`UPDATE messages SET sender_jid = ? WHERE sender_jid = ?`, pnJID, lidJID); err != nil {
 		return fmt.Errorf("rewrite lid message senders: %w", err)
 	}
-	if _, err := tx.Exec(`UPDATE messages SET quoted_sender_jid = ? WHERE quoted_sender_jid = ?`, pnJID, lidJID); err != nil {
+	if _, err := tx.Exec(`UPDATE messages SET quoted_sender_jid = ? WHERE quoted_sender_jid = ?
+		AND NOT EXISTS (SELECT 1 FROM private_group_replies p WHERE p.msg_id=messages.msg_id AND p.chat_jid=messages.chat_jid)`, pnJID, lidJID); err != nil {
 		return fmt.Errorf("rewrite lid quoted message senders: %w", err)
 	}
 	return nil

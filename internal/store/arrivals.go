@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -37,11 +39,26 @@ func migrateArrivals(d *DB) error {
 
 // RecordLocalSendIntent runs before network transmission, so an early echo is local too.
 func (d *DB) RecordLocalSendIntent(ctx context.Context, chat, id string) error {
+	return d.recordSendIntent(ctx, chat, id, "")
+}
+
+// Persist the verified destination before the first possible echo. Keep the
+// routing key after a payload purge so a replay still finds its tombstone.
+func (d *DB) RecordPrivateReplyIntent(ctx context.Context, chat, id, authorLID string) error {
+	return d.recordSendIntent(ctx, chat, id, authorLID)
+}
+
+func (d *DB) recordSendIntent(ctx context.Context, chat, id, authorLID string) error {
 	tx, err := d.sql.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if authorLID != "" {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO private_group_replies(msg_id,chat_jid,author_lid) VALUES(?,?,?)`, id, chat, authorLID); err != nil {
+			return err
+		}
+	}
 	if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO local_send_intents VALUES(?,?,?)`, chat, id, nowUTC().Unix()); err != nil {
 		return err
 	}
@@ -49,6 +66,20 @@ func (d *DB) RecordLocalSendIntent(ctx context.Context, chat, id string) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+func (d *DB) HasPrivateReplyAuthor(lid string) (bool, error) {
+	var found bool
+	err := d.sql.QueryRow(`SELECT EXISTS(SELECT 1 FROM private_group_replies WHERE author_lid=?)`, lid).Scan(&found)
+	return found, err
+}
+
+func (d *DB) PrivateReplyDestination(id string) (chat, authorLID string, err error) {
+	err = d.sql.QueryRow(`SELECT chat_jid,author_lid FROM private_group_replies WHERE msg_id=?`, id).Scan(&chat, &authorLID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
+	}
+	return chat, authorLID, err
 }
 
 type arrivalCheckpoint struct {
