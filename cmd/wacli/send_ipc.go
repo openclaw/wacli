@@ -322,8 +322,18 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 
 	if req.Kind != syncHealthKind {
 		// A disconnected caller cancels queued work. Drain any trailing
-		// framing bytes before treating EOF as the end of the request.
-		go func() { _, _ = io.Copy(io.Discard, conn); cancel() }()
+		// framing bytes first. End of input alone is no disconnect: the caller
+		// may have closed only its writing side and still wait for the reply.
+		go func() {
+			if _, err := io.Copy(io.Discard, conn); err == nil {
+				delegate.WaitPeerClosed(conn)
+			}
+			cancel()
+		}()
+	}
+	// The queue can release a slot before the disconnect watcher runs.
+	callerGone := func() bool {
+		return requestCtx.Err() != nil || delegate.PeerClosed(conn)
 	}
 	if req.Kind == mediaDownloadKind {
 		if mediaSlot == nil || req.Version != sendDelegateVersion {
@@ -337,7 +347,7 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 		case <-mediaSlot:
 			defer func() { mediaSlot <- struct{}{} }()
 		}
-		if requestCtx.Err() != nil {
+		if callerGone() {
 			_ = json.NewEncoder(conn).Encode(sendDelegateResponse{OK: false, Error: "media request expired before recovery dispatch"})
 			return
 		}
@@ -353,7 +363,7 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 	if req.Kind == chatStateKind || req.Kind == contactsSaveKind || req.Kind == deleteForMeKind {
 		// The app-state coordinator owns these writes; recovery must not hold
 		// the message-send queue (#454).
-		if requestCtx.Err() != nil {
+		if callerGone() {
 			_ = json.NewEncoder(conn).Encode(sendDelegateResponse{OK: false, Error: "request deadline passed before dispatch; it was not sent"})
 			return
 		}
@@ -405,7 +415,7 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 	}
 
 	// Timer delivery can lag wall-clock expiry, including while pacing.
-	if requestCtx.Err() != nil || !time.Now().Before(deadline) {
+	if callerGone() || !time.Now().Before(deadline) {
 		refuse()
 		return
 	}
