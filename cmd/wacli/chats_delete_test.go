@@ -388,6 +388,43 @@ func TestDelegatedDeleteChatKeepsAnErrorBeforeTheSendPlain(t *testing.T) {
 	}
 }
 
+func TestChatsDeleteKeepsItsStoreWhileItWaitsForTheLock(t *testing.T) {
+	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
+	first, second := newLockedDeleteStore(t), newLockedDeleteStore(t)
+	t.Setenv("WACLI_STORE_DIR", first)
+	otherCalls := countDelegateConns(t, second)
+	server := startPresenceDelegateTestSocket(t, first, func(sendDelegateRequest) sendDelegateResponse {
+		return sendDelegateResponse{Error: "newer_messages: 1 stored message(s) are later"}
+	})
+	defer server.stop()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- runChatsDelete(&rootFlags{timeout: 10 * time.Second, lockWait: 2 * time.Second}, "15550001010@s.whatsapp.net", "2026-03-04T10:00:00Z")
+	}()
+	time.Sleep(time.Second)
+	t.Setenv("WACLI_STORE_DIR", second)
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "newer_messages") {
+		t.Fatalf("error = %v, want the first store's answer", err)
+	}
+	if n := otherCalls(); n != 0 {
+		t.Fatalf("the other store's sync process received %d connections", n)
+	}
+}
+
+func TestChatsDeletePrintsAMessageIDWithoutItsControlCharacters(t *testing.T) {
+	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
+	storeDir := newLockedDeleteStore(t)
+	server := startPresenceDelegateTestSocket(t, storeDir, func(req sendDelegateRequest) sendDelegateResponse {
+		return sendDelegateResponse{OK: true, Code: deleteChatCode, Chat: req.To, LastMessageID: "3EB0\x1b[2J", DeletedThrough: req.Through}
+	})
+	defer server.stop()
+	stdout, stderr, err := runPresenceDelegateHelper(t, []string{"--store", storeDir, "chats", "delete", "--chat", "15550001010@s.whatsapp.net", "--through", "2026-03-04T10:00:00Z"})
+	if err != nil || !strings.Contains(stdout, "3EB0") || strings.Contains(stdout, "\x1b") {
+		t.Fatalf("error = %v stdout=%q stderr=%q, want the ID without its escape", err, stdout, stderr)
+	}
+}
+
 func TestChatsDeleteValidatesBeforeOpeningTheStore(t *testing.T) {
 	storeDir := t.TempDir()
 	tests := []struct {
@@ -399,6 +436,8 @@ func TestChatsDeleteValidatesBeforeOpeningTheStore(t *testing.T) {
 		{args: []string{"--chat", "15550001010@s.whatsapp.net@", "--through", "2026-03-04T10:00:00Z"}, want: "is not an exact JID"},
 		{args: []string{"--chat", "200000000000002@lid@s.whatsapp.net", "--through", "2026-03-04T10:00:00Z"}, want: "is not an exact JID"},
 		{args: []string{"--chat", "@s.whatsapp.net", "--through", "2026-03-04T10:00:00Z"}, want: "is not an exact JID"},
+		// An unquoted number: the rest must not be dropped.
+		{args: []string{"--chat", "15550001", "010", "--through", "2026-03-04T10:00:00Z"}, want: `unknown command "010"`},
 		{args: []string{"--chat", "15550001010@s.whatsapp.net", "--through", "yesterday"}, want: "--through must be an RFC 3339 time"},
 	}
 	for _, tt := range tests {

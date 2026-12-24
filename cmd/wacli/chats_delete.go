@@ -31,6 +31,8 @@ func newChatsDeleteCmd(flags *rootFlags) *cobra.Command {
 		Long: "Delete a one-to-one chat from WhatsApp on all your devices (not for the other person), " +
 			"through the newest stored message at or before --through; messages after it stay. " +
 			"Refused when a stored message is later than --through. The local store keeps the chat.",
+		// The rest of an unquoted phone number must not be dropped.
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runChatsDelete(flags, chat, through)
 		},
@@ -50,6 +52,11 @@ func runChatsDelete(flags *rootFlags, chat, through string) error {
 		return err
 	}
 	if err := flags.requireWritable(); err != nil {
+		return err
+	}
+	// The default account can change while this waits for the lock.
+	flags, err = bindDeleteStore(flags)
+	if err != nil {
 		return err
 	}
 
@@ -175,6 +182,6 @@ func writeChatDeleteResult(flags *rootFlags, chat, lastMessageID, through string
 		fmt.Fprintf(os.Stdout, "delete: %s through %s (no stored message at or before it)\n", chat, through)
 		return nil
 	}
-	fmt.Fprintf(os.Stdout, "delete: %s through %s (last message %s)\n", chat, through, lastMessageID)
+	fmt.Fprintf(os.Stdout, "delete: %s through %s (last message %s)\n", chat, through, sanitize(lastMessageID))
 	return nil
 }
