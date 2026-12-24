@@ -19,6 +19,7 @@ import (
 
 // Older daemons must reject the operation before sending.
 const deleteKind = "delete_bound"
+const deleteForMeKind = "delete_for_me_bound"
 
 // chatAliasLookup returns the locally stored phone-number/LID counterpart of
 // a user chat, or the empty JID when none is stored.
@@ -30,6 +31,7 @@ type exactMessageGetter interface {
 
 type deleteStore interface {
 	exactMessageGetter
+	ReceiptAnchorTimestamp(chat, id string) (time.Time, error)
 	MarkMessageRevoked(chatJID, msgID string) error
 }
 
@@ -45,10 +47,14 @@ func bindDeleteStore(flags *rootFlags) (*rootFlags, error) {
 	return &bound, nil
 }
 
-func delegateDeleteOrLockError(ctx context.Context, flags *rootFlags, lockErr error, chat, id, sender string, wait time.Duration) error {
-	resp, _, err := tryDelegateDelete(ctx, flags, lockErr, chat, id, sender, wait)
+func delegateDeleteOrLockError(ctx context.Context, flags *rootFlags, lockErr error, chat, id, sender string, wait time.Duration, forMe bool) error {
+	resp, _, err := tryDelegateDelete(ctx, flags, lockErr, chat, id, sender, wait, forMe)
 	if err != nil {
-		if err.Error() == fmt.Sprintf("unsupported send kind %q", deleteKind) {
+		kind := deleteKind
+		if forMe {
+			kind = deleteForMeKind
+		}
+		if err.Error() == fmt.Sprintf("unsupported send kind %q", kind) {
 			return fmt.Errorf("%w; restart sync --follow after upgrading. Nothing was deleted", err)
 		}
 		return err
@@ -56,10 +62,10 @@ func delegateDeleteOrLockError(ctx context.Context, flags *rootFlags, lockErr er
 	return writeDelegatedDeleteOutput(flags, resp)
 }
 
-// tryDelegateDelete hands delete-for-everyone to a same-store follow process
+// tryDelegateDelete hands a bound delete to a same-store follow process
 // only when the store lock is held. Without a reachable delegate it returns
 // the lock error unchanged; it never falls back to another connection.
-func tryDelegateDelete(ctx context.Context, flags *rootFlags, lockErr error, chat, id, sender string, postSendWait time.Duration) (sendDelegateResponse, bool, error) {
+func tryDelegateDelete(ctx context.Context, flags *rootFlags, lockErr error, chat, id, sender string, postSendWait time.Duration, forMe bool) (sendDelegateResponse, bool, error) {
 	if !lock.IsLocked(lockErr) {
 		return sendDelegateResponse{}, false, lockErr
 	}
@@ -69,7 +75,7 @@ func tryDelegateDelete(ctx context.Context, flags *rootFlags, lockErr error, cha
 	// Only the isolated read-only view may outlive this wait. No socket
 	// opens from the worker, even if SQLite finishes after the deadline.
 	req, err := runSendAttempt(ctx, commandTimeout(flags), func(lookupCtx context.Context) (sendDelegateRequest, error) {
-		return bindDelegatedDelete(lookupCtx, flags, chat, id, sender)
+		return bindDelegatedDelete(lookupCtx, flags, chat, id, sender, forMe)
 	})
 	if ctx.Err() != nil {
 		return sendDelegateResponse{}, true, fmt.Errorf("delete stopped before dispatch; nothing was deleted: %w", ctx.Err())
@@ -77,7 +83,9 @@ func tryDelegateDelete(ctx context.Context, flags *rootFlags, lockErr error, cha
 	if err != nil {
 		return sendDelegateResponse{}, true, err
 	}
-	req.PostSendWaitMS = durationMillis(postSendWait)
+	if !forMe {
+		req.PostSendWaitMS = durationMillis(postSendWait)
+	}
 	resp, err := delegateSend(ctx, flags, req)
 	if err != nil {
 		if errors.Is(err, delegate.ErrUnavailable) {
@@ -87,8 +95,12 @@ func tryDelegateDelete(ctx context.Context, flags *rootFlags, lockErr error, cha
 	}
 	// Once the request was sent, anything but a confirmed result for the
 	// bound target leaves the outcome unknown.
-	if !resp.Sent || resp.ID == "" || resp.Target != req.ID || resp.To != req.TargetChat {
-		return sendDelegateResponse{}, true, deleteOutcomeUnknown(errors.New("unexpected reply from the running sync process"))
+	confirmed := resp.Sent && resp.ID != "" && !resp.DeletedForMe
+	if forMe {
+		confirmed = resp.DeletedForMe && !resp.Sent && resp.ID == ""
+	}
+	if !confirmed || resp.Target != req.ID || resp.To != req.TargetChat {
+		return sendDelegateResponse{}, true, req.deleteOutcomeUnknown(errors.New("unexpected reply from the running sync process"))
 	}
 	return resp, true, nil
 }
@@ -97,7 +109,7 @@ func tryDelegateDelete(ctx context.Context, flags *rootFlags, lockErr error, cha
 // read-only view of the store, so the queued request names one stored row and
 // a display name or mapping that changes meanwhile cannot retarget it. Alias
 // lookups here are best effort; the follow process repeats them strictly.
-func bindDelegatedDelete(ctx context.Context, flags *rootFlags, chat, id, sender string) (sendDelegateRequest, error) {
+func bindDelegatedDelete(ctx context.Context, flags *rootFlags, chat, id, sender string, forMe bool) (sendDelegateRequest, error) {
 	if err := validateExactMessageID(id); err != nil {
 		return sendDelegateRequest{}, err
 	}
@@ -127,12 +139,28 @@ func bindDelegatedDelete(ctx context.Context, flags *rootFlags, chat, id, sender
 	if requested.Server == types.GroupServer && !msg.FromMe && strings.TrimSpace(msg.SenderJID) == "" {
 		return sendDelegateRequest{}, &delegate.RequireLock{Cause: fmt.Errorf("delegated delete requires a stored group sender; message %s was not deleted", id)}
 	}
+	req := sendDelegateRequest{Kind: deleteKind, To: requested.String(), TargetChat: msg.ChatJID, TargetAlias: alias, ID: msg.MsgID}
+	if forMe {
+		if sender != "" {
+			return sendDelegateRequest{}, fmt.Errorf("--sender cannot be used with --for-me")
+		}
+		chatJID, err := parseBoundChatJID(msg.ChatJID)
+		if err != nil {
+			return sendDelegateRequest{}, err
+		}
+		if _, err := boundDeleteForMeInfo(view.DB(), msg, chatJID); err != nil {
+			return sendDelegateRequest{}, err
+		}
+		identity := msg.DeleteForMeIdentity()
+		req.Kind, req.ForMe = deleteForMeKind, &identity
+		return req, nil
+	}
 	resolver, _ := view.ReadOnlyResolver()
 	author, err := resolveRevokeSender(ctx, resolver, msg, true, requested, sender)
 	if err != nil {
 		return sendDelegateRequest{}, fmt.Errorf("%w; it was not deleted", err)
 	}
-	req := sendDelegateRequest{Kind: deleteKind, To: requested.String(), TargetChat: msg.ChatJID, TargetAlias: alias, ID: msg.MsgID, Sender: author.String()}
+	req.Sender = author.String()
 	return req, nil
 }
 
@@ -208,7 +236,28 @@ func deleteOutcomeUnknown(err error) error {
 	return fmt.Errorf("delete outcome unknown: the message may already be deleted for everyone, so check the chat before retrying: %w", err)
 }
 
+func (req sendDelegateRequest) deleteOutcomeUnknown(err error) error {
+	if req.Kind == deleteForMeKind {
+		return fmt.Errorf("delete outcome unknown: the message may already be deleted for your account, so check the chat before retrying: %w", err)
+	}
+	return deleteOutcomeUnknown(err)
+}
+
 func writeDelegatedDeleteOutput(flags *rootFlags, resp sendDelegateResponse) error {
+	if resp.DeletedForMe {
+		if resp.StoreWarning != "" {
+			fmt.Fprintf(os.Stderr, "warning: WhatsApp accepted the delete for me of message %s but the local update failed: %s; do not retry the delete\n", sanitize(resp.Target), sanitize(resp.StoreWarning))
+		}
+		if flags.asJSON {
+			body := map[string]any{"deleted_for_me": true, "deleted_media": false, "delegated": true, "to": resp.To, "target": resp.Target}
+			if resp.StoreWarning != "" {
+				body["store_warning"] = resp.StoreWarning
+			}
+			return out.WriteJSON(os.Stdout, body)
+		}
+		fmt.Fprintf(os.Stdout, "Deleted message %s for me in %s (via running sync)\n", sanitize(resp.Target), sanitize(resp.To))
+		return nil
+	}
 	if resp.RapidWarning != "" {
 		fmt.Fprintln(os.Stderr, out.SanitizeHuman(resp.RapidWarning))
 	}
@@ -232,6 +281,7 @@ type delegatedDelete struct {
 	connected func() bool
 	alias     chatAliasLookup
 	revoke    func(context.Context, types.JID, types.JID, types.MessageID) (types.MessageID, error)
+	forMe     func(context.Context, func() (store.Message, types.MessageInfo, error)) (error, error)
 }
 
 type localChatAliasClient interface {
@@ -240,6 +290,7 @@ type localChatAliasClient interface {
 
 func delegatedDeleteFor(a *app.App) delegatedDelete {
 	return delegatedDelete{
+		forMe:    a.DeleteForMe,
 		db:       a.DB(),
 		storeDir: a.StoreDir(),
 		connected: func() bool {
@@ -259,7 +310,64 @@ func delegatedDeleteFor(a *app.App) delegatedDelete {
 	}
 }
 
+func boundDeleteForMeInfo(db deleteStore, msg store.Message, chat types.JID) (types.MessageInfo, error) {
+	if err := validateMessageCanDeleteForMe(msg); err != nil {
+		return types.MessageInfo{}, fmt.Errorf("%w; nothing was deleted", err)
+	}
+	// An edit received before its original has the right ID but an edit
+	// timestamp. The account-only patch requires the original timestamp.
+	original, err := db.ReceiptAnchorTimestamp(msg.ChatJID, msg.MsgID)
+	if err != nil && !isNoRows(err) {
+		return types.MessageInfo{}, fmt.Errorf("check original timestamp: %w; nothing was deleted", err)
+	}
+	if msg.DeletedAt != nil || msg.PayloadPurgedAt != nil || msg.Timestamp.IsZero() || !original.Equal(msg.Timestamp) || msg.DeleteForMeIdentity().RowID <= 0 {
+		return types.MessageInfo{}, fmt.Errorf("a live stored message with its original timestamp is required; nothing was deleted")
+	}
+	info, err := messageInfoForDeleteForMe(msg, chat)
+	if err != nil {
+		return types.MessageInfo{}, fmt.Errorf("%w; nothing was deleted", err)
+	}
+	if !msg.FromMe && chat.Server == types.GroupServer {
+		sender := info.Sender
+		if sender.User == "" || strings.Trim(sender.User, "0123456789") != "" || (sender.Server != types.DefaultUserServer && sender.Server != types.HiddenUserServer) || sender.String() != msg.SenderJID {
+			return types.MessageInfo{}, fmt.Errorf("invalid stored group sender; nothing was deleted")
+		}
+	}
+	return info, nil
+}
+
+func executeDelegatedDeleteForMe(ctx context.Context, d delegatedDelete, req sendDelegateRequest) (sendDelegateResponse, error) {
+	if req.Kind != deleteForMeKind || req.ForMe == nil || req.Sender != "" || req.PostSendWaitMS != 0 {
+		return sendDelegateResponse{}, fmt.Errorf("invalid delete-for-me request; nothing was deleted")
+	}
+	if !d.connected() || ctx.Err() != nil {
+		return sendDelegateResponse{}, fmt.Errorf("delete for me unavailable before dispatch; nothing was deleted")
+	}
+	warning, err := d.forMe(ctx, func() (store.Message, types.MessageInfo, error) {
+		msg, chat, err := d.revalidate(ctx, req)
+		if err != nil {
+			return store.Message{}, types.MessageInfo{}, err
+		}
+		if msg.DeleteForMeIdentity() != *req.ForMe {
+			return store.Message{}, types.MessageInfo{}, fmt.Errorf("stored message changed; nothing was deleted")
+		}
+		info, err := boundDeleteForMeInfo(d.db, msg, chat)
+		return msg, info, err
+	})
+	if err != nil {
+		return sendDelegateResponse{}, err
+	}
+	resp := sendDelegateResponse{OK: true, DeletedForMe: true, To: req.TargetChat, Target: req.ID}
+	if warning != nil {
+		resp.StoreWarning = warning.Error()
+	}
+	return resp, nil
+}
+
 func executeDelegatedDelete(ctx context.Context, d delegatedDelete, req sendDelegateRequest) (sendDelegateResponse, error) {
+	if req.ForMe != nil {
+		return sendDelegateResponse{}, fmt.Errorf("conflicting delete request; nothing was deleted")
+	}
 	msg, chatJID, err := d.revalidate(ctx, req)
 	if err != nil {
 		return sendDelegateResponse{}, err

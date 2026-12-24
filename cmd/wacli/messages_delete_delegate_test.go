@@ -494,7 +494,7 @@ func TestDelegatedDeleteKeepsTheChatBoundBeforeQueueing(t *testing.T) {
 	}
 	rename(delPN, "Ana")
 	flags := &rootFlags{storeDir: dir}
-	req, err := bindDelegatedDelete(context.Background(), flags, "Ana", delID, "")
+	req, err := bindDelegatedDelete(context.Background(), flags, "Ana", delID, "", false)
 	if err != nil {
 		t.Fatalf("bind: %v", err)
 	}
@@ -519,7 +519,7 @@ func TestDelegatedDeleteKeepsTheChatBoundBeforeQueueing(t *testing.T) {
 
 	// A name two chats share never binds.
 	rename(delPN, "Ana")
-	if _, err := bindDelegatedDelete(context.Background(), flags, "Ana", delID, ""); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+	if _, err := bindDelegatedDelete(context.Background(), flags, "Ana", delID, "", false); err == nil || !strings.Contains(err.Error(), "ambiguous") {
 		t.Fatalf("ambiguous name bound: %v", err)
 	}
 }
@@ -675,7 +675,7 @@ func TestDelegatedDeleteThroughTheSendQueue(t *testing.T) {
 
 	// A post-send wait longer than the budget is skipped;
 	// the acknowledged delete is still reported as done.
-	resp, delegated, err := tryDelegateDelete(context.Background(), flags, heldLockErr(), delPN, delID, "", time.Minute)
+	resp, delegated, err := tryDelegateDelete(context.Background(), flags, heldLockErr(), delPN, delID, "", time.Minute, false)
 	if err != nil || !delegated || resp.To != delPN || resp.ID != "REVOKE-1" || resp.Target != delID {
 		t.Fatalf("delete = %+v, delegated=%v, err=%v", resp, delegated, err)
 	}
@@ -687,7 +687,7 @@ func TestDelegatedDeleteThroughTheSendQueue(t *testing.T) {
 	rec.mu.Lock()
 	rec.err = whatsmeow.ErrIQTimedOut
 	rec.mu.Unlock()
-	_, delegated, err = tryDelegateDelete(context.Background(), flags, heldLockErr(), delPN, delNext, "", 0)
+	_, delegated, err = tryDelegateDelete(context.Background(), flags, heldLockErr(), delPN, delNext, "", 0, false)
 	if !delegated {
 		t.Fatalf("delete was not delegated: %v", err)
 	}
@@ -724,8 +724,8 @@ func TestDelegatedRapidDeleteWarnsTheCallerNotTheEventStream(t *testing.T) {
 		}
 		defer stop()
 		var err1, err2 error
-		first, _, err1 = tryDelegateDelete(context.Background(), flags, heldLockErr(), delPN, delID, "", 0)
-		rapid, _, err2 = tryDelegateDelete(context.Background(), flags, heldLockErr(), delPN, delNext, "", 0)
+		first, _, err1 = tryDelegateDelete(context.Background(), flags, heldLockErr(), delPN, delID, "", 0, false)
+		rapid, _, err2 = tryDelegateDelete(context.Background(), flags, heldLockErr(), delPN, delNext, "", 0, false)
 		if err1 != nil || err2 != nil {
 			t.Errorf("deletes failed: %v, %v", err1, err2)
 		}
@@ -785,7 +785,7 @@ func TestDelegatedDeleteHeldPastItsDeadline(t *testing.T) {
 	// The caller stops waiting while the native call is still running.
 	deleted := make(chan error, 1)
 	go func() {
-		_, _, err := tryDelegateDelete(context.Background(), &rootFlags{storeDir: storeDir, timeout: 400 * time.Millisecond}, heldLockErr(), delPN, delID, "", 0)
+		_, _, err := tryDelegateDelete(context.Background(), &rootFlags{storeDir: storeDir, timeout: 400 * time.Millisecond}, heldLockErr(), delPN, delID, "", 0, false)
 		deleted <- err
 	}()
 	<-rec.started
@@ -873,7 +873,7 @@ func TestDelegatedDeleteLostOrMalformedReplyIsUnknown(t *testing.T) {
 				tt.respond(conn, req)
 			}()
 			flags := &rootFlags{storeDir: storeDir, timeout: 300 * time.Millisecond}
-			_, delegated, err := tryDelegateDelete(context.Background(), flags, heldLockErr(), delPN, delID, "", 0)
+			_, delegated, err := tryDelegateDelete(context.Background(), flags, heldLockErr(), delPN, delID, "", 0, false)
 			if !delegated {
 				t.Fatalf("delete was not delegated: %v", err)
 			}
@@ -903,7 +903,7 @@ func TestDelegatedDeleteRequestWriteFailureIsUnknown(t *testing.T) {
 	}()
 	// Bind with a usable budget, then expire the socket write itself.
 	flags := &rootFlags{storeDir: storeDir}
-	req, err := bindDelegatedDelete(t.Context(), flags, delPN, delID, "")
+	req, err := bindDelegatedDelete(t.Context(), flags, delPN, delID, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -946,7 +946,7 @@ func TestDelegatedDeleteKeepsTheCommandDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	callerDeadline, _ := ctx.Deadline()
-	_, delegated, err := tryDelegateDelete(ctx, &rootFlags{storeDir: storeDir, timeout: 10 * time.Second}, heldLockErr(), delPN, delID, "", 0)
+	_, delegated, err := tryDelegateDelete(ctx, &rootFlags{storeDir: storeDir, timeout: 10 * time.Second}, heldLockErr(), delPN, delID, "", 0, false)
 	if !delegated {
 		t.Fatalf("delete was not delegated: %v", err)
 	}
@@ -969,7 +969,7 @@ func TestTryDelegateDeleteIgnoresOtherOpenErrors(t *testing.T) {
 	storeDir := shortPresenceDelegateStoreDir(t)
 	accepted := countDelegateConns(t, storeDir)
 	openErr := errors.New("open sqlite: disk I/O error")
-	_, delegated, err := tryDelegateDelete(context.Background(), &rootFlags{storeDir: storeDir, timeout: time.Second}, openErr, delPN, delID, "", 0)
+	_, delegated, err := tryDelegateDelete(context.Background(), &rootFlags{storeDir: storeDir, timeout: time.Second}, openErr, delPN, delID, "", 0, false)
 	if delegated || !errors.Is(err, openErr) {
 		t.Fatalf("delegated=%v err=%v, want the open error unchanged", delegated, err)
 	}
@@ -1085,15 +1085,15 @@ func TestMessagesDeleteFallsBackOnlyToTheLockError(t *testing.T) {
 		}
 	})
 
-	t.Run("delete for me", func(t *testing.T) {
+	t.Run("delete for me with media", func(t *testing.T) {
 		storeDir := newLockedDeleteStore(t)
 		accepted := countDelegateConns(t, storeDir)
-		stdout, stderr, err := runPresenceDelegateHelper(t, args(storeDir, "--for-me"))
+		stdout, stderr, err := runPresenceDelegateHelper(t, args(storeDir, "--for-me", "--delete-media"))
 		if err == nil || !strings.Contains(stderr, "store is locked") {
 			t.Fatalf("err=%v stdout=%q stderr=%q, want the lock error", err, stdout, stderr)
 		}
 		if n := accepted(); n != 0 {
-			t.Fatalf("delete for me opened %d delegate connections", n)
+			t.Fatalf("delete with media opened %d delegate connections", n)
 		}
 	})
 }
@@ -1171,7 +1171,7 @@ func TestDelegatedDeleteRequiresStoredGroupSender(t *testing.T) {
 	rec := &revokeRecorder{}
 	req := boundDelete(delGroup, delGroup, delID)
 	req.Sender = delPN
-	_, err := bindDelegatedDelete(t.Context(), &rootFlags{storeDir: dir}, delGroup, delID, delPN)
+	_, err := bindDelegatedDelete(t.Context(), &rootFlags{storeDir: dir}, delGroup, delID, delPN, false)
 	assertDeleteRefused(t, err, rec, "stored group sender")
 	_, err = executeDelegatedDelete(t.Context(), testDelegatedDelete(dir, db, deleteNoAlias, rec), req)
 	assertDeleteRefused(t, err, rec, "no stored sender")
@@ -1194,7 +1194,7 @@ func TestDelegatedDeleteBindsStoreBeforeWaitingForLock(t *testing.T) {
 		return sendDelegateResponse{OK: true, Sent: true, To: req.TargetChat, ID: "accepted", Target: req.ID}
 	})
 	defer server.stop()
-	if _, _, err := tryDelegateDelete(t.Context(), flags, heldLockErr(), delPN, delID, "", 0); err != nil {
+	if _, _, err := tryDelegateDelete(t.Context(), flags, heldLockErr(), delPN, delID, "", 0, false); err != nil {
 		t.Fatal(err)
 	}
 	_ = server.nextRequest(t)
@@ -1206,7 +1206,7 @@ func TestDelegatedDeleteBindsStoreBeforeWaitingForLock(t *testing.T) {
 func TestDelegatedDeleteExpiredBeforeLookup(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, _, err := tryDelegateDelete(ctx, &rootFlags{storeDir: t.TempDir()}, heldLockErr(), delPN, delID, "", 0)
+	_, _, err := tryDelegateDelete(ctx, &rootFlags{storeDir: t.TempDir()}, heldLockErr(), delPN, delID, "", 0, false)
 	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "nothing was deleted") {
 		t.Fatalf("expected refusal before opening the store, got %v", err)
 	}

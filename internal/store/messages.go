@@ -355,6 +355,41 @@ func (d *DB) MarkMessageRevoked(chatJID, msgID string) error {
 	return nil
 }
 
+// DeleteForMeIdentity binds the local row and the fields used by WhatsApp's
+// patch. The chat and case-sensitive message ID travel separately.
+type DeleteForMeIdentity struct {
+	RowID     int64  `json:"row_id"`
+	FromMe    bool   `json:"from_me"`
+	Sender    string `json:"sender"`
+	Timestamp int64  `json:"timestamp"`
+}
+
+func (m Message) DeleteForMeIdentity() DeleteForMeIdentity {
+	return DeleteForMeIdentity{RowID: m.rowID, FromMe: m.FromMe, Sender: m.SenderJID, Timestamp: unix(m.Timestamp)}
+}
+
+// An accepted local patch must never create a placeholder or tombstone a
+// replacement inserted under the same chat and message ID during the call.
+func (d *DB) MarkBoundMessageDeletedForMe(msg Message) error {
+	result, err := d.sql.Exec(`UPDATE messages SET deleted_for_me=1,
+		deleted_at=coalesce(deleted_at,?), deletion_reason=CASE WHEN deleted_at IS NULL THEN ? ELSE deletion_reason END,
+		edited=0, edited_ts=0
+		WHERE rowid=? AND chat_jid=? AND msg_id=? AND from_me=? AND coalesce(sender_jid,'')=? AND ts=?
+		AND revoked=0 AND payload_purged_at IS NULL AND (deleted_at IS NULL OR deleted_for_me=1)`,
+		nowUTC().Unix(), MessageDeletionReasonWhatsAppDeleteForMe, msg.rowID, msg.ChatJID, msg.MsgID, msg.FromMe, msg.SenderJID, unix(msg.Timestamp))
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errors.New("the stored message changed during deletion")
+	}
+	return nil
+}
+
 func (d *DB) MarkMessageDeletedForMe(chatJID, msgID, senderJID string, fromMe bool, deletedAt time.Time) error {
 	chatJID = strings.TrimSpace(chatJID)
 	msgID = strings.TrimSpace(msgID)

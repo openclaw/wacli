@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Messages: use `messages delete --for-me` while `sync --follow` is running. Removing downloaded media still requires the direct lock. Thanks @greenido (#699).
 - Sync: hand supported commands to a running `sync --follow` right away with `--lock-wait`, while still waiting for short-lived writers. Thanks @brandon-julio-t (#701, #702).
 - Send: reply privately to the author of a stored group message with `send text --reply-to-chat`, keeping the original quote and group on the wire. The original group message must have a saved author linked ID. Thanks @GodsBoy (#696).
 - Sync: reveal incoming scheduled messages at their scheduled time, including after a restart, and suppress canceled, superseded and duplicate deliveries. Thanks @davegri (#695).
