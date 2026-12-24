@@ -1315,3 +1315,205 @@ func TestMigrateLIDToPNDropsPurgedMessageLocations(t *testing.T) {
 		t.Fatalf("purged coordinates resurfaced under the phone identity: err = %v", err)
 	}
 }
+
+func TestGroupAuthorLIDPreservedOnMigrationAndClearedOnPurge(t *testing.T) {
+	db := openTestDB(t)
+	const group = "12345@g.us"
+	const lid = "54321@lid"
+	if err := db.UpsertChat(group, "group", "Fixture", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertMessage(UpsertMessageParams{ChatJID: group, MsgID: "old", SenderJID: lid, Text: "fixture", Timestamp: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.MigrateLIDToPN(lid, "15550001234@s.whatsapp.net"); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := db.GetMessage(group, "old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := db.GroupAuthorLID(msg); err != nil || got != lid {
+		t.Fatalf("identity=%s err=%v", got, err)
+	}
+	if err := db.MarkMessageRevoked(group, "old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PurgeMessage(group, "old"); err != nil {
+		t.Fatal(err)
+	}
+	var present bool
+	if err := db.sql.QueryRow("SELECT group_author_lid IS NOT NULL FROM messages WHERE chat_jid=? AND msg_id=?", group, "old").Scan(&present); err != nil || present {
+		t.Fatalf("retained identity=%t err=%v", present, err)
+	}
+}
+
+func TestGroupAuthorLIDConflictingLegacyReplay(t *testing.T) {
+	db := openTestDB(t)
+	const group = "12345@g.us"
+	if err := db.UpsertChat(group, "group", "Fixture", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	p := UpsertMessageParams{ChatJID: group, MsgID: "old", SenderJID: "111@lid", Timestamp: time.Now(), Text: "original"}
+	if err := db.UpsertMessage(p); err != nil {
+		t.Fatal(err)
+	}
+	p.GroupAuthorLID = "222@lid"
+	p.SenderJID = "15550001111@s.whatsapp.net"
+	p.Timestamp = p.Timestamp.Add(time.Minute)
+	if err := db.UpsertMessage(p); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := db.GetMessage(group, "old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lid, err := db.GroupAuthorLID(msg); err != nil || lid != "" {
+		t.Fatalf("conflicting identity=%q err=%v", lid, err)
+	}
+}
+
+func TestGroupAuthorLIDIdenticalOriginalReplay(t *testing.T) {
+	db := openTestDB(t)
+	const group = "12345@g.us"
+	if err := db.UpsertChat(group, "group", "Fixture", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"same", "different", "placeholder", "other-placeholder"} {
+		p := UpsertMessageParams{ChatJID: group, MsgID: id, SenderJID: "15550001111@s.whatsapp.net", Timestamp: time.Now(), Text: "original"}
+		if id == "placeholder" || id == "other-placeholder" {
+			p.Text, p.DisplayText = "", "(message)"
+		}
+		if err := db.UpsertMessage(p); err != nil {
+			t.Fatal(err)
+		}
+		p.GroupAuthorLID = "222@lid"
+		p.Text, p.DisplayText = "original", "original"
+		want := p.GroupAuthorLID
+		if id == "other-placeholder" {
+			p.SenderJID, want = "15550002222@s.whatsapp.net", ""
+		}
+		if id == "different" {
+			p.Text, want = "different", ""
+		}
+		if err := db.UpsertMessage(p); err != nil {
+			t.Fatal(err)
+		}
+		msg, err := db.GetMessage(group, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lid, err := db.GroupAuthorLID(msg); err != nil || lid != want {
+			t.Errorf("replayed identity=%q want=%q err=%v", lid, want, err)
+		}
+	}
+}
+
+func TestGroupAuthorLIDCannotRebindPhoneOnlyHistory(t *testing.T) {
+	db := openTestDB(t)
+	const group = "12345@g.us"
+	if err := db.UpsertChat(group, "group", "Fixture", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	p := UpsertMessageParams{ChatJID: group, MsgID: "old", SenderJID: "15550001111@s.whatsapp.net", Timestamp: time.Now(), Text: "original"}
+	if err := db.UpsertMessage(p); err != nil {
+		t.Fatal(err)
+	}
+	p.GroupAuthorLID = "222@lid"
+	p.SenderJID = "15550002222@s.whatsapp.net"
+	p.Timestamp = p.Timestamp.Add(-time.Minute)
+	if err := db.UpsertMessage(p); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := db.GetMessage(group, "old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lid, err := db.GroupAuthorLID(msg); err != nil || lid != "" {
+		t.Fatalf("rebound identity=%q err=%v", lid, err)
+	}
+}
+
+func TestGroupAuthorLIDPhoneOnlyMediaReplay(t *testing.T) {
+	db := openTestDB(t)
+	const group = "12345@g.us"
+	if err := db.UpsertChat(group, "group", "Fixture", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	p := UpsertMessageParams{ChatJID: group, MsgID: "photo", SenderJID: "15550001111@s.whatsapp.net",
+		GroupAuthorLID: "111@lid", Timestamp: time.Now(), MediaType: "image", MediaCaption: "hi", MediaKey: []byte("key"), FileSHA256: []byte("photo")}
+	for _, want := range []string{"111@lid", "111@lid", ""} {
+		if want == "" {
+			p.FileSHA256 = []byte("changed")
+		}
+		if err := db.UpsertMessage(p); err != nil {
+			t.Fatal(err)
+		}
+		msg, err := db.GetMessage(group, p.MsgID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lid, err := db.GroupAuthorLID(msg); err != nil || lid != want {
+			t.Fatalf("media author=%q want=%q err=%v", lid, want, err)
+		}
+		p.GroupAuthorLID = ""
+	}
+}
+
+func TestGroupAuthorLIDCannotQuoteReplacementPayload(t *testing.T) {
+	db := openTestDB(t)
+	const group = "12345@g.us"
+	if err := db.UpsertChat(group, "group", "Fixture", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"phone", "edit", "different-lid", "same-phone"} {
+		p := UpsertMessageParams{ChatJID: group, MsgID: id, GroupAuthorLID: "111@lid", SenderJID: "15550001111@s.whatsapp.net", Timestamp: time.Now(), Text: "original"}
+		if err := db.UpsertMessage(p); err != nil {
+			t.Fatal(err)
+		}
+		p.GroupAuthorLID, p.Text = "", "replacement"
+		if id != "same-phone" {
+			p.SenderJID = "15550002222@s.whatsapp.net"
+		}
+		if id == "different-lid" {
+			p.GroupAuthorLID = "222@lid"
+		}
+		p.Edited = id == "edit" || id == "different-lid"
+		p.Timestamp = p.Timestamp.Add(time.Minute)
+		if err := db.UpsertMessage(p); err != nil {
+			t.Fatal(err)
+		}
+		msg, err := db.GetMessage(group, id)
+		if err != nil || msg.Text != p.Text {
+			t.Fatalf("replacement=%q err=%v", msg.Text, err)
+		}
+		if lid, err := db.GroupAuthorLID(msg); err != nil || lid != "" {
+			t.Errorf("%s: retained old author %q err=%v", id, lid, err)
+		}
+	}
+}
+
+func TestGroupAuthorLIDWhenOriginalFollowsEdit(t *testing.T) {
+	db := openTestDB(t)
+	const group = "12345@g.us"
+	if err := db.UpsertChat(group, "group", "Fixture", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	p := UpsertMessageParams{ChatJID: group, MsgID: "edited", SenderJID: "15550001111@s.whatsapp.net", Timestamp: time.Now(), Text: "edit", Edited: true}
+	if err := db.UpsertMessage(p); err != nil {
+		t.Fatal(err)
+	}
+	p.Edited, p.ResolvePendingRead, p.GroupAuthorLID = false, true, "111@lid"
+	p.Text = "original"
+	p.Timestamp = p.Timestamp.Add(-time.Minute)
+	if err := db.UpsertMessage(p); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := db.GetMessage(group, p.MsgID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lid, err := db.GroupAuthorLID(msg); err != nil || lid != p.GroupAuthorLID {
+		t.Fatalf("missing identity=%q err=%v", lid, err)
+	}
+}

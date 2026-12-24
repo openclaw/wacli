@@ -9,6 +9,27 @@ import (
 	"go.mau.fi/whatsmeow/types"
 )
 
+func (a *App) verifyPrivateAlias(ctx context.Context, phone types.JID, author string) (bool, error) {
+	if phone.Server == types.HiddenUserServer {
+		return phone.ToNonAD().String() == author, nil
+	}
+	if phone.Server != types.DefaultUserServer {
+		return false, nil
+	}
+	if !a.wa.IsConnected() {
+		return false, fmt.Errorf("cannot verify private reply alias while disconnected")
+	}
+	phone = phone.ToNonAD()
+	info, err := a.wa.GetUserInfo(ctx, []types.JID{phone})
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	if err != nil {
+		return false, err
+	}
+	return info[phone].LID.ToNonAD().String() == author, nil
+}
+
 func (a *App) migrateHistoricalLIDs(ctx context.Context) error {
 	if a == nil || a.db == nil || a.wa == nil {
 		return nil
@@ -31,6 +52,26 @@ func (a *App) migrateHistoricalLIDs(ctx context.Context) error {
 		}
 		if pn.IsEmpty() || pn.Server != types.DefaultUserServer {
 			continue
+		}
+		// A stale reverse mapping must not move a private group quote into
+		// the new owner's chat. Offline commands defer this repair to sync.
+		private, err := a.db.HasPrivateReplyAuthor(raw)
+		if err != nil {
+			return err
+		}
+		if private {
+			if !a.wa.IsConnected() {
+				continue
+			}
+			verified, err := a.verifyPrivateAlias(ctx, pn, lid.ToNonAD().String())
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			// Offline repair can wait. Unlike an incoming snapshot, no
+			// acknowledgement depends on this migration.
+			if err != nil || !verified {
+				continue
+			}
 		}
 		pnJID := canonicalJIDString(pn)
 		pendingMedia, err := a.db.LIDMigrationPurgedMedia(raw, pnJID)
