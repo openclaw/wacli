@@ -31,6 +31,14 @@ type fakeBlockClient struct {
 	err   error
 	// wait makes UpdateBlocklist wait for the caller's deadline.
 	wait bool
+	// unmapped is a client that has no LID stored for the number and asks
+	// WhatsApp, which answers with lookup.
+	unmapped bool
+	lookup   func(context.Context) (map[types.JID]types.UserInfo, error)
+}
+
+func (f *fakeBlockClient) GetUserInfo(ctx context.Context, _ []types.JID) (map[types.JID]types.UserInfo, error) {
+	return f.lookup(ctx)
 }
 
 func (f *fakeBlockClient) UpdateBlocklist(ctx context.Context, jid types.JID, block bool) (*types.Blocklist, error) {
@@ -45,7 +53,7 @@ func (f *fakeBlockClient) UpdateBlocklist(ctx context.Context, jid types.JID, bl
 }
 
 func (f *fakeBlockClient) ResolvePNToLID(_ context.Context, jid types.JID) types.JID {
-	if jid.String() == testBlockPN {
+	if jid.String() == testBlockPN && !f.unmapped {
 		return mustJID(testBlockLID)
 	}
 	return jid
@@ -76,7 +84,7 @@ func blocklistOf(lid, pn string) *types.Blocklist {
 }
 
 func confirmedBlockRequest(jid string, block bool) sendDelegateRequest {
-	return sendDelegateRequest{Version: sendDelegateVersion, Kind: blockKind, JID: jid, Block: newDelegateBool(block), Confirm: newDelegateBool(true)}
+	return sendDelegateRequest{Version: sendDelegateVersion, Kind: blockKind, JID: jid, Block: &block, Confirm: new(true)}
 }
 
 func TestBlockUserAnswersTheBlocklistState(t *testing.T) {
@@ -109,7 +117,7 @@ func TestBlockUserAnswersTheBlocklistState(t *testing.T) {
 			if !tt.wantOK && !strings.HasPrefix(resp.Error, blockNotApplied+": ") {
 				t.Fatalf("not_applied error = %q", resp.Error)
 			}
-			if calls := client.snapshot(); len(calls) != 1 || calls[0] != fmt.Sprintf("%s block=%t", tt.jid, tt.block) {
+			if calls := client.snapshot(); len(calls) != 1 || calls[0] != fmt.Sprintf("%s block=%t", testBlockLID, tt.block) {
 				t.Fatalf("calls = %q", calls)
 			}
 		})
@@ -124,7 +132,6 @@ func TestBlockUserWordsFailuresByWhatIsKnown(t *testing.T) {
 		wantRefusal string
 		wantWords   string
 	}{
-		{name: "not on WhatsApp", err: fmt.Errorf("%w: no LID found", whatsmeow.ErrRecipientNotOnWhatsApp), wantRefusal: delegateNotFound, wantWords: "is not on WhatsApp"},
 		{name: "not connected", err: wa.ErrNotConnected, wantWords: "so nothing was sent"},
 		{name: "refused", err: &whatsmeow.IQError{Code: 400}, wantWords: "WhatsApp refused it, so nothing changed"},
 		{name: "deadline", err: context.DeadlineExceeded, wantWords: "may still have gone through"},
@@ -145,12 +152,70 @@ func TestBlockUserWordsFailuresByWhatIsKnown(t *testing.T) {
 	}
 }
 
+// The blocklist is keyed by LID. Looking up one the store does not know is a step
+// of its own: when it fails, nothing was sent, and the answer must say so.
+func TestBlockLooksUpAnUnknownLIDFirst(t *testing.T) {
+	const notSent = "so nothing was sent"
+	tests := []struct {
+		name     string
+		lookup   func(context.Context) (map[types.JID]types.UserInfo, error)
+		wantCode string
+		want     string
+		sent     bool
+	}{
+		{
+			name: "found",
+			lookup: func(context.Context) (map[types.JID]types.UserInfo, error) {
+				return map[types.JID]types.UserInfo{mustJID(testBlockPN): {LID: mustJID(testBlockLID)}}, nil
+			},
+			wantCode: blockBlocked,
+			sent:     true,
+		},
+		{
+			name:     "not on WhatsApp",
+			lookup:   func(context.Context) (map[types.JID]types.UserInfo, error) { return nil, nil },
+			wantCode: delegateNotFound,
+			want:     "is not on WhatsApp",
+		},
+		{
+			name: "deadline",
+			lookup: func(ctx context.Context) (map[types.JID]types.UserInfo, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+			want: notSent,
+		},
+		{
+			name:   "failed",
+			lookup: func(context.Context) (map[types.JID]types.UserInfo, error) { return nil, errors.New("socket closed") },
+			want:   notSent,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := &fakeBlockClient{unmapped: true, lookup: tt.lookup, list: blocklistOf(testBlockLID, testBlockPN)}
+			got := exchangeRawDelegateLine(t, `{"version":1,"kind":"block","jid":"`+testBlockPN+`","block":true,"confirm":true,"timeout_ms":300}`,
+				func(ctx context.Context, req sendDelegateRequest) (sendDelegateResponse, error) {
+					return executeDelegatedBlock(ctx, client, req)
+				})
+			code, _ := got["code"].(string)
+			msg, _ := got["error"].(string)
+			if got["ok"] != tt.sent || code != tt.wantCode || !strings.Contains(msg, tt.want) || strings.Contains(msg, "may still have gone through") {
+				t.Fatalf("answer = %v, want code %q and %q", got, tt.wantCode, tt.want)
+			}
+			calls := client.snapshot()
+			if (len(calls) == 1) != tt.sent {
+				t.Fatalf("calls = %q, want sent=%t", calls, tt.sent)
+			}
+			if tt.sent && calls[0] != testBlockLID+" block=true" {
+				t.Fatalf("calls = %q, want the LID blocked", calls)
+			}
+		})
+	}
+}
+
 func TestExecuteDelegatedBlockRequiresConfirm(t *testing.T) {
-	for name, confirm := range map[string]*delegateBool{
-		"left out":    nil,
-		"false":       newDelegateBool(false),
-		"not boolean": {},
-	} {
+	for name, confirm := range map[string]*bool{"left out": nil, "false": new(false)} {
 		t.Run(name, func(t *testing.T) {
 			client := &fakeBlockClient{list: blocklistOf(testBlockLID, testBlockPN)}
 			req := confirmedBlockRequest(testBlockPN, true)
@@ -169,13 +234,13 @@ func TestExecuteDelegatedBlockRequiresConfirm(t *testing.T) {
 
 func TestExecuteDelegatedBlockRefusesMalformedRequests(t *testing.T) {
 	tests := map[string]sendDelegateRequest{
-		"no jid":         confirmedBlockRequest("", true),
-		"a name":         confirmedBlockRequest("Alice", true),
-		"a bare number":  confirmedBlockRequest("15550000001", true),
-		"a group":        confirmedBlockRequest(testGroupJID, true),
-		"padded jid":     confirmedBlockRequest(" "+testBlockPN, true),
-		"no block":       {Version: sendDelegateVersion, Kind: blockKind, JID: testBlockPN, Confirm: newDelegateBool(true)},
-		"block a string": {Version: sendDelegateVersion, Kind: blockKind, JID: testBlockPN, Block: &delegateBool{}, Confirm: newDelegateBool(true)},
+		"no jid":          confirmedBlockRequest("", true),
+		"a name":          confirmedBlockRequest("Alice", true),
+		"a bare number":   confirmedBlockRequest("15550000001", true),
+		"a group":         confirmedBlockRequest(testGroupJID, true),
+		"padded jid":      confirmedBlockRequest(" "+testBlockPN, true),
+		"no block":        {Version: sendDelegateVersion, Kind: blockKind, JID: testBlockPN, Confirm: new(true)},
+		"more than a jid": confirmedBlockRequest(testBlockPN+"@invalid", true),
 	}
 	for name, req := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -263,13 +328,18 @@ func TestBlockSocketContract(t *testing.T) {
 		{
 			name: "confirm a string",
 			line: `{"version":1,"kind":"block","jid":"` + testBlockPN + `","block":false,"confirm":"true"}`,
-			want: `{"ok":false,"code":"invalid_request","error":"invalid_request: confirm must be true: block changes the WhatsApp account, like ` + "`wacli contacts unblock --confirm`" + `"}`,
+			want: `{"ok":false,"code":"invalid_request","error":"invalid_request: confirm must be a JSON bool, not a string"}`,
+		},
+		{
+			name: "jid a number",
+			line: `{"version":1,"kind":"block","jid":15550000001,"block":true,"confirm":true}`,
+			want: `{"ok":false,"code":"invalid_request","error":"invalid_request: jid must be a JSON string, not a number"}`,
 		},
 		{
 			// Not a decoding failure with no code (#629's review).
 			name: "block a string",
 			line: `{"version":1,"kind":"block","jid":"` + testBlockPN + `","block":"true","confirm":true}`,
-			want: `{"ok":false,"code":"invalid_request","error":"invalid_request: block must be true or false"}`,
+			want: `{"ok":false,"code":"invalid_request","error":"invalid_request: block must be a JSON bool, not a string"}`,
 		},
 	}
 	for _, tt := range tests {
@@ -368,11 +438,11 @@ func TestContactsBlockDelegatesWhileSyncHoldsLock(t *testing.T) {
 			if req.Kind != blockKind || req.JID != testBlockPN {
 				t.Fatalf("delegated request = %+v", req)
 			}
-			if confirmed, ok := req.Confirm.get(); !ok || !confirmed {
+			if req.Confirm == nil || !*req.Confirm {
 				t.Fatalf("delegated request did not carry confirm: true")
 			}
-			if block, ok := req.Block.get(); !ok || block != tt.block {
-				t.Fatalf("delegated block = %v/%v, want %t", block, ok, tt.block)
+			if req.Block == nil || *req.Block != tt.block {
+				t.Fatalf("delegated block = %v, want %t", req.Block, tt.block)
 			}
 			if calls := client.snapshot(); len(calls) != 1 {
 				t.Fatalf("UpdateBlocklist calls = %q", calls)
@@ -457,32 +527,6 @@ func TestBlockAndLeaveRespectReadOnly(t *testing.T) {
 	case req := <-seen:
 		t.Fatalf("read-only command reached the running sync as %q", req.Kind)
 	default:
-	}
-}
-
-func TestDelegateBoolDecodesOnlyJSONBooleans(t *testing.T) {
-	for raw, want := range map[string]struct{ value, ok bool }{
-		`{"block":true}`:   {true, true},
-		`{"block":false}`:  {false, true},
-		`{"block":"true"}`: {false, false},
-		`{"block":1}`:      {false, false},
-		`{"block":null}`:   {false, false},
-		`{}`:               {false, false},
-	} {
-		var req sendDelegateRequest
-		if err := json.Unmarshal([]byte(raw), &req); err != nil {
-			t.Fatalf("%s: decoding failed: %v", raw, err)
-		}
-		if value, ok := req.Block.get(); value != want.value || ok != want.ok {
-			t.Fatalf("%s: got %t/%t, want %t/%t", raw, value, ok, want.value, want.ok)
-		}
-	}
-	encoded, err := json.Marshal(sendDelegateRequest{Kind: blockKind, Block: newDelegateBool(false), Confirm: newDelegateBool(true)})
-	if err != nil || !strings.Contains(string(encoded), `"block":false,"confirm":true`) {
-		t.Fatalf("encoded = %s, %v", encoded, err)
-	}
-	if encoded, _ := json.Marshal(sendDelegateRequest{Kind: "text"}); strings.Contains(string(encoded), "block") || strings.Contains(string(encoded), "confirm") {
-		t.Fatalf("other kinds must not carry block or confirm: %s", encoded)
 	}
 }
 

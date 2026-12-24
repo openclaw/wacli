@@ -42,8 +42,8 @@ wacli contacts tags rm --jid JID --tag TAG
 - Programs can send the same request on the running sync's delegation socket; this is a supported caller contract. The request is `{"version":1,"kind":"block","jid":USER_JID,"block":true|false,"confirm":true,"timeout_ms":15000}`. `confirm` must be the JSON boolean `true`, the delegated form of `--confirm`: without it the request is refused and nothing is sent. The answer is one JSON object:
   - `{"ok":true,"code":"blocked","jid":USER_JID,"blocked":true}`, or `"code":"unblocked"` with `"blocked":false`.
   - `{"ok":false,"code":"not_applied","jid":USER_JID,"blocked":…,"error":…}`: WhatsApp took the request, but its blocklist shows the other state.
-  - A refusal, with nothing sent: `ok:false` with `code` `invalid_request` (`confirm` not `true`, or `jid` or `block` missing or malformed) or `not_found` (the number is not on WhatsApp), and an `error` that starts with the code.
-  - A failure has no `code`, and its `error` says what is known: nothing was sent (sync is not connected), WhatsApp refused it so nothing changed, or it may still have gone through (no answer, or the caller's deadline passed after dispatch), so check before retrying.
+  - A refusal, with nothing sent: `ok:false` with `code` `invalid_request` (`confirm` not `true`, `jid` or `block` missing or malformed, or a field of the wrong JSON type) or `not_found` (the number is not on WhatsApp), and an `error` that starts with the code.
+  - A failure has no `code`, and its `error` says what is known: nothing was sent (sync is not connected, or looking up the user's LID failed), WhatsApp refused it so nothing changed, or it may still have gone through (no answer, or the caller's deadline passed after dispatch), so check before retrying.
 - `refresh` imports contacts from the whatsmeow session store into `wacli.db`.
 - `import-system` imports display names from macOS Contacts by matching phone numbers against already-synced wacli contacts. Run `contacts refresh` first.
 - `import-system --input FILE` reads a JSON array or newline-delimited JSON contacts file with `full_name` and `phones` fields instead of opening macOS Contacts.

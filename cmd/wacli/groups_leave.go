@@ -77,7 +77,7 @@ func runGroupsLeave(flags *rootFlags, gjid types.JID) error {
 		resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{
 			Kind:    leaveGroupKind,
 			JID:     gjid.String(),
-			Confirm: newDelegateBool(true),
+			Confirm: new(true),
 		})
 		if !delegated {
 			return err

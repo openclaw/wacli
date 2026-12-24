@@ -107,11 +107,11 @@ type sendDelegateRequest struct {
 	Seconds  *int64 `json:"seconds,omitempty"`
 	Waveform []int  `json:"waveform,omitempty"`
 	// Block is the state a `block` request asks for: true blocks, false
-	// unblocks. Left out or not a boolean, the request is refused.
-	Block *delegateBool `json:"block,omitempty"`
+	// unblocks. Left out, the request is refused.
+	Block *bool `json:"block,omitempty"`
 	// Confirm must be true on the account-changing kinds `block` and
 	// `leave_group`: the delegated form of their commands' --confirm.
-	Confirm *delegateBool `json:"confirm,omitempty"`
+	Confirm *bool `json:"confirm,omitempty"`
 }
 
 type sendDelegateResponse struct {
@@ -307,7 +307,11 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 		if errors.Is(err, io.EOF) {
 			return
 		}
-		_ = json.NewEncoder(conn).Encode(sendDelegateResponse{OK: false, Error: err.Error()})
+		resp := sendDelegateResponse{OK: false, Error: err.Error()}
+		if refusal := refuseMistypedField(req.Kind, err); refusal != nil {
+			resp.Error, resp.Code = refusal.Error(), refusal.code
+		}
+		_ = json.NewEncoder(conn).Encode(resp)
 		return
 	}
 

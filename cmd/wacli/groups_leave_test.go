@@ -75,7 +75,7 @@ func (s *fakeLeaveStore) snapshot() []string {
 }
 
 func confirmedLeaveRequest(jid string) sendDelegateRequest {
-	return sendDelegateRequest{Version: sendDelegateVersion, Kind: leaveGroupKind, JID: jid, Confirm: newDelegateBool(true)}
+	return sendDelegateRequest{Version: sendDelegateVersion, Kind: leaveGroupKind, JID: jid, Confirm: new(true)}
 }
 
 func TestLeaveGroupLeavesAndMarksTheGroupLeft(t *testing.T) {
@@ -137,7 +137,7 @@ func TestLeaveGroupFailuresNeverLeaveBlindly(t *testing.T) {
 func TestExecuteDelegatedLeaveGroupRequiresConfirmAndAGroup(t *testing.T) {
 	tests := map[string]sendDelegateRequest{
 		"no confirm":    {Version: sendDelegateVersion, Kind: leaveGroupKind, JID: testGroupJID},
-		"confirm false": {Version: sendDelegateVersion, Kind: leaveGroupKind, JID: testGroupJID, Confirm: newDelegateBool(false)},
+		"confirm false": {Version: sendDelegateVersion, Kind: leaveGroupKind, JID: testGroupJID, Confirm: new(false)},
 		"no jid":        confirmedLeaveRequest(""),
 		"a user":        confirmedLeaveRequest(testBlockPN),
 		"no group id":   confirmedLeaveRequest("@g.us"),
@@ -177,6 +177,12 @@ func TestLeaveGroupSocketContract(t *testing.T) {
 			client: &fakeLeaveClient{},
 			line:   `{"version":1,"kind":"leave_group","jid":"` + testGroupJID + `"}`,
 			want:   `{"ok":false,"code":"invalid_request","error":"invalid_request: confirm must be true: leave_group changes the WhatsApp account, like ` + "`wacli groups leave --confirm`" + `"}`,
+		},
+		{
+			name:   "jid a number",
+			client: &fakeLeaveClient{},
+			line:   `{"version":1,"kind":"leave_group","jid":120363000000000001,"confirm":true}`,
+			want:   `{"ok":false,"code":"invalid_request","error":"invalid_request: jid must be a JSON string, not a number"}`,
 		},
 		{
 			name:   "not a member",
@@ -228,7 +234,7 @@ func TestGroupsLeaveDelegatesWhileSyncHoldsLock(t *testing.T) {
 		t.Fatalf("groups leave: %v stdout=%q stderr=%q", err, stdout, stderr)
 	}
 	req := <-seen
-	if confirmed, ok := req.Confirm.get(); req.Kind != leaveGroupKind || req.JID != testGroupJID || !ok || !confirmed {
+	if req.Kind != leaveGroupKind || req.JID != testGroupJID || req.Confirm == nil || !*req.Confirm {
 		t.Fatalf("delegated request = %+v, want a confirmed leave_group", req)
 	}
 	if _, leaves := client.snapshot(); len(leaves) != 1 {

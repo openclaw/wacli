@@ -9,7 +9,6 @@ import (
 
 	"github.com/openclaw/wacli/internal/out"
 	"github.com/spf13/cobra"
-	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -31,6 +30,7 @@ const (
 // path and inside a running sync.
 type blockClient interface {
 	UpdateBlocklist(context.Context, types.JID, bool) (*types.Blocklist, error)
+	GetUserInfo(context.Context, []types.JID) (map[types.JID]types.UserInfo, error)
 	ResolvePNToLID(context.Context, types.JID) types.JID
 	ResolveLIDToPN(context.Context, types.JID) types.JID
 }
@@ -88,8 +88,8 @@ func runContactsBlock(flags *rootFlags, command string, jid types.JID, block boo
 		resp, delegated, delegateErr := tryDelegateSend(ctx, flags, err, sendDelegateRequest{
 			Kind:    blockKind,
 			JID:     jid.String(),
-			Block:   newDelegateBool(block),
-			Confirm: newDelegateBool(true),
+			Block:   &block,
+			Confirm: new(true),
 		})
 		if !delegated {
 			return err
@@ -135,7 +135,7 @@ func writeBlockResult(flags *rootFlags, result blockResult) error {
 // send, so it takes a send slot and is paced.
 func executeDelegatedBlock(ctx context.Context, client blockClient, req sendDelegateRequest) (sendDelegateResponse, error) {
 	command := "contacts block"
-	if want, ok := req.Block.get(); ok && !want {
+	if req.Block != nil && !*req.Block {
 		command = "contacts unblock"
 	}
 	if err := requireDelegateConfirm(req, command); err != nil {
@@ -145,11 +145,10 @@ func executeDelegatedBlock(ctx context.Context, client blockClient, req sendDele
 	if err != nil {
 		return sendDelegateResponse{}, err
 	}
-	want, ok := req.Block.get()
-	if !ok {
+	if req.Block == nil {
 		return sendDelegateResponse{}, refuseDelegated(delegateInvalidRequest, "block must be true or false")
 	}
-	return blockUser(ctx, client, jid, want)
+	return blockUser(ctx, client, jid, *req.Block)
 }
 
 // blockUser blocks (want true) or unblocks jid and answers the state the
@@ -160,10 +159,11 @@ func blockUser(ctx context.Context, client blockClient, jid types.JID, want bool
 	if !want {
 		action = "unblock " + jid.String()
 	}
-	list, err := client.UpdateBlocklist(ctx, jid, want)
-	if errors.Is(err, whatsmeow.ErrRecipientNotOnWhatsApp) {
-		return sendDelegateResponse{}, refuseDelegated(delegateNotFound, "%s is not on WhatsApp", jid)
+	lid, err := blockLID(ctx, client, action, jid)
+	if err != nil {
+		return sendDelegateResponse{}, err
 	}
+	list, err := client.UpdateBlocklist(ctx, lid, want)
 	if err != nil {
 		return sendDelegateResponse{}, explainWireFailure(action, err)
 	}
@@ -188,14 +188,33 @@ func blockUser(ctx context.Context, client blockClient, jid types.JID, want bool
 	return sendDelegateResponse{OK: true, Code: code, JID: jid.String(), Blocked: &blocked}, nil
 }
 
+// blockLID finds the LID WhatsApp keys the blocklist by. It is a step of its own
+// because a failure here has sent nothing, which could not be told of the lookup
+// UpdateBlocklist does for a number it has no LID for.
+func blockLID(ctx context.Context, client blockClient, action string, jid types.JID) (types.JID, error) {
+	if lid := client.ResolvePNToLID(ctx, jid); lid.Server == types.HiddenUserServer {
+		return lid, nil
+	}
+	users, err := client.GetUserInfo(ctx, []types.JID{jid})
+	if err != nil {
+		return types.JID{}, withFate(fmt.Errorf("%s: looking up the user's LID failed, so nothing was sent; it is safe to run this again: %w", action, err))
+	}
+	lid := users[jid].LID
+	if lid.IsEmpty() {
+		return types.JID{}, refuseDelegated(delegateNotFound, "%s is not on WhatsApp", jid)
+	}
+	return lid, nil
+}
+
 // parseBlockTarget takes a user's phone-number or LID JID, never a name or a
-// bare number: a fuzzy match must not pick whom a block reaches.
+// bare number: a fuzzy match must not pick whom a block reaches. ParseJID drops
+// what follows a second "@", so that is refused here.
 func parseBlockTarget(raw string) (types.JID, error) {
 	if strings.TrimSpace(raw) == "" {
 		return types.JID{}, refuseDelegated(delegateInvalidRequest, "jid is required")
 	}
 	jid, err := types.ParseJID(raw)
-	if err != nil || raw != strings.TrimSpace(raw) || jid.User == "" ||
+	if err != nil || raw != strings.TrimSpace(raw) || strings.Count(raw, "@") != 1 || jid.User == "" ||
 		(jid.Server != types.DefaultUserServer && jid.Server != types.HiddenUserServer) {
 		return types.JID{}, refuseDelegated(delegateInvalidRequest, "jid must be a user's JID, such as 15551234567@s.whatsapp.net or its @lid form, got %q", raw)
 	}

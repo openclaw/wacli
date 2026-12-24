@@ -60,40 +60,24 @@ func explainWireFailure(action string, err error) error {
 	}
 }
 
-// delegateBool is a true/false request field that must be a JSON boolean. It
-// decodes any JSON value, so a request that gives another type is refused by
-// its kind with invalid_request instead of failing to decode with no code.
-type delegateBool struct {
-	value bool
-	valid bool
-}
-
-func newDelegateBool(v bool) *delegateBool { return &delegateBool{value: v, valid: true} }
-
-func (b *delegateBool) UnmarshalJSON(data []byte) error {
-	if err := json.Unmarshal(data, &b.value); err != nil {
-		*b = delegateBool{}
+// refuseMistypedField refuses a request whose field has the wrong JSON type, for
+// the kinds that answer codes. nil is any other decoding failure, or another
+// kind's. Decoding goes on past such a field, so the kind is known.
+func refuseMistypedField(kind string, err error) *delegateRefusal {
+	var mistyped *json.UnmarshalTypeError
+	if (kind != blockKind && kind != leaveGroupKind) || !errors.As(err, &mistyped) {
 		return nil
 	}
-	b.valid = true
-	return nil
-}
-
-func (b delegateBool) MarshalJSON() ([]byte, error) { return json.Marshal(b.value) }
-
-// get returns the value, with ok false when the field was left out or is not
-// a JSON boolean.
-func (b *delegateBool) get() (value, ok bool) {
-	if b == nil || !b.valid {
-		return false, false
+	return &delegateRefusal{
+		code:   delegateInvalidRequest,
+		reason: fmt.Sprintf("%s must be a JSON %s, not a %s", mistyped.Field, mistyped.Type, mistyped.Value),
 	}
-	return b.value, true
 }
 
 // requireDelegateConfirm refuses an account-changing request that does not
 // carry confirm: true, the delegated form of the command's --confirm.
 func requireDelegateConfirm(req sendDelegateRequest, command string) error {
-	if confirmed, ok := req.Confirm.get(); !ok || !confirmed {
+	if req.Confirm == nil || !*req.Confirm {
 		return refuseDelegated(delegateInvalidRequest, "confirm must be true: %s changes the WhatsApp account, like `wacli %s --confirm`", req.Kind, command)
 	}
 	return nil
