@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -404,11 +406,28 @@ func TestChatsDeleteKeepsItsStoreWhileItWaitsForTheLock(t *testing.T) {
 	})
 	defer server.stop()
 
+	// Every attempt on the lock makes its file private again, so a file that is
+	// private once more shows that the command is waiting for this store.
+	lockFile := filepath.Join(first, "LOCK")
+	if err := os.Chmod(lockFile, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	done := make(chan error, 1)
 	go func() {
-		done <- runChatsDelete(&rootFlags{timeout: 10 * time.Second, lockWait: 2 * time.Second}, "15550001010@s.whatsapp.net", "2026-03-04T10:00:00Z")
+		done <- runChatsDelete(&rootFlags{timeout: 10 * time.Second, lockWait: time.Second}, "15550001010@s.whatsapp.net", "2026-03-04T10:00:00Z")
 	}()
-	time.Sleep(time.Second)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		info, err := os.Stat(lockFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() == 0o600 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the command did not reach the lock")
+		}
+	}
 	t.Setenv("WACLI_STORE_DIR", second)
 	if err := <-done; err == nil || !strings.Contains(err.Error(), "newer_messages") {
 		t.Fatalf("error = %v, want the first store's answer", err)
