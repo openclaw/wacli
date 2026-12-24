@@ -139,6 +139,7 @@ type App struct {
 	sessionState            *sessionObservation
 	sessionHandler          uint32
 	ingestion               ingestionOwner
+	scheduledMu             sync.Mutex
 	connectGate             chan struct{}
 	sessionResolver         *readOnlySessionResolver
 	db                      *store.DB

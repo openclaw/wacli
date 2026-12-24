@@ -45,7 +45,7 @@ func (a *App) dispatchSessionEvent(evt any) bool {
 					current.backlog = make(chan struct{})
 					current.lastDelivery = time.Now()
 				}
-			case *events.Message:
+			case *events.Message, *events.ScheduledMessageReveal:
 				current.lastDelivery = time.Now()
 			case *events.OfflineSyncCompleted, *events.Disconnected:
 				if current.backlog != nil {
@@ -61,7 +61,7 @@ func (a *App) dispatchSessionEvent(evt any) bool {
 		// disconnecting, after the command has stopped accepting messages.
 		a.handleArchiveSnapshot(evt, nil)
 		switch evt.(type) {
-		case *events.Message, *events.UndecryptableMessage:
+		case *events.Message, *events.ScheduledMessageReveal, *events.UndecryptableMessage:
 			return false
 		default:
 			return true

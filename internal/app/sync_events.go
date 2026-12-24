@@ -66,6 +66,8 @@ func (a *App) newSyncEventHandler(ctx context.Context, opts SyncOptions, message
 	handler := func(evt any) (ok bool) {
 		ok = true
 		_, isMessage := evt.(*events.Message)
+		_, isReveal := evt.(*events.ScheduledMessageReveal)
+		isMessage = isMessage || isReveal
 		_, isHistory := evt.(*events.HistorySync)
 		// whatsmeow treats a handler panic as success. Catch it here so a
 		// failed message stays pending in the decrypted event buffer.
@@ -106,6 +108,13 @@ func (a *App) newSyncEventHandler(ctx context.Context, opts SyncOptions, message
 			return true
 		}
 		if opts.standalone && !isMessage {
+			switch evt.(type) {
+			case *events.Connected, *events.OfflineSyncCompleted:
+				// These lifecycle events must still reach the SDK's other
+				// handlers. Delivery acknowledgments belong to the original event.
+				a.recheckScheduled(ctx, opts, messagesStored, nil, nil, limits)
+				return true
+			}
 			// With synchronous acks, primary-device recovery would take the
 			// foreground send lock. Leave the unreadable stanza for sync.
 			if _, unreadable := evt.(*events.UndecryptableMessage); unreadable {
@@ -146,8 +155,22 @@ func (a *App) newSyncEventHandler(ctx context.Context, opts SyncOptions, message
 		}
 
 		switch v := evt.(type) {
+		case scheduledRecheck:
+			if limits != nil {
+				defer limits.stopIfLimited()
+			}
+			return a.recheckScheduled(ctx, opts, messagesStored, enqueueMedia, enqueueWebhookMessage, limits)
+		case *events.ScheduledMessageReveal:
+			lastEvent.Store(nowUTC().UnixNano())
+			return a.receiveScheduled(ctx, opts, nil, v, messagesStored, enqueueMedia, enqueueWebhookMessage, false, limits)
 		case *events.Message:
 			lastEvent.Store(nowUTC().UnixNano())
+			if !v.Info.IsFromMe && scheduledEnvelope(v.Message) {
+				return a.receiveScheduled(ctx, opts, v, nil, messagesStored, enqueueMedia, enqueueWebhookMessage, false, limits)
+			}
+			if handled, ok := a.cancelScheduled(ctx, v); handled {
+				return ok
+			}
 			if !a.handleLiveSyncMessage(ctx, opts, v, messagesStored, enqueueMedia, enqueueWebhookMessage, limits) {
 				return false
 			}
@@ -364,7 +387,7 @@ func (a *App) handleKeepAliveTimeout(opts SyncOptions, evt *events.KeepAliveTime
 
 func syncActivityEvent(evt any) bool {
 	switch evt.(type) {
-	case nil,
+	case nil, scheduledRecheck,
 		*events.KeepAliveTimeout,
 		*events.PairError,
 		*events.LoggedOut,
@@ -783,7 +806,7 @@ func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *ev
 	}
 	a.validateHDParent(ctx, &pm)
 	incrementUnread := a.shouldIncrementLiveUnread(ctx, pm)
-	storeOptions := messageStoreOptions{localOnly: opts.standalone, incrementUnread: incrementUnread, archiveIncoming: incrementUnread && !pm.Edited && !archiveDisabled, archiveObservedMS: observedArchiveMS, archiveSettingObservedMS: observedSettingMS}
+	storeOptions := messageStoreOptions{scheduled: opts.scheduled, localOnly: opts.standalone, incrementUnread: incrementUnread, archiveIncoming: incrementUnread && !pm.Edited && !archiveDisabled, archiveObservedMS: observedArchiveMS, archiveSettingObservedMS: observedSettingMS}
 	stored := false
 	if storeOptions.archiveIncoming {
 		if ticket, queued := a.appStatePersist.reserveAfterPending(); queued {
@@ -994,6 +1017,24 @@ func (a *App) handleHistorySync(ctx context.Context, opts SyncOptions, v *events
 				continue
 			}
 			unwrapped := (&events.Message{RawMessage: m.Message.GetMessage()}).UnwrapRaw()
+			protocol := unwrapped.Message.GetProtocolMessage()
+			if !pm.FromMe && (scheduledEnvelope(unwrapped.Message) || (protocol.GetKey() != nil &&
+				(protocol.GetType() == waE2E.ProtocolMessage_REVOKE || protocol.GetType() == waE2E.ProtocolMessage_MESSAGE_UNSCHEDULE))) {
+				evt, err := a.wa.ParseWebMessage(pm.Chat, m.Message)
+				if err != nil {
+					a.emitStoreFailed(pm.ID, chatID, err)
+					conversationReady = false
+					continue
+				}
+				if scheduledEnvelope(evt.Message) {
+					conversationReady = a.receiveScheduled(ctx, opts, evt, nil, messagesStored, enqueueMedia, nil, true, limits...) && conversationReady
+					continue
+				}
+				if handled, ok := a.cancelScheduled(ctx, evt); handled {
+					conversationReady = conversationReady && ok
+					continue
+				}
+			}
 			if isSecretEdit(unwrapped.Message) {
 				evt, err := a.wa.ParseWebMessage(pm.Chat, m.Message)
 				if err != nil {

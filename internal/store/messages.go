@@ -15,6 +15,7 @@ import (
 var ErrMessageNotTombstoned = errors.New("message is not tombstoned")
 
 type UpsertMessageParams struct {
+	Scheduled                *ScheduledPart
 	ResolvePendingRead       bool
 	IncrementUnread          bool
 	HistoryDiagnostic        string
@@ -149,7 +150,7 @@ func (d *DB) UpsertMessage(p UpsertMessageParams) error {
 		MsgID_2:         strings.TrimSpace(p.MsgID),
 	}
 	markRead := p.marksChatRead()
-	if !p.ArchiveIncoming && !p.IncrementUnread && !p.ResolvePendingRead && !markRead && p.MentionedJIDs == nil && p.ParentMsgID == "" && p.HistoryDiagnostic == "" && !p.Edited {
+	if p.Scheduled == nil && !p.ArchiveIncoming && !p.IncrementUnread && !p.ResolvePendingRead && !markRead && p.MentionedJIDs == nil && p.ParentMsgID == "" && p.HistoryDiagnostic == "" && !p.Edited {
 		return d.q.UpsertMessage(storeCtx(), params)
 	}
 	tx, err := d.sql.Begin()
@@ -224,6 +225,11 @@ func (d *DB) UpsertMessage(p UpsertMessageParams) error {
 	}
 	if p.HistoryDiagnostic != "" {
 		if err := recordMessageDiagnostic(tx, p.ChatJID, p.MsgID, DiagnosticKind(p.HistoryDiagnostic), p.HistoryDiagnostic, true); err != nil {
+			return err
+		}
+	}
+	if p.Scheduled != nil {
+		if err := commitScheduledRelease(tx, *p.Scheduled); err != nil {
 			return err
 		}
 	}
