@@ -87,11 +87,11 @@ func (a *App) DeleteChat(ctx context.Context, jid types.JID, through time.Time) 
 		return ChatDeleted{}, fmt.Errorf("read chat %s for delete: %w", jid, err)
 	}
 	if !r.Known {
-		return ChatDeleted{}, &ChatDeleteRefusal{Code: ChatDeleteNotFound, Reason: fmt.Sprintf("no chat %s is stored", jid)}
+		return ChatDeleted{}, &ChatDeleteRefusal{Code: ChatDeleteNotFound, Reason: fmt.Sprintf("no chat %s is stored; check the JID or number, and sync the chat before deleting it", jid)}
 	}
 	if r.Newer > 0 {
 		return ChatDeleted{}, &ChatDeleteRefusal{Code: ChatDeleteNewerMessages, Reason: fmt.Sprintf(
-			"%d stored message(s) in %s are later than %s, the newest at %s; nothing was deleted",
+			"%d stored message(s) in %s are later than %s, the newest at %s; nothing was deleted, so read them before choosing a later time",
 			r.Newer, jid, through.UTC().Format(time.RFC3339), r.NewestAt.Format(time.RFC3339))}
 	}
 	if target.IsEmpty() {

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,12 +31,15 @@ type fakeDeleteChatCall struct {
 // a refusal or failure set by the test.
 type fakeDeleteChatApp struct {
 	calls   chan fakeDeleteChatCall
+	mu      sync.Mutex // guards the answer, which a test can change between calls
 	deleted app.ChatDeleted
 	err     error
 }
 
 func (f *fakeDeleteChatApp) DeleteChat(_ context.Context, chat types.JID, through time.Time) (app.ChatDeleted, error) {
 	f.calls <- fakeDeleteChatCall{chat: chat, through: through}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.err != nil {
 		return app.ChatDeleted{}, f.err
 	}
@@ -269,19 +273,21 @@ func TestChatsDeleteDelegatesThroughProductionServerWhenStoreLocked(t *testing.T
 		"error": nil,
 	})
 
+	fake.mu.Lock()
 	fake.deleted.StoreWarning = errors.New("connection lost")
+	fake.mu.Unlock()
 	stdout, stderr, err = runPresenceDelegateHelper(t, args)
-	<-fake.calls
 	if err != nil || !strings.Contains(stdout, `"store_warning":"connection lost"`) || !strings.Contains(stderr, "do not retry the delete") {
 		t.Fatalf("accepted delete with a warning: %v stdout=%q stderr=%q", err, stdout, stderr)
 	}
 
+	fake.mu.Lock()
 	fake.err = &app.ChatDeleteRefusal{Code: app.ChatDeleteNewerMessages, Reason: "2 stored message(s) are later"}
+	fake.mu.Unlock()
 	stdout, stderr, err = runPresenceDelegateHelper(t, args)
 	if err == nil {
 		t.Fatalf("refused delete succeeded: stdout=%q", stdout)
 	}
-	<-fake.calls
 	assertJSONLine(t, "stderr", stderr, map[string]any{
 		"success": false, "data": nil, "error": "newer_messages: 2 stored message(s) are later",
 	})
