@@ -1768,8 +1768,7 @@ SET text = ?,
     local_path = NULL,
     downloaded_at = NULL,
     edited = 1,
-    edited_ts = strftime('%s', 'now'),
-    content_ts = max(ts, content_ts)
+    edited_ts = strftime('%s', 'now')
 WHERE chat_jid = ? AND msg_id = ? AND deleted_at IS NULL
 `
 

@@ -146,10 +146,6 @@ func TestChatDeleteRangeCountsALaterEditOfAnEarlierMessage(t *testing.T) {
 	if err := db.UpsertMessage(p); err != nil {
 		t.Fatal(err)
 	}
-	// A store from before v0.27.0 did not keep content_ts.
-	if _, err := db.sql.Exec("UPDATE messages SET content_ts=0"); err != nil {
-		t.Fatal(err)
-	}
 
 	for at, newer := range map[time.Time]int{through: 1, edited: 0} {
 		r, err := db.ChatDeleteRange([]string{chat}, at)
@@ -218,6 +214,10 @@ func TestChatDeleteRangeNamesNoMessageWithoutItsOwnTime(t *testing.T) {
 				t.Fatal(err)
 			}
 			if name == "edited, older row" {
+				// The same edit, delivered again, proves nothing.
+				if err := db.UpsertMessage(row); err != nil {
+					t.Fatal(err)
+				}
 				if _, err := db.sql.Exec("UPDATE messages SET awaiting_original=0"); err != nil {
 					t.Fatal(err)
 				}
@@ -241,9 +241,9 @@ func TestChatDeleteRangeNamesNoMessageWithoutItsOwnTime(t *testing.T) {
 				t.Fatalf("range = %+v last %+v, want the message with its own time", r, r.Last)
 			}
 
-			// Its original arrives, sent within the same second as the event.
+			// Its original arrives, with its own time.
 			row.Text, row.DisplayText, row.Edited, row.Revoked = "meet at 5", "", false, false
-			row.ResolvePendingRead = true
+			row.Timestamp, row.ResolvePendingRead = through.Add(-2*time.Minute), true
 			if err := db.UpsertMessage(row); err != nil {
 				t.Fatal(err)
 			}
@@ -251,7 +251,7 @@ func TestChatDeleteRangeNamesNoMessageWithoutItsOwnTime(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ChatDeleteRange: %v", err)
 			}
-			if r.Newer != 0 || r.Last == nil || r.Last.MsgID != "no-original" {
+			if r.Newer != 0 || r.Last == nil || r.Last.MsgID != "no-original" || !r.Last.Timestamp.Equal(row.Timestamp) {
 				t.Fatalf("range = %+v last %+v, want the message whose original arrived", r, r.Last)
 			}
 		})
