@@ -564,7 +564,7 @@ func (c *Client) FetchAppStateEvents(ctx context.Context, name string, fullSync,
 func (c *Client) GetGroupInfo(ctx context.Context, jid types.JID) (*types.GroupInfo, error) {
 	cli := c.connectedClient()
 	if cli == nil {
-		return nil, fmt.Errorf("not connected")
+		return nil, ErrNotConnected
 	}
 	return cli.GetGroupInfo(ctx, jid)
 }

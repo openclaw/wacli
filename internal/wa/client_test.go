@@ -27,6 +27,16 @@ func TestDisconnectedGroupAndPresenceOperations(t *testing.T) {
 	if _, err := c.GroupInfoSnapshot(t.Context(), types.EmptyJID); !errors.Is(err, ErrNotConnected) {
 		t.Fatalf("snapshot: %v", err)
 	}
+	// Block and leave callers tell "never sent" apart by the sentinel.
+	if _, err := c.GetGroupInfo(t.Context(), types.EmptyJID); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("group info: %v", err)
+	}
+	if err := c.LeaveGroup(t.Context(), types.EmptyJID); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("leave: %v", err)
+	}
+	if _, err := c.UpdateBlocklist(t.Context(), types.EmptyJID, true); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("blocklist: %v", err)
+	}
 }
 
 func TestNewEnablesRetryMessageStore(t *testing.T) {

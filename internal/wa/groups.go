@@ -231,7 +231,7 @@ func (c *Client) JoinGroupWithLink(ctx context.Context, code string) (types.JID,
 func (c *Client) LeaveGroup(ctx context.Context, group types.JID) error {
 	cli := c.connectedClient()
 	if cli == nil {
-		return fmt.Errorf("not connected")
+		return ErrNotConnected
 	}
 	return cli.LeaveGroup(ctx, group)
 }

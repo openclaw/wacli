@@ -184,7 +184,7 @@ func seedLeftAndActiveGroups(t *testing.T, db *DB) {
 		t.Fatalf("UpsertGroup left: %v", err)
 	}
 
-	if err := db.MarkGroupLeft("left@g.us", leftAt); err != nil {
+	if _, err := db.MarkGroupLeft("left@g.us", leftAt); err != nil {
 		t.Fatalf("MarkGroupLeft: %v", err)
 	}
 }
@@ -244,10 +244,10 @@ func TestDeleteLeftGroupsOlderThan(t *testing.T) {
 		t.Fatalf("UpsertGroup recent-left: %v", err)
 	}
 
-	if err := db.MarkGroupLeft("old-left@g.us", oldLeft); err != nil {
+	if _, err := db.MarkGroupLeft("old-left@g.us", oldLeft); err != nil {
 		t.Fatalf("MarkGroupLeft old: %v", err)
 	}
-	if err := db.MarkGroupLeft("recent-left@g.us", recentLeft); err != nil {
+	if _, err := db.MarkGroupLeft("recent-left@g.us", recentLeft); err != nil {
 		t.Fatalf("MarkGroupLeft recent: %v", err)
 	}
 
@@ -295,10 +295,10 @@ func TestListPrunableGroupsHonorsAgeAndIncludeActive(t *testing.T) {
 			t.Fatalf("UpsertGroup %s: %v", tc.jid, err)
 		}
 	}
-	if err := db.MarkGroupLeft("old-left@g.us", oldLeft); err != nil {
+	if _, err := db.MarkGroupLeft("old-left@g.us", oldLeft); err != nil {
 		t.Fatalf("MarkGroupLeft old: %v", err)
 	}
-	if err := db.MarkGroupLeft("recent-left@g.us", recentLeft); err != nil {
+	if _, err := db.MarkGroupLeft("recent-left@g.us", recentLeft); err != nil {
 		t.Fatalf("MarkGroupLeft recent: %v", err)
 	}
 	if err := db.UpsertChat("old-active@g.us", "group", "Old Active", oldActive); err != nil {
