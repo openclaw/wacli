@@ -289,9 +289,16 @@ func TestExecuteDelegatedBlockRefusesMalformedRequests(t *testing.T) {
 // field the caller sees is compared.
 func exchangeRawDelegateLine(t *testing.T, line string, execute sendDelegateExecutor) map[string]any {
 	t.Helper()
-	server, client := net.Pipe()
 	slot := make(chan struct{}, 1)
 	slot <- struct{}{}
+	return exchangeRawDelegateLineIn(t, slot, line, execute)
+}
+
+// exchangeRawDelegateLineIn does so with the given send slot; an empty one is
+// held by another operation.
+func exchangeRawDelegateLineIn(t *testing.T, slot chan struct{}, line string, execute sendDelegateExecutor) map[string]any {
+	t.Helper()
+	server, client := net.Pipe()
 	go handleSendDelegateConn(context.Background(), server, execute, slot, newSendPacer(sendSpacing{}))
 	defer client.Close()
 	_ = client.SetDeadline(time.Now().Add(5 * time.Second))
@@ -383,6 +390,34 @@ func TestBlockSocketContract(t *testing.T) {
 			assertJSONEqual(t, got, tt.want)
 			if calls := client.snapshot(); (len(calls) == 1) != tt.sent {
 				t.Fatalf("calls = %q, want sent=%t", calls, tt.sent)
+			}
+		})
+	}
+}
+
+// A malformed request is refused with its code while another operation holds the
+// send queue, not left to expire there. A valid one still waits its turn.
+func TestAccountChangesAreValidatedBeforeTheyQueue(t *testing.T) {
+	tests := map[string]struct{ line, wantCode string }{
+		"block without confirm": {`"kind":"block","jid":"` + testBlockPN + `","block":true`, delegateInvalidRequest},
+		"block of a name":       {`"kind":"block","jid":"example@lid","block":true,"confirm":true`, delegateInvalidRequest},
+		"block left out":        {`"kind":"block","jid":"` + testBlockPN + `","confirm":true`, delegateInvalidRequest},
+		"leave without confirm": {`"kind":"leave_group","jid":"` + testGroupJID + `"`, delegateInvalidRequest},
+		"leave of a user":       {`"kind":"leave_group","jid":"` + testBlockPN + `","confirm":true`, delegateInvalidRequest},
+		"valid block":           {`"kind":"block","jid":"` + testBlockPN + `","block":true,"confirm":true`, ""},
+		"valid leave":           {`"kind":"leave_group","jid":"` + testGroupJID + `","confirm":true`, ""},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := exchangeRawDelegateLineIn(t, make(chan struct{}, 1), `{"version":1,"timeout_ms":200,`+tt.line+`}`,
+				func(context.Context, sendDelegateRequest) (sendDelegateResponse, error) {
+					t.Error("a request ran while another held the send slot")
+					return sendDelegateResponse{OK: true}, nil
+				})
+			code, _ := got["code"].(string)
+			msg, _ := got["error"].(string)
+			if got["ok"] != false || code != tt.wantCode || (tt.wantCode == "" && !strings.Contains(msg, "in the send queue before dispatch; it was not sent")) {
+				t.Fatalf("answer = %v, want code %q", got, tt.wantCode)
 			}
 		})
 	}

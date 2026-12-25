@@ -85,6 +85,19 @@ func refuseMistypedField(kind string, err error) *delegateRefusal {
 	}
 }
 
+// validateAccountChange refuses a malformed block or leave_group request; other
+// kinds pass. It runs before the request queues, so that the refusal does not
+// wait, or expire, behind other operations.
+func validateAccountChange(req sendDelegateRequest) (err error) {
+	switch req.Kind {
+	case blockKind:
+		_, _, err = parseBlockRequest(req)
+	case leaveGroupKind:
+		_, err = parseLeaveRequest(req)
+	}
+	return err
+}
+
 // requireDelegateConfirm refuses an account-changing request that does not
 // carry confirm: true, the delegated form of the command's --confirm.
 func requireDelegateConfirm(req sendDelegateRequest, command string) error {

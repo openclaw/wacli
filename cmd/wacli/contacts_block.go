@@ -130,25 +130,33 @@ func writeBlockResult(flags *rootFlags, result blockResult) error {
 }
 
 // executeDelegatedBlock runs `contacts block` (block true) or `contacts
-// unblock` on the follow process. It refuses a request without confirm: true
-// and validates the rest like the command does. It is a wire request like a
-// send, so it takes a send slot and is paced.
+// unblock` on the follow process. It is a wire request like a send, so it takes
+// a send slot and is paced.
 func executeDelegatedBlock(ctx context.Context, client blockClient, req sendDelegateRequest) (sendDelegateResponse, error) {
+	jid, block, err := parseBlockRequest(req)
+	if err != nil {
+		return sendDelegateResponse{}, err
+	}
+	return blockUser(ctx, client, jid, block)
+}
+
+// parseBlockRequest refuses a request without confirm: true and validates the
+// rest like the command does.
+func parseBlockRequest(req sendDelegateRequest) (jid types.JID, block bool, err error) {
 	command := "contacts block"
 	if req.Block != nil && !*req.Block {
 		command = "contacts unblock"
 	}
 	if err := requireDelegateConfirm(req, command); err != nil {
-		return sendDelegateResponse{}, err
+		return types.JID{}, false, err
 	}
-	jid, err := parseBlockTarget(req.JID)
-	if err != nil {
-		return sendDelegateResponse{}, err
+	if jid, err = parseBlockTarget(req.JID); err != nil {
+		return types.JID{}, false, err
 	}
 	if req.Block == nil {
-		return sendDelegateResponse{}, refuseDelegated(delegateInvalidRequest, "block must be true or false")
+		return types.JID{}, false, refuseDelegated(delegateInvalidRequest, "block must be true or false")
 	}
-	return blockUser(ctx, client, jid, *req.Block)
+	return jid, *req.Block, nil
 }
 
 // blockUser blocks (want true) or unblocks jid and answers the state the

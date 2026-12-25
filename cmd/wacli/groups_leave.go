@@ -36,7 +36,7 @@ type leaveGroupClient interface {
 
 type leaveGroupStore interface {
 	// held is false when the store has no such group to mark.
-	MarkGroupLeft(jid string, leftAt time.Time) (held bool, err error)
+	MarkGroupLeft(jid types.JID, leftAt time.Time) (held bool, err error)
 }
 
 func newGroupsLeaveCmd(flags *rootFlags) *cobra.Command {
@@ -102,7 +102,7 @@ func runGroupsLeave(flags *rootFlags, gjid types.JID) error {
 	if err := connectAuthenticated(ctx, a); err != nil {
 		return err
 	}
-	resp, err := leaveGroup(ctx, a.WA(), a.DB(), gjid)
+	resp, err := leaveGroup(ctx, a.WA(), a, gjid)
 	if err != nil {
 		return err
 	}
@@ -124,19 +124,23 @@ func warnLeaveStoreFailure(msg string) {
 	}
 }
 
-// executeDelegatedLeaveGroup runs `groups leave` on the follow process. It
-// refuses a request without confirm: true and validates the rest like the
-// command does. Like the other group operations it takes a send slot and is
-// paced (#551).
+// executeDelegatedLeaveGroup runs `groups leave` on the follow process. Like the
+// other group operations it takes a send slot and is paced (#551).
 func executeDelegatedLeaveGroup(ctx context.Context, client leaveGroupClient, db leaveGroupStore, req sendDelegateRequest) (sendDelegateResponse, error) {
-	if err := requireDelegateConfirm(req, "groups leave"); err != nil {
-		return sendDelegateResponse{}, err
-	}
-	gjid, err := parseLeaveTarget(req.JID)
+	gjid, err := parseLeaveRequest(req)
 	if err != nil {
 		return sendDelegateResponse{}, err
 	}
 	return leaveGroup(ctx, client, db, gjid)
+}
+
+// parseLeaveRequest refuses a request without confirm: true and validates the
+// rest like the command does.
+func parseLeaveRequest(req sendDelegateRequest) (types.JID, error) {
+	if err := requireDelegateConfirm(req, "groups leave"); err != nil {
+		return types.JID{}, err
+	}
+	return parseLeaveTarget(req.JID)
 }
 
 // parseLeaveTarget takes a group JID only.
@@ -172,7 +176,7 @@ func leaveGroup(ctx context.Context, client leaveGroupClient, db leaveGroupStore
 		}
 	}
 	resp := sendDelegateResponse{OK: true, Code: leaveGroupLeft, JID: gjid.String()}
-	held, err := db.MarkGroupLeft(gjid.String(), time.Now().UTC())
+	held, err := db.MarkGroupLeft(gjid, time.Now().UTC())
 	if err == nil && !held {
 		err = errors.New("the store does not hold this group")
 	}

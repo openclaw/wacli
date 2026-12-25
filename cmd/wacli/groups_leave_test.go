@@ -5,14 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/openclaw/wacli/internal/app"
 	"github.com/openclaw/wacli/internal/out"
-	"github.com/openclaw/wacli/internal/store"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
 )
@@ -79,13 +78,13 @@ type fakeLeaveStore struct {
 	err  error
 }
 
-func (s *fakeLeaveStore) MarkGroupLeft(jid string, _ time.Time) (bool, error) {
+func (s *fakeLeaveStore) MarkGroupLeft(jid types.JID, _ time.Time) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.err != nil {
 		return false, s.err
 	}
-	s.left = append(s.left, jid)
+	s.left = append(s.left, jid.String())
 	return true, nil
 }
 
@@ -242,21 +241,21 @@ func TestLeaveGroupTellsWhenTheStoreDoesNotHoldTheGroup(t *testing.T) {
 	}
 	for path, leave := range paths {
 		t.Run(path, func(t *testing.T) {
-			db, err := store.Open(filepath.Join(t.TempDir(), "wacli.db"))
+			a, err := app.New(app.Options{StoreDir: t.TempDir()})
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer db.Close()
-			if got := leave(t, db); got != warning {
+			defer a.Close()
+			if got := leave(t, a); got != warning {
 				t.Fatalf("store warning = %q, want %q", got, warning)
 			}
-			if err := db.UpsertGroup(testGroupJID, "Group", "", time.Now()); err != nil {
+			if err := a.DB().UpsertGroup(testGroupJID, "Group", "", time.Now()); err != nil {
 				t.Fatal(err)
 			}
-			if got := leave(t, db); got != "" {
+			if got := leave(t, a); got != "" {
 				t.Fatalf("store warning for a group the store holds = %q", got)
 			}
-			if n, err := db.CountLeftGroups(); err != nil || n != 1 {
+			if n, err := a.DB().CountLeftGroups(); err != nil || n != 1 {
 				t.Fatalf("groups marked left = %d, %v", n, err)
 			}
 		})
