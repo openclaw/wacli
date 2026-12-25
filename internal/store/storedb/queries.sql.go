@@ -1139,7 +1139,7 @@ func (q *Queries) ListTags(ctx context.Context, jid string) ([]string, error) {
 	return items, nil
 }
 
-const markGroupLeft = `-- name: MarkGroupLeft :exec
+const markGroupLeft = `-- name: MarkGroupLeft :execrows
 UPDATE groups SET left_at = ?, updated_at = ? WHERE jid = ?
 `
 
@@ -1149,9 +1149,12 @@ type MarkGroupLeftParams struct {
 	Jid       string
 }
 
-func (q *Queries) MarkGroupLeft(ctx context.Context, arg MarkGroupLeftParams) error {
-	_, err := q.db.ExecContext(ctx, markGroupLeft, arg.LeftAt, arg.UpdatedAt, arg.Jid)
-	return err
+func (q *Queries) MarkGroupLeft(ctx context.Context, arg MarkGroupLeftParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markGroupLeft, arg.LeftAt, arg.UpdatedAt, arg.Jid)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const markMediaDownloaded = `-- name: MarkMediaDownloaded :exec

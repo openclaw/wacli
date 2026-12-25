@@ -5,14 +5,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/openclaw/wacli/internal/out"
+	"github.com/openclaw/wacli/internal/store"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
+)
+
+const (
+	testOwnPN  = "15550000099@s.whatsapp.net"
+	testOwnLID = "100000000000099@lid"
 )
 
 type fakeLeaveClient struct {
@@ -23,13 +30,26 @@ type fakeLeaveClient struct {
 	leaveErr error
 	// waitInfo makes the group lookup wait for the caller's deadline.
 	waitInfo bool
+	// again answers a lookup after the leave went out; nil answers like the first.
+	again func(context.Context) (*types.GroupInfo, error)
+}
+
+func (f *fakeLeaveClient) LinkedJID() string { return testOwnPN }
+func (f *fakeLeaveClient) LinkedLID() string { return testOwnLID }
+
+func groupOf(members ...types.GroupParticipant) *types.GroupInfo {
+	return &types.GroupInfo{JID: mustJID(testGroupJID), Participants: members}
 }
 
 // GroupInfoSnapshot is the lookup that leaves the running sync's send roster alone.
 func (f *fakeLeaveClient) GroupInfoSnapshot(ctx context.Context, jid types.JID) (*types.GroupInfo, error) {
 	f.mu.Lock()
 	f.lookups = append(f.lookups, jid.String())
+	left := len(f.leaves) > 0
 	f.mu.Unlock()
+	if left && f.again != nil {
+		return f.again(ctx)
+	}
 	if f.waitInfo {
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -37,7 +57,7 @@ func (f *fakeLeaveClient) GroupInfoSnapshot(ctx context.Context, jid types.JID) 
 	if f.infoErr != nil {
 		return nil, f.infoErr
 	}
-	return &types.GroupInfo{JID: jid}, nil
+	return groupOf(types.GroupParticipant{JID: mustJID(testOwnLID), LID: mustJID(testOwnLID), PhoneNumber: mustJID(testOwnPN)}), nil
 }
 
 func (f *fakeLeaveClient) LeaveGroup(_ context.Context, jid types.JID) error {
@@ -59,14 +79,14 @@ type fakeLeaveStore struct {
 	err  error
 }
 
-func (s *fakeLeaveStore) MarkGroupLeft(jid string, _ time.Time) error {
+func (s *fakeLeaveStore) MarkGroupLeft(jid string, _ time.Time) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.err != nil {
-		return s.err
+		return false, s.err
 	}
 	s.left = append(s.left, jid)
-	return nil
+	return true, nil
 }
 
 func (s *fakeLeaveStore) snapshot() []string {
@@ -130,6 +150,114 @@ func TestLeaveGroupFailuresNeverLeaveBlindly(t *testing.T) {
 			}
 			if left := store.snapshot(); len(left) != 0 {
 				t.Fatalf("a failed leave was marked left: %q", left)
+			}
+		})
+	}
+}
+
+// whatsmeow replays a request whose connection dropped, so a 4xx can answer the
+// replay of a leave that went through. Only a fresh lookup tells the two apart.
+func TestLeaveGroupLooksAgainAfterARefusal(t *testing.T) {
+	const (
+		unchanged = "WhatsApp refused it, so nothing changed"
+		unknown   = "may still have gone through"
+	)
+	answer := func(info *types.GroupInfo, err error) func(context.Context) (*types.GroupInfo, error) {
+		return func(context.Context) (*types.GroupInfo, error) { return info, err }
+	}
+	other := types.GroupParticipant{JID: mustJID(testBlockLID), LID: mustJID(testBlockLID), PhoneNumber: mustJID(testBlockPN)}
+	tests := []struct {
+		name  string
+		again func(context.Context) (*types.GroupInfo, error)
+		// want is what the error says; empty wants the group left.
+		want string
+	}{
+		{name: "still in, listed by LID", again: answer(groupOf(other, types.GroupParticipant{JID: mustJID(testOwnLID)}), nil), want: unchanged},
+		{name: "still in, listed by number", again: answer(groupOf(other, types.GroupParticipant{JID: mustJID(testOwnPN)}), nil), want: unchanged},
+		{name: "already out", again: answer(nil, whatsmeow.ErrIQForbidden)},
+		{name: "already out, and the group is gone", again: answer(nil, whatsmeow.ErrIQNotFound)},
+		{name: "lookup failed", again: answer(nil, errors.New("socket closed")), want: unknown},
+		{name: "lookup rate limited", again: answer(nil, whatsmeow.ErrIQRateOverLimit), want: unknown},
+		{name: "lookup at the deadline", again: func(ctx context.Context) (*types.GroupInfo, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}, want: unknown},
+		{name: "lookup does not list the account", again: answer(groupOf(other), nil), want: unknown},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client, db := &fakeLeaveClient{leaveErr: whatsmeow.ErrIQForbidden, again: tt.again}, &fakeLeaveStore{}
+			got := exchangeRawDelegateLine(t, `{"version":1,"kind":"leave_group","jid":"`+testGroupJID+`","confirm":true,"timeout_ms":300}`,
+				func(ctx context.Context, req sendDelegateRequest) (sendDelegateResponse, error) {
+					return executeDelegatedLeaveGroup(ctx, client, db, req)
+				})
+			if lookups, leaves := client.snapshot(); len(lookups) != 2 || len(leaves) != 1 {
+				t.Fatalf("lookups = %q, leaves = %q, want one leave between two lookups", lookups, leaves)
+			}
+			marked := db.snapshot()
+			if tt.want == "" {
+				assertJSONEqual(t, got, `{"ok":true,"code":"left","jid":"`+testGroupJID+`"}`)
+				if len(marked) != 1 || marked[0] != testGroupJID {
+					t.Fatalf("marked left = %q", marked)
+				}
+				return
+			}
+			msg, _ := got["error"].(string)
+			if got["ok"] != false || got["code"] != nil || !strings.Contains(msg, tt.want) {
+				t.Fatalf("answer = %v, want it to say %q", got, tt.want)
+			}
+			if strings.Contains(msg, unchanged) == strings.Contains(msg, unknown) {
+				t.Fatalf("answer = %q, want one fate only", msg)
+			}
+			if len(marked) != 0 {
+				t.Fatalf("a leave not known to have happened was marked left: %q", marked)
+			}
+		})
+	}
+}
+
+// The store may never have imported the group: the leave succeeds, and the
+// answer says that no local marker was written.
+func TestLeaveGroupTellsWhenTheStoreDoesNotHoldTheGroup(t *testing.T) {
+	const warning = "left " + testGroupJID + ", but could not record it in the local store: the store does not hold this group"
+	paths := map[string]func(*testing.T, leaveGroupStore) (warning string){
+		"direct": func(t *testing.T, db leaveGroupStore) string {
+			resp, err := leaveGroup(context.Background(), &fakeLeaveClient{}, db, mustJID(testGroupJID))
+			if err != nil || !resp.OK || resp.Code != leaveGroupLeft {
+				t.Fatalf("resp = %+v, err = %v", resp, err)
+			}
+			return resp.StoreWarning
+		},
+		"delegated": func(t *testing.T, db leaveGroupStore) string {
+			got := exchangeRawDelegateLine(t, `{"version":1,"kind":"leave_group","jid":"`+testGroupJID+`","confirm":true}`,
+				func(ctx context.Context, req sendDelegateRequest) (sendDelegateResponse, error) {
+					return executeDelegatedLeaveGroup(ctx, &fakeLeaveClient{}, db, req)
+				})
+			if got["ok"] != true || got["code"] != leaveGroupLeft {
+				t.Fatalf("answer = %v", got)
+			}
+			storeWarning, _ := got["store_warning"].(string)
+			return storeWarning
+		},
+	}
+	for path, leave := range paths {
+		t.Run(path, func(t *testing.T) {
+			db, err := store.Open(filepath.Join(t.TempDir(), "wacli.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if got := leave(t, db); got != warning {
+				t.Fatalf("store warning = %q, want %q", got, warning)
+			}
+			if err := db.UpsertGroup(testGroupJID, "Group", "", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if got := leave(t, db); got != "" {
+				t.Fatalf("store warning for a group the store holds = %q", got)
+			}
+			if n, err := db.CountLeftGroups(); err != nil || n != 1 {
+				t.Fatalf("groups marked left = %d, %v", n, err)
 			}
 		})
 	}

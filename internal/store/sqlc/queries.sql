@@ -152,7 +152,7 @@ ON CONFLICT(jid) DO UPDATE SET
     left_at=NULL,
     updated_at=excluded.updated_at;
 
--- name: MarkGroupLeft :exec
+-- name: MarkGroupLeft :execrows
 UPDATE groups SET left_at = ?, updated_at = ? WHERE jid = ?;
 
 -- name: ListJoinedGroupJIDs :many

@@ -28,12 +28,15 @@ const (
 // leaveGroupClient is the part of the WhatsApp client a leave uses, on the
 // direct path and inside a running sync.
 type leaveGroupClient interface {
+	LinkedJID() string
+	LinkedLID() string
 	GroupInfoSnapshot(context.Context, types.JID) (*types.GroupInfo, error)
 	LeaveGroup(context.Context, types.JID) error
 }
 
 type leaveGroupStore interface {
-	MarkGroupLeft(jid string, leftAt time.Time) error
+	// held is false when the store has no such group to mark.
+	MarkGroupLeft(jid string, leftAt time.Time) (held bool, err error)
 }
 
 func newGroupsLeaveCmd(flags *rootFlags) *cobra.Command {
@@ -164,11 +167,60 @@ func leaveGroup(ctx context.Context, client leaveGroupClient, db leaveGroupStore
 		return sendDelegateResponse{}, withFate(fmt.Errorf("leave %s: looking up the group failed, so it was not left: %w", gjid, err))
 	}
 	if err := client.LeaveGroup(ctx, gjid); err != nil {
-		return sendDelegateResponse{}, explainWireFailure("leave "+gjid.String(), err)
+		if err = settleFailedLeave(ctx, client, gjid, err); err != nil {
+			return sendDelegateResponse{}, err
+		}
 	}
 	resp := sendDelegateResponse{OK: true, Code: leaveGroupLeft, JID: gjid.String()}
-	if err := db.MarkGroupLeft(gjid.String(), time.Now().UTC()); err != nil {
+	held, err := db.MarkGroupLeft(gjid.String(), time.Now().UTC())
+	if err == nil && !held {
+		err = errors.New("the store does not hold this group")
+	}
+	if err != nil {
 		resp.StoreWarning = fmt.Sprintf("left %s, but could not record it in the local store: %v", gjid, err)
 	}
 	return resp, nil
+}
+
+// settleFailedLeave finds out what became of a leave that failed with leaveErr;
+// nil means the group was left. A 4xx may refuse whatsmeow's second attempt at a
+// leave whose first went through before the connection dropped, so the group is
+// looked up again.
+func settleFailedLeave(ctx context.Context, client leaveGroupClient, gjid types.JID, leaveErr error) error {
+	action := "leave " + gjid.String()
+	if !isWireRefusal(leaveErr) {
+		return explainWireFailure(action, leaveErr)
+	}
+	member, err := inGroup(ctx, client, gjid)
+	switch {
+	case err != nil:
+		return withFate(fmt.Errorf("%s: WhatsApp refused it, but an earlier attempt may still have gone through, and looking up the group again did not tell (%w); check before retrying: %w", action, err, leaveErr))
+	case member:
+		return explainWireRefusal(action, leaveErr)
+	}
+	return nil
+}
+
+// inGroup asks WhatsApp whether this account is in the group. A member list
+// without the account is no answer: WhatsApp may show only a part of it.
+func inGroup(ctx context.Context, client leaveGroupClient, gjid types.JID) (bool, error) {
+	info, err := client.GroupInfoSnapshot(ctx, gjid)
+	if errors.Is(err, whatsmeow.ErrIQNotFound) || errors.Is(err, whatsmeow.ErrIQForbidden) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, own := range []string{client.LinkedJID(), client.LinkedLID()} {
+		self, err := types.ParseJID(own)
+		if err != nil {
+			return false, fmt.Errorf("reading this account's own JID: %w", err)
+		}
+		for _, member := range info.Participants {
+			if sameUser(member.JID, self) || sameUser(member.LID, self) || sameUser(member.PhoneNumber, self) {
+				return true, nil
+			}
+		}
+	}
+	return false, errors.New("its member list does not show this account")
 }

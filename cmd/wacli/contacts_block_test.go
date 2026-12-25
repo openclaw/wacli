@@ -39,6 +39,9 @@ type fakeBlockClient struct {
 }
 
 func (f *fakeBlockClient) GetUserInfo(ctx context.Context, _ []types.JID) (map[types.JID]types.UserInfo, error) {
+	if f.lookup == nil {
+		return nil, errors.New("unexpected LID lookup")
+	}
 	return f.lookup(ctx)
 }
 
@@ -134,9 +137,10 @@ func TestBlockUserWordsFailuresByWhatIsKnown(t *testing.T) {
 		wantWords   string
 	}{
 		{name: "not connected", err: wa.ErrNotConnected, wantWords: "so nothing was sent"},
-		{name: "refused", err: whatsmeow.ErrIQNotAuthorized, wantWords: "WhatsApp refused it, so nothing changed"},
-		// whatsmeow answers these three after the request went out: a reconnect cut
-		// its retry short, the reply was no iq result, WhatsApp failed over it.
+		// whatsmeow answers these four after the request went out, or may have: a 4xx
+		// can answer its replay after a reconnect, a reconnect cut the replay short,
+		// the reply was no iq result, WhatsApp failed over it.
+		{name: "refused", err: whatsmeow.ErrIQNotAuthorized, wantWords: "may still have gone through"},
 		{name: "connection lost over the retry", err: whatsmeow.ErrNotConnected, wantWords: "may still have gone through"},
 		{name: "unexpected reply", err: &whatsmeow.IQError{RawNode: &waBinary.Node{Tag: "ack"}}, wantWords: "may still have gone through"},
 		{name: "server error", err: whatsmeow.ErrIQInternalServerError, wantWords: "may still have gone through"},
@@ -261,6 +265,9 @@ func TestExecuteDelegatedBlockRefusesMalformedRequests(t *testing.T) {
 		"padded jid":      confirmedBlockRequest(" "+testBlockPN, true),
 		"no block":        {Version: sendDelegateVersion, Kind: blockKind, JID: testBlockPN, Confirm: new(true)},
 		"more than a jid": confirmedBlockRequest(testBlockPN+"@invalid", true),
+		"a name as LID":   confirmedBlockRequest("example@lid", true),
+		"a name as phone": confirmedBlockRequest("example@s.whatsapp.net", false),
+		"a plus sign":     confirmedBlockRequest("+"+testBlockPN, true),
 	}
 	for name, req := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -354,6 +361,11 @@ func TestBlockSocketContract(t *testing.T) {
 			name: "jid a number",
 			line: `{"version":1,"kind":"block","jid":15550000001,"block":true,"confirm":true}`,
 			want: `{"ok":false,"code":"invalid_request","error":"invalid_request: jid must be a JSON string, not a number"}`,
+		},
+		{
+			name: "jid with a name",
+			line: `{"version":1,"kind":"block","jid":"example@lid","block":true,"confirm":true}`,
+			want: `{"ok":false,"code":"invalid_request","error":"invalid_request: jid must be a user's JID, such as 15551234567@s.whatsapp.net or its @lid form, got \"example@lid\""}`,
 		},
 		{
 			// Not a decoding failure with no code (#629's review).
@@ -493,6 +505,27 @@ func TestContactsBlockDelegatedRefusalFailsTheCommand(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(stderr, "not_applied: block "+testBlockPN) {
 		t.Fatalf("want the not_applied failure, got %v stdout=%q stderr=%q", err, stdout, stderr)
+	}
+}
+
+// A JID that cannot be a user's is refused before the store is opened or the
+// running sync is asked.
+func TestContactsBlockRefusesANameAsJID(t *testing.T) {
+	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
+	seen := make(chan sendDelegateRequest, 2)
+	storeDir := startLockedGroupDelegate(t, blockDelegateExecutor(&fakeBlockClient{}, nil, nil, seen))
+	for _, verb := range []string{"block", "unblock"} {
+		stdout, stderr, err := runPresenceDelegateHelper(t, []string{
+			"--store", storeDir, "--timeout", "2s", "contacts", verb, "--jid", "example@lid", "--confirm",
+		})
+		if err == nil || !strings.Contains(stderr, "invalid_request: jid must be a user's JID") {
+			t.Fatalf("%s: want the invalid_request refusal, got %v stdout=%q stderr=%q", verb, err, stdout, stderr)
+		}
+	}
+	select {
+	case req := <-seen:
+		t.Fatalf("a malformed JID reached the running sync as %q %q", req.Kind, req.JID)
+	default:
 	}
 }
 

@@ -44,22 +44,31 @@ func (e *fateError) Unwrap() error { return e.err }
 func withFate(err error) error { return &fateError{err: err} }
 
 // explainWireFailure words a failed WhatsApp request by what is known of its
-// fate: never sent, refused by WhatsApp, or unknown. Only the first two say
-// that nothing changed. whatsmeow's own ErrNotConnected is unknown: it can end
-// the retry of a request that went out before the connection dropped. So is an
-// IQError without a 4xx code: an unexpected reply, or a failure on WhatsApp's side.
+// fate: never sent, or unknown. Only the first says that nothing changed.
+// whatsmeow sends a request again after a dropped connection, so what comes back
+// need not be about the first attempt: its own ErrNotConnected can end that
+// retry, and a 4xx can refuse it after the first attempt went through.
 func explainWireFailure(action string, err error) error {
-	var iqErr *whatsmeow.IQError
 	switch {
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return withFate(fmt.Errorf("%s: no answer before the deadline, so it may still have gone through; check before retrying: %w", action, err))
 	case errors.Is(err, wa.ErrNotConnected):
 		return withFate(fmt.Errorf("%s: not connected to WhatsApp, so nothing was sent; retry once connected: %w", action, err))
-	case errors.As(err, &iqErr) && iqErr.Code >= 400 && iqErr.Code < 500:
-		return withFate(fmt.Errorf("%s: WhatsApp refused it, so nothing changed: %w", action, err))
 	default:
 		return withFate(fmt.Errorf("%s failed and may still have gone through; check before retrying: %w", action, err))
 	}
+}
+
+// isWireRefusal says whether WhatsApp answered a request with a 4xx.
+func isWireRefusal(err error) bool {
+	var iqErr *whatsmeow.IQError
+	return errors.As(err, &iqErr) && iqErr.Code >= 400 && iqErr.Code < 500
+}
+
+// explainWireRefusal words a 4xx once a fresh look showed that no earlier
+// attempt went through either.
+func explainWireRefusal(action string, err error) error {
+	return withFate(fmt.Errorf("%s: WhatsApp refused it, so nothing changed: %w", action, err))
 }
 
 // refuseMistypedField refuses a request whose field has the wrong JSON type, for

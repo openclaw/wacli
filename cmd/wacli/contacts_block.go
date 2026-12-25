@@ -217,7 +217,7 @@ func parseBlockTarget(raw string) (types.JID, error) {
 		return types.JID{}, refuseDelegated(delegateInvalidRequest, "jid is required")
 	}
 	jid, err := types.ParseJID(raw)
-	if err != nil || raw != strings.TrimSpace(raw) || strings.Count(raw, "@") != 1 || jid.User == "" ||
+	if err != nil || raw != strings.TrimSpace(raw) || strings.Count(raw, "@") != 1 || !hasNumericUser(jid) ||
 		(jid.Server != types.DefaultUserServer && jid.Server != types.HiddenUserServer) {
 		return types.JID{}, refuseDelegated(delegateInvalidRequest, "jid must be a user's JID, such as 15551234567@s.whatsapp.net or its @lid form, got %q", raw)
 	}
