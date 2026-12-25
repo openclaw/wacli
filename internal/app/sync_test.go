@@ -2874,6 +2874,38 @@ func TestStoreParsedStatusMessageUsesSeparateStatusTable(t *testing.T) {
 	}
 }
 
+func TestReceivedTextStatusKeepsBackgroundAndFont(t *testing.T) {
+	poster := types.NewJID("15551234567", types.DefaultUserServer)
+	for _, tc := range []struct {
+		name       string
+		text       *waProto.ExtendedTextMessage
+		background string
+		font       int32
+	}{
+		{"both", &waProto.ExtendedTextMessage{BackgroundArgb: proto.Uint32(0xFF7ACBA5), Font: waProto.ExtendedTextMessage_SYSTEM_BOLD.Enum()}, "#FF7ACBA5", 6},
+		{"zero background", &waProto.ExtendedTextMessage{BackgroundArgb: proto.Uint32(0)}, "#00000000", 0},
+		{"font only", &waProto.ExtendedTextMessage{Font: waProto.ExtendedTextMessage_SYSTEM_BOLD.Enum()}, "", 6},
+		{"neither", &waProto.ExtendedTextMessage{}, "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestApp(t)
+			a.wa = newFakeWA()
+			tc.text.Text = proto.String("two for one")
+			evt := liveMessage(types.StatusBroadcastJID, "status", false, ownReadBase, &waProto.Message{ExtendedTextMessage: tc.text})
+			evt.Info.Sender = poster
+			feedLive(t, a, evt)
+
+			status, err := a.db.GetStatusMessage("status")
+			if err != nil {
+				t.Fatalf("GetStatusMessage: %v", err)
+			}
+			if status.Text != "two for one" || status.BackgroundColor != tc.background || status.Font != tc.font {
+				t.Fatalf("stored text %q, background %q, font %d; want background %q, font %d", status.Text, status.BackgroundColor, status.Font, tc.background, tc.font)
+			}
+		})
+	}
+}
+
 func TestStoreParsedMessageNormalizesDefaultUserADJIDs(t *testing.T) {
 	a := newTestApp(t)
 	f := newFakeWA()
