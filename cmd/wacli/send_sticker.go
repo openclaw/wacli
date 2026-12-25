@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/openclaw/wacli/internal/store"
@@ -68,13 +69,21 @@ func sendSticker(ctx context.Context, a sendApp, to types.JID, filePath string, 
 
 	now := time.Now().UTC()
 	name := filepath.Base(filePath)
-	chatName := a.WA().ResolveChatName(ctx, to, "")
+	// Keep the wire destination. History has one chat per person.
+	chat := canonicalOutboundChat(ctx, a.WA(), to)
+	chatName := a.WA().ResolveChatName(ctx, chat, "")
+	if chatName == chat.String() {
+		// Nothing names the recipient now. Keep the name stored earlier.
+		if stored, err := a.DB().GetChat(chatName); err == nil && strings.TrimSpace(stored.Name) != "" {
+			chatName = stored.Name
+		}
+	}
 	var storeErr error
-	if err := a.DB().UpsertChat(to.String(), chatKindFromJID(to), chatName, now); err != nil {
+	if err := a.DB().UpsertChat(chat.String(), chatKindFromJID(chat), chatName, now); err != nil {
 		storeErr = fmt.Errorf("chat update: %w", err)
 	}
 	if err := a.DB().UpsertMessage(store.UpsertMessageParams{
-		ChatJID:         to.String(),
+		ChatJID:         chat.String(),
 		ChatName:        chatName,
 		MsgID:           id,
 		SenderJID:       "",
