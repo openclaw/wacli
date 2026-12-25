@@ -604,21 +604,23 @@ func (a *App) storeParsedMessage(ctx context.Context, pm wa.ParsedMessage, optio
 	}
 	if pm.Chat == types.StatusBroadcastJID {
 		return db.UpsertStatusMessage(store.UpsertStatusMessageParams{
-			MsgID:         pm.ID,
-			Timestamp:     pm.Timestamp,
-			FromMe:        pm.FromMe,
-			SenderJID:     senderJID,
-			SenderName:    senderName,
-			Text:          pm.Text,
-			MediaType:     mediaType,
-			MediaCaption:  caption,
-			Filename:      filename,
-			MimeType:      mimeType,
-			DirectPath:    directPath,
-			MediaKey:      mediaKey,
-			FileSHA256:    fileSha,
-			FileEncSHA256: fileEncSha,
-			FileLength:    fileLen,
+			MsgID:           pm.ID,
+			Timestamp:       pm.Timestamp,
+			FromMe:          pm.FromMe,
+			SenderJID:       senderJID,
+			SenderName:      senderName,
+			Text:            pm.Text,
+			MediaType:       mediaType,
+			MediaCaption:    caption,
+			Filename:        filename,
+			MimeType:        mimeType,
+			DirectPath:      directPath,
+			MediaKey:        mediaKey,
+			FileSHA256:      fileSha,
+			FileEncSHA256:   fileEncSha,
+			FileLength:      fileLen,
+			BackgroundColor: pm.StatusBackground,
+			Font:            pm.StatusFont,
 		})
 	}
 
