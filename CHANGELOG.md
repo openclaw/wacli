@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Sync: text statuses you receive keep their background color and font in `status_messages`. Thanks @nicolasbiondic (#711).
+
 ## 0.31.0 - 2026-12-23
 
 **Highlights:** Messages others schedule now appear at the set time instead of staying empty, even after a restart. Security fixes tighten Windows store permissions and escape control characters in text output.
