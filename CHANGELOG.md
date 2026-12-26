@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Sends to someone wacli already knows no longer ask WhatsApp for their user info, which it sometimes refused with a `429: rate-overlimit` warning. Restart `sync --follow` after updating. Thanks @nicolasbiondic.
+
 ## 0.31.0 - 2026-12-23
 
 **Highlights:** Messages others schedule now appear at the set time instead of staying empty, even after a restart. Security fixes tighten Windows store permissions and escape control characters in text output.

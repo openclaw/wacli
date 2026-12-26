@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -173,6 +174,7 @@ func TestWarnRapidSendIfNeededSkipsOldOrInvalidMarker(t *testing.T) {
 }
 
 type mockUserInfoClient struct {
+	storedLIDs   map[types.JID]types.JID
 	getUserInfo  func(ctx context.Context, jids []types.JID) (map[types.JID]types.UserInfo, error)
 	isOnWhatsApp func(ctx context.Context, phones []string) ([]types.IsOnWhatsAppResponse, error)
 }
@@ -182,6 +184,13 @@ func (m *mockUserInfoClient) GetUserInfo(ctx context.Context, jids []types.JID) 
 		return nil, nil
 	}
 	return m.getUserInfo(ctx, jids)
+}
+
+func (m *mockUserInfoClient) CachedPNToLID(_ context.Context, jid types.JID) types.JID {
+	if lid, ok := m.storedLIDs[jid]; ok {
+		return lid
+	}
+	return jid
 }
 
 func (m *mockUserInfoClient) IsOnWhatsApp(ctx context.Context, phones []string) ([]types.IsOnWhatsAppResponse, error) {
@@ -271,6 +280,43 @@ func TestWarmupRecipientCanonicalizesRegisteredPhone(t *testing.T) {
 	}
 	if stderr.Len() != 0 {
 		t.Fatalf("unexpected stderr: %q", stderr.String())
+	}
+}
+
+func TestWarmupRecipientRequestsUserInfoOnlyForNewRecipient(t *testing.T) {
+	pn := types.NewJID("15551234567", types.DefaultUserServer)
+	lid := types.NewJID("999123456789", types.HiddenUserServer)
+	previousOwner := types.NewJID("999000000000", types.HiddenUserServer)
+	for _, tc := range []struct {
+		name                    string
+		input, stored           types.JID
+		registrations, userInfo int
+	}{
+		{"new number", pn, pn, 1, 1},
+		{"number with a stored LID", pn, lid, 1, 0},
+		{"number with a new owner", pn, previousOwner, 1, 1},
+		{"LID", lid, pn, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var registrations, userInfo int
+			storedLIDs := map[types.JID]types.JID{pn: tc.stored}
+			mock := &mockUserInfoClient{
+				storedLIDs: storedLIDs,
+				isOnWhatsApp: func(context.Context, []string) ([]types.IsOnWhatsAppResponse, error) {
+					registrations++
+					storedLIDs[pn] = lid // whatsmeow stores the LID it finds.
+					return []types.IsOnWhatsAppResponse{{JID: lid, PhoneNumber: pn, IsIn: true}}, nil
+				},
+				getUserInfo: func(context.Context, []types.JID) (map[types.JID]types.UserInfo, error) {
+					userInfo++
+					return nil, nil
+				},
+			}
+			got := warmupRecipient(t.Context(), mock, tc.input, io.Discard)
+			if got != lid || registrations != tc.registrations || userInfo != tc.userInfo {
+				t.Fatalf("recipient=%s registrations=%d user info=%d, want %s, %d and %d", got, registrations, userInfo, lid, tc.registrations, tc.userInfo)
+			}
+		})
 	}
 }
 

@@ -215,13 +215,22 @@ type userInfoResolver interface {
 	GetUserInfo(ctx context.Context, jids []types.JID) (map[types.JID]types.UserInfo, error)
 }
 
+type recipientWarmer interface {
+	userInfoResolver
+	CachedPNToLID(ctx context.Context, jid types.JID) types.JID
+}
+
 // A missing privacy token can drop a send even after a successful response.
-// Resolve the registered number and prime user info, keeping lookup failures nonfatal.
-func warmupRecipient(ctx context.Context, wa userInfoResolver, jid types.JID, stderr io.Writer) types.JID {
+// Resolve the registered number and prime user info for a new recipient,
+// keeping lookup failures nonfatal.
+func warmupRecipient(ctx context.Context, wa recipientWarmer, jid types.JID, stderr io.Writer) types.JID {
 	if jid.Server != types.DefaultUserServer && jid.Server != types.HiddenUserServer {
 		return jid
 	}
+	stored := jid
 	if jid.Server == types.DefaultUserServer {
+		// Read this first: the registration lookup stores the LID it finds.
+		stored = wa.CachedPNToLID(ctx, jid)
 		if resolver, ok := wa.(registrationChecker); ok {
 			registrations, regErr := resolver.IsOnWhatsApp(ctx, []string{"+" + jid.User})
 			if regErr != nil {
@@ -230,6 +239,9 @@ func warmupRecipient(ctx context.Context, wa userInfoResolver, jid types.JID, st
 				jid = registrations[0].JID.ToNonAD()
 			}
 		}
+	}
+	if jid.Server == types.HiddenUserServer && jid == stored {
+		return jid
 	}
 	_, err := wa.GetUserInfo(ctx, []types.JID{jid})
 	if err != nil {
