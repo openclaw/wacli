@@ -74,27 +74,23 @@ func newChatsListCmd(flags *rootFlags) *cobra.Command {
 			if limit <= 0 {
 				limit = 50
 			}
-			fetchLimit := limit
-			if fetchLimit < math.MaxInt {
-				fetchLimit++
-			}
 			filter := store.ChatListFilter{
 				Query:    query,
-				Limit:    fetchLimit,
+				Limit:    limit,
 				Archived: boolFilter(archived, noArchived),
 				Pinned:   boolFilter(pinned, noPinned),
 				Muted:    boolFilter(muted, noMuted),
 				Unread:   boolFilter(unread, noUnread),
 			}
-			chats, err := a.DB().ListChatsFiltered(filter)
+			chats, truncated, err := listStoredChats(filter, a.DB().ListChatsFiltered, func(rows []store.Chat) []store.Chat {
+				return resolveStoredChats(ctx, a, rows)
+			})
 			if err != nil {
 				return err
 			}
-			if len(chats) > limit {
-				chats = chats[:limit]
+			if truncated {
 				warnListTruncated(flags, "chats", limit)
 			}
-			chats = resolveStoredChats(ctx, a, chats)
 			if flags.asJSON {
 				return out.WriteJSON(os.Stdout, chats)
 			}
@@ -164,6 +160,33 @@ type chatDisplayResolver interface {
 	ResolveChatName(context.Context, types.JID, string) string
 	ResolveLIDToPN(context.Context, types.JID) types.JID
 	ResolvePNToLID(context.Context, types.JID) types.JID
+}
+
+// listStoredChats returns the resolved chats within filter.Limit and whether the
+// limit hid another one. A phone-number row and its linked-ID row are one chat, so
+// a row past the limit counts only when it resolves to a chat that is not shown.
+func listStoredChats(filter store.ChatListFilter, list func(store.ChatListFilter) ([]store.Chat, error), resolve func([]store.Chat) []store.Chat) ([]store.Chat, bool, error) {
+	limit := filter.Limit
+	for extra := 1; ; extra *= 2 {
+		if extra <= 0 || extra > math.MaxInt-limit {
+			extra = math.MaxInt - limit
+		}
+		filter.Limit = limit + extra
+		rows, err := list(filter)
+		if err != nil {
+			return nil, false, err
+		}
+		if len(rows) <= limit {
+			return resolve(rows), false, nil
+		}
+		shown := resolve(append([]store.Chat(nil), rows[:limit]...))
+		if len(resolve(append([]store.Chat(nil), rows...))) > len(shown) {
+			return shown, true, nil
+		}
+		if len(rows) < filter.Limit {
+			return shown, false, nil
+		}
+	}
 }
 
 func resolveStoredChats(ctx context.Context, a *app.App, chats []store.Chat) []store.Chat {

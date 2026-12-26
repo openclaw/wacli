@@ -71,9 +71,67 @@ func TestChatsListWarnsOnlyWhenMatchingResultsAreTruncated(t *testing.T) {
 			if strings.Contains(stderr, want) != tc.warn || (!tc.warn && stderr != "") {
 				t.Fatalf("warning = %t, stderr = %q", tc.warn, stderr)
 			}
-			if tc.events && !strings.Contains(stderr, `"chats_list_truncated"`) {
-				t.Fatalf("not a warning event: %q", stderr)
+			if tc.events {
+				assertChatsTruncatedEvent(t, stderr, tc.rows)
 			}
 		})
 	}
+}
+
+func assertChatsTruncatedEvent(t *testing.T, stderr string, limit int) {
+	t.Helper()
+	var event struct {
+		Event string
+		Data  struct {
+			Code  string
+			Limit int
+		}
+	}
+	if err := json.Unmarshal([]byte(stderr), &event); err != nil {
+		t.Fatalf("stderr is not one JSON event: %q: %v", stderr, err)
+	}
+	if event.Event != "warning" || event.Data.Code != "chats_list_truncated" || event.Data.Limit != limit {
+		t.Fatalf("event = %+v", event)
+	}
+}
+
+func TestChatsListCountsAMappedLinkedIDAsTheSameChat(t *testing.T) {
+	storeDir := seedContactReadStore(t, true) // maps 900000001@lid to 15550001001
+	db := openSystemImportStore(t, storeDir)
+	add := func(jid string, ts int64) {
+		t.Helper()
+		if err := db.UpsertChat(jid, "dm", "Pair", time.Unix(ts, 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("15550001001@s.whatsapp.net", 300)
+	add("900000001@lid", 200)
+	run := func() (rows int, stderr string) {
+		t.Helper()
+		cmd := newChatsListCmd(&rootFlags{storeDir: storeDir, readOnly: true, asJSON: true, events: true})
+		cmd.SetArgs([]string{"--query", "Pair", "--limit", "1"})
+		var stdout string
+		stderr = captureRootStderr(t, func() {
+			stdout = captureRootStdout(t, func() {
+				if err := cmd.Execute(); err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
+		var result struct{ Data []store.Chat }
+		if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+			t.Fatal(err)
+		}
+		return len(result.Data), stderr
+	}
+
+	if rows, stderr := run(); rows != 1 || stderr != "" {
+		t.Fatalf("only the pair: rows = %d, stderr = %q", rows, stderr)
+	}
+	add("15550001009@s.whatsapp.net", 100) // hidden behind the pair
+	rows, stderr := run()
+	if rows != 1 {
+		t.Fatalf("rows = %d", rows)
+	}
+	assertChatsTruncatedEvent(t, stderr, 1)
 }
