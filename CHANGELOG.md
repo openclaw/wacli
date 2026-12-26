@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Chats: warn on stderr when `chats list` leaves out matching chats, including JSON output, and keep `--events` warnings machine-readable.
+
 ## 0.31.0 - 2026-12-23
 
 **Highlights:** Messages others schedule now appear at the set time instead of staying empty, even after a restart. Security fixes tighten Windows store permissions and escape control characters in text output.

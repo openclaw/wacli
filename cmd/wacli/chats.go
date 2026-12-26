@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -70,9 +71,16 @@ func newChatsListCmd(flags *rootFlags) *cobra.Command {
 			}
 			defer closeApp(a, lk)
 
+			if limit <= 0 {
+				limit = 50
+			}
+			fetchLimit := limit
+			if fetchLimit < math.MaxInt {
+				fetchLimit++
+			}
 			filter := store.ChatListFilter{
 				Query:    query,
-				Limit:    limit,
+				Limit:    fetchLimit,
 				Archived: boolFilter(archived, noArchived),
 				Pinned:   boolFilter(pinned, noPinned),
 				Muted:    boolFilter(muted, noMuted),
@@ -81,6 +89,10 @@ func newChatsListCmd(flags *rootFlags) *cobra.Command {
 			chats, err := a.DB().ListChatsFiltered(filter)
 			if err != nil {
 				return err
+			}
+			if len(chats) > limit {
+				chats = chats[:limit]
+				warnListTruncated(flags, "chats", limit)
 			}
 			chats = resolveStoredChats(ctx, a, chats)
 			if flags.asJSON {
@@ -102,7 +114,7 @@ func newChatsListCmd(flags *rootFlags) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&query, "query", "", "search query")
-	cmd.Flags().IntVar(&limit, "limit", 50, "limit")
+	cmd.Flags().IntVar(&limit, "limit", 50, "maximum chats to return (non-positive values use 50)")
 	cmd.Flags().BoolVar(&archived, "archived", false, "show only archived chats")
 	cmd.Flags().BoolVar(&noArchived, "no-archived", false, "exclude archived chats")
 	cmd.Flags().BoolVar(&pinned, "pinned", false, "show only pinned chats")
