@@ -26,6 +26,7 @@ import (
 	"github.com/openclaw/wacli/internal/app"
 	"github.com/openclaw/wacli/internal/out"
 	"github.com/openclaw/wacli/internal/sqliteutil"
+	"github.com/openclaw/wacli/internal/store"
 	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/libsignal/signalerror"
 	"go.mau.fi/whatsmeow"
@@ -55,6 +56,7 @@ type replayAttempt struct {
 	limit          int
 	holdSend       bool
 	afterSend      <-chan struct{}
+	pace           time.Duration
 	done           chan struct{}
 	confirmed      chan struct{}
 	receipts       int
@@ -194,6 +196,7 @@ func newReplayServer(t *testing.T) *replayServer {
 									return
 								}
 							}
+							time.Sleep(a.pace)
 							if peer.write(ctx, n) != nil {
 								return
 							}
@@ -696,6 +699,44 @@ func TestBacklogSendCLIRealTransport(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A refused delete is done long before the paced backlog is. The command must
+// stay connected until the announced messages are stored and confirmed.
+func TestBacklogChatsDeleteCLIRealTransport(t *testing.T) {
+	const queued = 20
+	s := newReplayServer(t)
+	binary := s.buildCLI(t)
+	dir := t.TempDir()
+	s.queue(t, dir, queued)
+	through := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	db, err := store.Open(filepath.Join(dir, "wacli.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertChat(replayChat.String(), "dm", "Greta Sala", through); err != nil {
+		t.Fatal(err)
+	}
+	for id, at := range map[string]time.Time{"seen": through, "unseen": through.Add(time.Minute)} {
+		if err := db.UpsertMessage(store.UpsertMessageParams{ChatJID: replayChat.String(), MsgID: id, SenderJID: replayChat.String(), Timestamp: at, Text: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	a := s.start(&replayAttempt{dir: dir, pace: 25 * time.Millisecond})
+	cmd := exec.CommandContext(ctx, binary, "--store", dir, "--json", "--timeout", "10s", "chats", "delete", "--chat", replayChat.String(), "--through", through.Format(time.RFC3339))
+	cmd.Env = append(os.Environ(), "HOME="+dir, "WACLI_CONFIG="+filepath.Join(dir, "config.json"))
+	output, err := cmd.CombinedOutput()
+	if ctx.Err() != nil || err == nil || !strings.Contains(string(output), "newer_messages") {
+		t.Fatalf("CLI: %v %s, want a newer_messages refusal", err, output)
+	}
+	a.check(t, queued)
+	expectReplayRows(t, dir, queued)
 }
 
 func TestBacklogHistoryRealTransport(t *testing.T) {

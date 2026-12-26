@@ -60,6 +60,7 @@ type fakeWA struct {
 	groups          map[types.JID]*types.GroupInfo
 	news            map[types.JID]*types.NewsletterMetadata
 	lids            map[types.JID]types.JID
+	chatAliasErr    error
 
 	groupInfoCalls int
 	groupInfoErr   error
@@ -101,6 +102,8 @@ type fakeWA struct {
 	markReadCalls           []fakeMarkReadCall
 	markReadBeforeApply     func()
 	markReadAfterApply      func()
+	deleteChatCalls         []fakeDeleteChatCall
+	deleteChatErr           error
 	readReceiptCalls        []fakeReadReceiptCall
 	onReadReceipt           func(int) (types.ReceiptType, error)
 	readReceiptErr          error
@@ -146,6 +149,12 @@ type fakeMuteCall struct {
 type fakeMarkReadCall struct {
 	target     types.JID
 	read       bool
+	lastMsgTS  time.Time
+	lastMsgKey *waCommon.MessageKey
+}
+
+type fakeDeleteChatCall struct {
+	target     types.JID
 	lastMsgTS  time.Time
 	lastMsgKey *waCommon.MessageKey
 }
@@ -409,6 +418,23 @@ func (f *fakeWA) ResolveLIDToPN(ctx context.Context, jid types.JID) types.JID {
 
 func (f *fakeWA) CachedPNToLID(ctx context.Context, jid types.JID) types.JID {
 	return f.ResolvePNToLID(ctx, jid)
+}
+
+func (f *fakeWA) LocalChatAlias(ctx context.Context, jid types.JID) (types.JID, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.chatAliasErr != nil {
+		return types.EmptyJID, f.chatAliasErr
+	}
+	for lid, pn := range f.lids {
+		switch jid.ToNonAD() {
+		case lid:
+			return pn, nil
+		case pn:
+			return lid, nil
+		}
+	}
+	return types.EmptyJID, nil
 }
 
 func (f *fakeWA) ResolvePNToLID(ctx context.Context, jid types.JID) types.JID {
@@ -1087,6 +1113,13 @@ func (f *fakeWA) MarkChatAsRead(ctx context.Context, target types.JID, read bool
 		afterApply()
 	}
 	return nil, nil
+}
+
+func (f *fakeWA) DeleteChatOnce(ctx context.Context, target types.JID, lastMsgTS time.Time, lastMsgKey *waCommon.MessageKey) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleteChatCalls = append(f.deleteChatCalls, fakeDeleteChatCall{target: target, lastMsgTS: lastMsgTS, lastMsgKey: lastMsgKey})
+	return f.deleteChatErr
 }
 
 func (f *fakeWA) FetchAppState(ctx context.Context, name string, fullSync, onlyIfNotSynced bool) error {

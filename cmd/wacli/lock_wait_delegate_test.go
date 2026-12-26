@@ -55,6 +55,7 @@ func TestLockWaitHandsCommandsToRunningSync(t *testing.T) {
 		{deleteKind, []string{"messages", "delete", "--chat", delLID, "--id", delID}},
 		{deleteKind, []string{"messages", "revoke", "--chat", delLID, "--id", delID}},
 		{chatStateKind, []string{"chats", "archive", "--chat", user}},
+		{deleteChatKind, []string{"chats", "delete", "--chat", user, "--through", "2026-03-04T10:00:00Z"}},
 		{contactsCheckKind, []string{"contacts", "check", "+15550001001"}},
 		{contactsSaveKind, []string{"contacts", "save", "--account-wide", "--name", "Test", "--jid", user}},
 		{groupCreateKind, []string{"groups", "create", "--name", "Test"}},

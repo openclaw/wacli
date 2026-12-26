@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/openclaw/wacli/internal/store"
+	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/types"
 )
@@ -38,17 +39,26 @@ func (a *App) DeleteForMe(ctx context.Context, recheck func() (store.Message, ty
 	}
 	pending.reserve(a)
 	if err := a.wa.DeleteMessageForMeOnce(ctx, info); err != nil {
-		return nil, errors.Join(fmt.Errorf("delete outcome unknown: check your chat before retrying: %w", err), a.failLocalAppStateWrite(ctx, &pending, nil))
+		if errors.Is(err, wa.ErrNotSubmitted) {
+			err = fmt.Errorf("%w; nothing was deleted", err)
+		} else {
+			err = fmt.Errorf("delete outcome unknown: check your chat before retrying: %w", err)
+		}
+		return nil, errors.Join(err, a.failLocalAppStateWrite(ctx, &pending, nil))
 	}
-	storeWarning = a.completeLocalAppStateWrite(ctx, &pending, nil, func() error {
+	return a.finishAcknowledgedDelete(ctx, &pending, func() error {
 		return a.db.MarkBoundMessageDeletedForMe(msg)
-	})
-	// The single-attempt transport returns at the server acknowledgement.
-	// Fetch the resulting changes under the same coordinator, retaining
-	// recovery debt on any failure without asking the caller to resend.
-	fetchErr, persistErr := a.fetchAndPersistAppState(ctx, collection, false, &appStatePersistenceTracker{})
+	}), nil
+}
+
+// The single-attempt transport returns at the server acknowledgement.
+// Fetch the resulting changes under the same coordinator, retaining
+// recovery debt on any failure without asking the caller to resend.
+func (a *App) finishAcknowledgedDelete(ctx context.Context, pending *pendingLocalAppStateWrite, persist func() error) (storeWarning error) {
+	storeWarning = a.completeLocalAppStateWrite(ctx, pending, nil, persist)
+	fetchErr, persistErr := a.fetchAndPersistAppState(ctx, pending.collection, false, &appStatePersistenceTracker{})
 	if warning := errors.Join(storeWarning, fetchErr, persistErr); warning != nil {
-		return warning, nil
+		return warning
 	}
-	return a.db.ClearAppStateRecoveryIntent(string(collection), pending.generation), nil
+	return a.db.ClearAppStateRecoveryIntent(string(pending.collection), pending.generation)
 }
