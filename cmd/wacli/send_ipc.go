@@ -926,7 +926,7 @@ func writeDelegatedSendOutput(flags *rootFlags, kind string, resp sendDelegateRe
 }
 
 func warmupDelegatedRecipient(ctx context.Context, a interface{ WA() app.WAClient }, jid types.JID) types.JID {
-	return warmupRecipient(ctx, a.WA(), jid, os.Stderr)
+	return wa.WarmupRecipient(ctx, a.WA(), jid, os.Stderr)
 }
 
 func durationMillis(d time.Duration) int64 {

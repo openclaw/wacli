@@ -14,6 +14,7 @@ import (
 
 	"github.com/openclaw/wacli/internal/linkpreview"
 	"github.com/openclaw/wacli/internal/store"
+	"github.com/openclaw/wacli/internal/wa"
 	waProto "go.mau.fi/whatsmeow/binary/proto"
 	"go.mau.fi/whatsmeow/types"
 )
@@ -161,7 +162,7 @@ func TestSendTextToOwnPNRejectsRegisteredLID(t *testing.T) {
 	}
 
 	var stderr bytes.Buffer
-	target := warmupRecipient(context.Background(), warmup, pn, &stderr)
+	target := wa.WarmupRecipient(context.Background(), warmup, pn, &stderr)
 	sender := &recordingTextSender{linkedJID: pn.String(), linkedLID: lid}
 	_, err := sendTextMessageWithSender(context.Background(), sender, openSendTestDB(t), target, "self-test", "", "", nil, nil, textEphemeralOptions{}, textSendOptions{})
 	if err == nil || !strings.Contains(err.Error(), "linked account itself is not supported") {
