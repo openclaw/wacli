@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Skip redundant profile lookups that triggered `429: rate-overlimit` warnings when sending to a known phone/LID pair. Phone registration and device discovery still run. Restart `sync --follow` after updating. Thanks @nicolasbiondic (#713).
+
 ## 0.31.0 - 2026-12-23
 
 **Highlights:** Messages others schedule now appear at the set time instead of staying empty, even after a restart. Security fixes tighten Windows store permissions and escape control characters in text output.

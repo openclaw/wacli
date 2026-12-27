@@ -12,6 +12,7 @@ import (
 
 	"github.com/openclaw/wacli/internal/app"
 	"github.com/openclaw/wacli/internal/fsutil"
+	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
 )
@@ -59,7 +60,7 @@ func connectForSend(ctx context.Context, a *app.App, jid types.JID) (types.JID, 
 	if err := a.Connect(ctx, false, nil); err != nil {
 		return types.JID{}, err
 	}
-	jid = warmupRecipient(ctx, a.WA(), jid, os.Stderr)
+	jid = wa.WarmupRecipient(ctx, a.WA(), jid, os.Stderr)
 	return jid, warnRapidSendIfNeeded(a.StoreDir(), time.Now().UTC(), os.Stderr)
 }
 
@@ -213,27 +214,4 @@ func warnRapidSendIfNeeded(storeDir string, now time.Time, stderr io.Writer) err
 
 type userInfoResolver interface {
 	GetUserInfo(ctx context.Context, jids []types.JID) (map[types.JID]types.UserInfo, error)
-}
-
-// A missing privacy token can drop a send even after a successful response.
-// Resolve the registered number and prime user info, keeping lookup failures nonfatal.
-func warmupRecipient(ctx context.Context, wa userInfoResolver, jid types.JID, stderr io.Writer) types.JID {
-	if jid.Server != types.DefaultUserServer && jid.Server != types.HiddenUserServer {
-		return jid
-	}
-	if jid.Server == types.DefaultUserServer {
-		if resolver, ok := wa.(registrationChecker); ok {
-			registrations, regErr := resolver.IsOnWhatsApp(ctx, []string{"+" + jid.User})
-			if regErr != nil {
-				fmt.Fprintf(stderr, "warn: send registration warmup for %s failed (send will proceed): %v\n", jid, regErr)
-			} else if len(registrations) > 0 && registrations[0].IsIn && !registrations[0].JID.IsEmpty() {
-				jid = registrations[0].JID.ToNonAD()
-			}
-		}
-	}
-	_, err := wa.GetUserInfo(ctx, []types.JID{jid})
-	if err != nil {
-		fmt.Fprintf(stderr, "warn: send warmup for %s failed (send will proceed): %v\n", jid, err)
-	}
-	return jid
 }
