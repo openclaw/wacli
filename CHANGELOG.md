@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Skip redundant profile lookups that triggered `429: rate-overlimit` warnings when sending to a known phone/LID pair. Phone registration and device discovery still run. Restart `sync --follow` after updating. Thanks @nicolasbiondic (#713).
+- CLI: reject extra arguments on commands that take none. `messages list JID` read every chat, and `chats cleanup JID --confirm` deleted every eligible local chat instead of that one.
 
 ## 0.31.0 - 2026-12-23
 
