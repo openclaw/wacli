@@ -59,6 +59,7 @@ type replayAttempt struct {
 	confirmed      chan struct{}
 	receipts       int
 	archiveFetches []string
+	onLookup       func(waBinary.Node, *waBinary.Node)
 	onPatch        func(*sql.DB, waBinary.Node) string
 	history        int
 	sends          int
@@ -152,6 +153,9 @@ func newReplayServer(t *testing.T) *replayServer {
 			switch n.Tag {
 			case "iq":
 				reply := waBinary.Node{Tag: "iq", Content: recipientIQ(n), Attrs: waBinary.Attrs{"id": id, "type": "result", "from": types.ServerJID}}
+				if query, ok := n.GetOptionalChildByTag("usync"); ok && a.onLookup != nil {
+					a.onLookup(query, &reply)
+				}
 				if collection, ok := n.GetOptionalChildByTag("sync", "collection"); ok {
 					result := waBinary.Node{Tag: "collection", Attrs: waBinary.Attrs{"name": collection.Attrs["name"], "has_more_patches": "false"}}
 					if _, hasPatch := collection.GetOptionalChildByTag("patch"); hasPatch && a.onPatch != nil {

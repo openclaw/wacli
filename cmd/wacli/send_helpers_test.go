@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/openclaw/wacli/internal/fsutil"
+	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
 )
@@ -175,6 +176,7 @@ func TestWarnRapidSendIfNeededSkipsOldOrInvalidMarker(t *testing.T) {
 
 type mockUserInfoClient struct {
 	storedLIDs   map[types.JID]types.JID
+	storedPN     types.JID
 	getUserInfo  func(ctx context.Context, jids []types.JID) (map[types.JID]types.UserInfo, error)
 	isOnWhatsApp func(ctx context.Context, phones []string) ([]types.IsOnWhatsAppResponse, error)
 }
@@ -191,6 +193,10 @@ func (m *mockUserInfoClient) CachedPNToLID(_ context.Context, jid types.JID) typ
 		return lid
 	}
 	return jid
+}
+
+func (m *mockUserInfoClient) ResolveLIDToPN(context.Context, types.JID) types.JID {
+	return m.storedPN
 }
 
 func (m *mockUserInfoClient) IsOnWhatsApp(ctx context.Context, phones []string) ([]types.IsOnWhatsAppResponse, error) {
@@ -211,7 +217,7 @@ func TestWarmupRecipientSkipNonUserServer(t *testing.T) {
 
 	var stderr bytes.Buffer
 	groupJID := types.NewJID("12345", types.GroupServer)
-	got := warmupRecipient(context.Background(), mock, groupJID, &stderr)
+	got := wa.WarmupRecipient(context.Background(), mock, groupJID, &stderr)
 	if got != groupJID {
 		t.Fatalf("warmupRecipient returned %s, want %s", got, groupJID)
 	}
@@ -240,7 +246,7 @@ func TestWarmupRecipientCallsGetUserInfoForUserServer(t *testing.T) {
 
 	var stderr bytes.Buffer
 	userJID := types.NewJID("15551234567", types.DefaultUserServer)
-	got := warmupRecipient(context.Background(), mock, userJID, &stderr)
+	got := wa.WarmupRecipient(context.Background(), mock, userJID, &stderr)
 	if got != userJID {
 		t.Fatalf("warmupRecipient returned %s, want %s", got, userJID)
 	}
@@ -274,7 +280,7 @@ func TestWarmupRecipientCanonicalizesRegisteredPhone(t *testing.T) {
 	}
 
 	var stderr bytes.Buffer
-	got := warmupRecipient(context.Background(), mock, input, &stderr)
+	got := wa.WarmupRecipient(context.Background(), mock, input, &stderr)
 	if got != canonical {
 		t.Fatalf("warmupRecipient returned %s, want %s", got, canonical)
 	}
@@ -287,34 +293,42 @@ func TestWarmupRecipientRequestsUserInfoOnlyForNewRecipient(t *testing.T) {
 	pn := types.NewJID("15551234567", types.DefaultUserServer)
 	lid := types.NewJID("999123456789", types.HiddenUserServer)
 	previousOwner := types.NewJID("999000000000", types.HiddenUserServer)
+	other := types.NewJID("15550000000", types.DefaultUserServer)
+	device := lid
+	device.Device = 7
 	for _, tc := range []struct {
-		name                    string
-		input, stored           types.JID
-		registrations, userInfo int
+		name                                     string
+		input, stored, reverse, registered, want types.JID
+		registrations, userInfo                  int
 	}{
-		{"new number", pn, pn, 1, 1},
-		{"number with a stored LID", pn, lid, 1, 0},
-		{"number with a new owner", pn, previousOwner, 1, 1},
-		{"LID", lid, pn, 0, 0},
+		{"new number", pn, pn, types.EmptyJID, pn, lid, 1, 1},
+		{"known pair", pn, lid, pn, pn, lid, 1, 0},
+		{"new owner", pn, previousOwner, pn, pn, lid, 1, 1},
+		{"changed registration phone", pn, lid, pn, other, lid, 1, 1},
+		{"stale reverse mapping", pn, lid, other, pn, lid, 1, 1},
+		{"unknown LID", lid, pn, types.EmptyJID, pn, lid, 0, 1},
+		{"known LID", lid, lid, pn, pn, lid, 0, 0},
+		{"reassigned LID", lid, previousOwner, pn, pn, lid, 0, 1},
+		{"specific device", device, lid, pn, pn, device, 0, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var registrations, userInfo int
 			storedLIDs := map[types.JID]types.JID{pn: tc.stored}
 			mock := &mockUserInfoClient{
-				storedLIDs: storedLIDs,
+				storedLIDs: storedLIDs, storedPN: tc.reverse,
 				isOnWhatsApp: func(context.Context, []string) ([]types.IsOnWhatsAppResponse, error) {
 					registrations++
 					storedLIDs[pn] = lid // whatsmeow stores the LID it finds.
-					return []types.IsOnWhatsAppResponse{{JID: lid, PhoneNumber: pn, IsIn: true}}, nil
+					return []types.IsOnWhatsAppResponse{{JID: lid, PhoneNumber: tc.registered, IsIn: true}}, nil
 				},
 				getUserInfo: func(context.Context, []types.JID) (map[types.JID]types.UserInfo, error) {
 					userInfo++
 					return nil, nil
 				},
 			}
-			got := warmupRecipient(t.Context(), mock, tc.input, io.Discard)
-			if got != lid || registrations != tc.registrations || userInfo != tc.userInfo {
-				t.Fatalf("recipient=%s registrations=%d user info=%d, want %s, %d and %d", got, registrations, userInfo, lid, tc.registrations, tc.userInfo)
+			got := wa.WarmupRecipient(t.Context(), mock, tc.input, io.Discard)
+			if got != tc.want || registrations != tc.registrations || userInfo != tc.userInfo {
+				t.Fatalf("recipient=%s registrations=%d user info=%d, want %s, %d and %d", got, registrations, userInfo, tc.want, tc.registrations, tc.userInfo)
 			}
 		})
 	}
@@ -335,7 +349,7 @@ func TestWarmupRecipientKeepsOriginalOnRegistrationError(t *testing.T) {
 	}
 
 	var stderr bytes.Buffer
-	got := warmupRecipient(context.Background(), mock, input, &stderr)
+	got := wa.WarmupRecipient(context.Background(), mock, input, &stderr)
 	if got != input {
 		t.Fatalf("warmupRecipient returned %s, want %s", got, input)
 	}
@@ -353,7 +367,7 @@ func TestWarmupRecipientLogsErrorToStderr(t *testing.T) {
 
 	var stderr bytes.Buffer
 	userJID := types.NewJID("15551234567", types.DefaultUserServer)
-	got := warmupRecipient(context.Background(), mock, userJID, &stderr)
+	got := wa.WarmupRecipient(context.Background(), mock, userJID, &stderr)
 	if got != userJID {
 		t.Fatalf("warmupRecipient returned %s, want %s", got, userJID)
 	}

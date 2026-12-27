@@ -61,7 +61,7 @@ func newSendReactCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 			warnSend(os.Stderr, ownershipWarning)
-			chat = warmupRecipient(ctx, a.WA(), chat, os.Stderr)
+			chat = wa.WarmupRecipient(ctx, a.WA(), chat, os.Stderr)
 			if err := warnRapidSendIfNeeded(a.StoreDir(), time.Now().UTC(), os.Stderr); err != nil {
 				return err
 			}

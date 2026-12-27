@@ -108,7 +108,7 @@ func newPollVoteCmdWithApp(flags *rootFlags, open func(context.Context, func(con
 			if err := a.Connect(ctx, false, nil); err != nil {
 				return err
 			}
-			toJID = warmupRecipient(ctx, a.WA(), toJID, os.Stderr)
+			toJID = wa.WarmupRecipient(ctx, a.WA(), toJID, os.Stderr)
 
 			vote, err := sendPollVote(ctx, a, toJID, msgID, senderOverride, cleaned)
 			if err != nil {
@@ -389,7 +389,7 @@ func executeDelegatedPollVote(ctx context.Context, a pollVoteApp, req sendDelega
 	if err != nil {
 		return sendDelegateResponse{}, err
 	}
-	toJID = warmupRecipient(ctx, a.WA(), toJID, os.Stderr)
+	toJID = wa.WarmupRecipient(ctx, a.WA(), toJID, os.Stderr)
 	vote, err := sendPollVote(ctx, a, toJID, req.ID, req.Sender, cleaned)
 	if err != nil {
 		return sendDelegateResponse{}, err
