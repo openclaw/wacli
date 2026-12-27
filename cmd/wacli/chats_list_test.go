@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -98,6 +100,7 @@ func assertChatsTruncatedEvent(t *testing.T, stderr string, limit int) {
 func TestChatsListCountsAMappedLinkedIDAsTheSameChat(t *testing.T) {
 	storeDir := seedContactReadStore(t, true) // maps 900000001@lid to 15550001001
 	db := openSystemImportStore(t, storeDir)
+	t.Cleanup(func() { _ = db.Close() })
 	add := func(jid string, ts int64) {
 		t.Helper()
 		if err := db.UpsertChat(jid, "dm", "Pair", time.Unix(ts, 0)); err != nil {
@@ -106,10 +109,15 @@ func TestChatsListCountsAMappedLinkedIDAsTheSameChat(t *testing.T) {
 	}
 	add("15550001001@s.whatsapp.net", 300)
 	add("900000001@lid", 200)
-	run := func() (rows int, stderr string) {
+	sessionPath := filepath.Join(storeDir, "session.db")
+	session, err := os.ReadFile(sessionPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(limit string) (rows int, stderr string) {
 		t.Helper()
-		cmd := newChatsListCmd(&rootFlags{storeDir: storeDir, readOnly: true, asJSON: true, events: true})
-		cmd.SetArgs([]string{"--query", "Pair", "--limit", "1"})
+		cmd := newChatsListCmd(&rootFlags{storeDir: storeDir, asJSON: true, events: true})
+		cmd.SetArgs([]string{"--query", "Pair", "--limit", limit})
 		var stdout string
 		stderr = captureRootStderr(t, func() {
 			stdout = captureRootStdout(t, func() {
@@ -125,13 +133,24 @@ func TestChatsListCountsAMappedLinkedIDAsTheSameChat(t *testing.T) {
 		return len(result.Data), stderr
 	}
 
-	if rows, stderr := run(); rows != 1 || stderr != "" {
+	if rows, stderr := run("1"); rows != 1 || stderr != "" {
 		t.Fatalf("only the pair: rows = %d, stderr = %q", rows, stderr)
 	}
 	add("15550001009@s.whatsapp.net", 100) // hidden behind the pair
-	rows, stderr := run()
+	rows, stderr := run("1")
 	if rows != 1 {
 		t.Fatalf("rows = %d", rows)
 	}
 	assertChatsTruncatedEvent(t, stderr, 1)
+
+	rows, stderr = run("2") // the pair fills both rows but is one chat
+	if rows != 1 || !strings.Contains(stderr, "showing first 1 matching chats") {
+		t.Fatalf("rows = %d, stderr = %q", rows, stderr)
+	}
+	assertChatsTruncatedEvent(t, stderr, 2)
+
+	// without --read-only, a listing still must not upgrade the session store
+	if after, err := os.ReadFile(sessionPath); err != nil || !bytes.Equal(session, after) {
+		t.Fatalf("session.db changed: %v", err)
+	}
 }

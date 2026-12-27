@@ -83,13 +83,13 @@ func newChatsListCmd(flags *rootFlags) *cobra.Command {
 				Unread:   boolFilter(unread, noUnread),
 			}
 			chats, truncated, err := listStoredChats(filter, a.DB().ListChatsFiltered, func(rows []store.Chat) []store.Chat {
-				return resolveStoredChats(ctx, a, rows)
+				return resolveStoredChats(ctx, a, a.ReadOnlyResolver, rows)
 			})
 			if err != nil {
 				return err
 			}
 			if truncated {
-				warnListTruncated(flags, "chats", limit)
+				warnListTruncated(flags, "chats", len(chats), limit)
 			}
 			if flags.asJSON {
 				return out.WriteJSON(os.Stdout, chats)
@@ -189,14 +189,14 @@ func listStoredChats(filter store.ChatListFilter, list func(store.ChatListFilter
 	}
 }
 
-func resolveStoredChats(ctx context.Context, a *app.App, chats []store.Chat) []store.Chat {
+func resolveStoredChats(ctx context.Context, a *app.App, open func() (app.LocalResolver, error), chats []store.Chat) []store.Chat {
 	if len(chats) == 0 || !chatsNeedLIDResolution(chats) {
 		return chats
 	}
 	if _, err := os.Stat(filepath.Join(a.StoreDir(), "session.db")); err != nil {
 		return chats
 	}
-	resolver, err := a.LocalResolver()
+	resolver, err := open()
 	if err != nil {
 		return chats
 	}
@@ -313,7 +313,7 @@ func getChatForDisplay(ctx context.Context, a *app.App, rawJID string) (store.Ch
 }
 
 func resolveStoredChatForDisplay(ctx context.Context, a *app.App, chat store.Chat) store.Chat {
-	return resolveStoredChats(ctx, a, []store.Chat{chat})[0]
+	return resolveStoredChats(ctx, a, a.LocalResolver, []store.Chat{chat})[0]
 }
 
 func mappedChatJIDs(ctx context.Context, a *app.App, rawJID string) []string {

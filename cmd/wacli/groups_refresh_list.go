@@ -85,7 +85,7 @@ func newGroupsListCmd(flags *rootFlags) *cobra.Command {
 			}
 			if len(gs) > limit {
 				gs = gs[:limit]
-				warnListTruncated(flags, "groups", limit)
+				warnListTruncated(flags, "groups", len(gs), limit)
 			}
 			if flags.asJSON {
 				return out.WriteJSON(os.Stdout, gs)
@@ -120,8 +120,9 @@ func newGroupsListCmd(flags *rootFlags) *cobra.Command {
 	return cmd
 }
 
-func warnListTruncated(flags *rootFlags, kind string, limit int) {
-	message := fmt.Sprintf("showing first %d matching %s; more are available; increase --limit", limit, kind)
+// warnListTruncated says how many rows are shown, which merged chats can make fewer than limit.
+func warnListTruncated(flags *rootFlags, kind string, shown, limit int) {
+	message := fmt.Sprintf("showing first %d matching %s; more are available; increase --limit", shown, kind)
 	if flags.events {
 		_ = out.NewEventWriter(os.Stderr, true).Emit("warning", map[string]any{
 			"code": kind + "_list_truncated", "message": message, "limit": limit,
