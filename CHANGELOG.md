@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Sends to someone wacli already knows no longer ask WhatsApp for their user info, which it sometimes refused with a `429: rate-overlimit` warning. Restart `sync --follow` after updating. Thanks @nicolasbiondic.
+- Sends to someone wacli already knows no longer ask WhatsApp for their user info, which it sometimes refused with a `429: rate-overlimit` warning. Restart `sync --follow` after updating. Thanks @nicolasbiondic (#713).
 
 ## 0.31.0 - 2026-12-23
 
