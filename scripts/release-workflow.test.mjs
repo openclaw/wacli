@@ -42,8 +42,8 @@ test('release archive inventory preserves order and rejects unlisted targets', (
   assert.throws(() => releaseArchiveTarget(expected[0], '1.2.4'), /unknown release archive/);
 });
 
-test('release caller pins the fleet v1 split-host workflow', () => {
-  assert.match(releaseWorkflow, /uses: openclaw\/release-workflows\/\.github\/workflows\/release-go-cli\.yml@v1/);
+test('release caller pins a commit of the fleet split-host workflow', () => {
+  assert.match(releaseWorkflow, /^[ \t]*uses: openclaw\/release-workflows\/\.github\/workflows\/release-go-cli\.yml@[0-9a-f]{40}(?:[ \t]+#.*)?[ \t]*$/m);
   assert.match(releaseWorkflow, /split-goreleaser-config: \.goreleaser-linux-windows\.yaml/);
   assert.match(releaseWorkflow, /reproducible-rebuild: non-darwin/);
   assert.match(releaseWorkflow, /stable-identifier: org\.openclaw\.wacli/);

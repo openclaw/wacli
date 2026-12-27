@@ -62,6 +62,10 @@ func (f *fakeSendFileWA) ResolvePNToLID(_ context.Context, jid types.JID) types.
 	return jid
 }
 
+func (f *fakeSendFileWA) CachedPNToLID(ctx context.Context, jid types.JID) types.JID {
+	return f.ResolvePNToLID(ctx, jid)
+}
+
 func (f *fakeSendFileWA) LinkedJID() string {
 	return ""
 }
