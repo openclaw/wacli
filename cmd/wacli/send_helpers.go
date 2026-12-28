@@ -113,16 +113,11 @@ func runOperationWithRetry[T any](
 	}
 
 	var zero T
-	caller := wa.CallerContext(ctx)
-	if !retryable(err) || ctx.Err() != nil || caller.Err() != nil {
+	if !retryable(err) || ctx.Err() != nil {
 		return zero, err
 	}
-	// The connection belongs to sync, so a caller that leaves doesn't end the reconnect.
 	if reconnectErr := reconnect(ctx); reconnectErr != nil {
 		return zero, fmt.Errorf("%w; reconnect failed: %v", err, reconnectErr)
-	}
-	if caller.Err() != nil {
-		return zero, err
 	}
 	return runSendAttempt(ctx, timeout, op)
 }
@@ -193,7 +188,8 @@ func waitForPostSendRetryReceipts(ctx context.Context, d time.Duration) {
 	defer timer.Stop()
 	select {
 	case <-timer.C:
-	case <-wa.CallerContext(ctx).Done():
+	case <-ctx.Done():
+	case <-wa.CallerLeft(ctx):
 	}
 }
 

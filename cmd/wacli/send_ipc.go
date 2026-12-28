@@ -315,10 +315,10 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 	requestCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	deadline, _ = requestCtx.Deadline()
-	runCtx, cancelRun := context.WithDeadline(wa.WithCaller(ctx, requestCtx), deadline)
-	defer cancelRun()
-	if stopsWithCaller(req) {
-		runCtx = requestCtx
+	callerLeft := cancel
+	if req.Kind != deleteKind {
+		// One delete request can hold several messages, so it always stops.
+		requestCtx, callerLeft = wa.WithSendCaller(requestCtx)
 	}
 	// The fixed initial deadline only protects request decoding. A queued or
 	// paced request may intentionally run longer than five minutes, so keep the
@@ -326,14 +326,15 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 	_ = conn.SetDeadline(deadline.Add(sendDelegateResponseGrace))
 
 	if req.Kind != syncHealthKind {
-		// A disconnected caller cancels queued work. Drain any trailing
+		// A disconnected caller cancels its request, unless its message is
+		// already going out and sync still has to store it. Drain any trailing
 		// framing bytes first. End of input alone is no disconnect: the caller
 		// may have closed only its writing side and still wait for the reply.
 		go func() {
 			if _, err := io.Copy(io.Discard, conn); err == nil {
 				delegate.WaitPeerClosed(conn)
 			}
-			cancel()
+			callerLeft()
 		}()
 	}
 	// The queue can release a slot before the disconnect watcher runs.
@@ -372,7 +373,7 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 			_ = json.NewEncoder(conn).Encode(sendDelegateResponse{OK: false, Error: "request deadline passed before dispatch; it was not sent"})
 			return
 		}
-		resp, err := execute(runCtx, req)
+		resp, err := execute(requestCtx, req)
 		writeDelegateResult(conn, requestCtx, req, resp, err)
 		return
 	}
@@ -425,7 +426,7 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 		return
 	}
 
-	resp, err := execute(runCtx, req)
+	resp, err := execute(requestCtx, req)
 	if pacer.enabled() {
 		// Record completion, not handler entry: recipient resolution, media
 		// preparation, and the actual wire send all happen inside execute.
@@ -433,22 +434,6 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 		pacer.record()
 	}
 	writeDelegateResult(conn, requestCtx, req, resp, err)
-}
-
-// stopsWithCaller reports whether a started request is canceled when its caller
-// disconnects. A send or another change is not: WhatsApp may already have it,
-// and canceling it would skip storing it. The wa client still cancels a send
-// that is being prepared. Read receipts and typing updates wait for no answer.
-func stopsWithCaller(req sendDelegateRequest) bool {
-	switch req.Kind {
-	case deleteKind, deleteForMeKind, contactsCheckKind, markReadReceiptsKind, "presence":
-		return true
-	case markReadKind, markReadThroughKind:
-		return req.Receipts
-	case groupInviteLinkKind:
-		return !req.GroupResetInvite
-	}
-	return false
 }
 
 func writeDelegateResult(conn net.Conn, requestCtx context.Context, req sendDelegateRequest, resp sendDelegateResponse, err error) {
@@ -947,8 +932,6 @@ func writeDelegatedSendOutput(flags *rootFlags, kind string, resp sendDelegateRe
 }
 
 func warmupDelegatedRecipient(ctx context.Context, a interface{ WA() app.WAClient }, jid types.JID) types.JID {
-	ctx, stop := wa.WithCallerCancel(ctx)
-	defer stop()
 	return wa.WarmupRecipient(ctx, a.WA(), jid, os.Stderr)
 }
 

@@ -154,8 +154,6 @@ func (a *App) MarkChatReadThrough(ctx context.Context, jid types.JID, messageID 
 }
 
 func (a *App) markChatRead(ctx context.Context, jid types.JID, read bool, throughID string) error {
-	prepareCtx, stop := wa.WithCallerCancel(ctx)
-	defer stop()
 	var chatJID string
 	var lastTS time.Time
 	var lastKey *waCommon.MessageKey
@@ -165,7 +163,7 @@ func (a *App) markChatRead(ctx context.Context, jid types.JID, read bool, throug
 		if err != nil {
 			return err
 		}
-		lastTS, lastKey = m.Timestamp, a.chatStateMessageKey(prepareCtx, m)
+		lastTS, lastKey = m.Timestamp, a.chatStateMessageKey(ctx, m)
 	}
 	release, err := a.beginChatStateWrite(ctx, appstate.WAPatchRegularLow)
 	if err != nil {
@@ -175,11 +173,7 @@ func (a *App) markChatRead(ctx context.Context, jid types.JID, read bool, throug
 	if throughID == "" {
 		// Keep legacy resolution and latest-message capture after recovery.
 		chatJID = canonicalJIDString(a.canonicalStoreJID(ctx, jid))
-		lastTS, lastKey = a.latestMessageRange(prepareCtx, chatJID)
-		// That can ask WhatsApp for the group, so check the caller again.
-		if err := wa.CallerContext(ctx).Err(); err != nil {
-			return err
-		}
+		lastTS, lastKey = a.latestMessageRange(ctx, chatJID)
 	}
 	pending, err := a.beginLocalAppStateWrite(appstate.WAPatchRegularLow)
 	if err != nil {
@@ -227,8 +221,6 @@ func (a *App) acquireChatStateSync(ctx context.Context) (func(), error) {
 }
 
 func (a *App) beginChatStateWrite(ctx context.Context, collection appstate.WAPatchName) (func(), error) {
-	// Nothing is sent yet, so a caller that left still cancels the write.
-	ctx = wa.CallerContext(ctx)
 	release, err := a.acquireChatStateSync(ctx)
 	if err != nil {
 		return nil, err
@@ -236,11 +228,6 @@ func (a *App) beginChatStateWrite(ctx context.Context, collection appstate.WAPat
 	if err := a.syncChatStateBeforeWrite(ctx, collection); err != nil {
 		release()
 		return nil, err
-	}
-	// Storing what the sync fetched ignores cancellation, so check again.
-	if err := ctx.Err(); err != nil {
-		release()
-		return nil, fmt.Errorf("sync WhatsApp chat state before update: %w", err)
 	}
 	return release, nil
 }

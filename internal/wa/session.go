@@ -58,6 +58,7 @@ func (c *Client) init() (err error) {
 	logger := newWhatsmeowLogger("Client", "ERROR", os.Stderr)
 	logger.onError = c.observePairCodeFailure
 	logger.onMessageAck = c.finishPhoneRecovery
+	logger.onMessageSend = c.startSend
 	c.client = whatsmeow.NewClient(deviceStore, logger)
 	// FetchAppStateEvents fails closed without this: recovery snapshots must
 	// return every mutation so wacli can rebuild its own database.
@@ -74,7 +75,6 @@ func (c *Client) init() (err error) {
 	}
 	guardAppStateKeys(deviceStore, c.opts.KeyStateStore, onEmptyKey)
 	guardDecryptionTransactions(deviceStore)
-	guardSendStart(deviceStore)
 	cli.AddEventHandler(func(evt any) {
 		switch evt.(type) {
 		case *events.Connected, *events.Disconnected, *events.LoggedOut, *events.StreamReplaced, *events.ConnectFailure:
@@ -83,7 +83,6 @@ func (c *Client) init() (err error) {
 		if _, ok := evt.(*events.PairSuccess); ok {
 			guardAppStateKeys(cli.Store, c.opts.KeyStateStore, onEmptyKey)
 			guardDecryptionTransactions(cli.Store)
-			guardSendStart(cli.Store)
 			// Pairing's Device.Save replaced the stores. whatsmeow dispatches
 			// PairSuccess right after it answered the pairing request; the
 			// server then closes the stream, and app state is only fetched

@@ -7,9 +7,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/openclaw/wacli/internal/wa"
 )
 
 // Delegated sends call fetchLinkPreview inside `sync --follow`, whose stderr
@@ -34,26 +31,6 @@ func TestFetchLinkPreviewReturnsWarningWithoutWritingStderr(t *testing.T) {
 	}
 	if !strings.Contains(warning, "link preview skipped for "+srv.URL+"/page") || !strings.Contains(warning, "private or local address") {
 		t.Fatalf("warning = %q", warning)
-	}
-}
-
-// A caller that leaves while sync reads the page ends the read.
-func TestDepartedCallerDuringPageRead(t *testing.T) {
-	t.Setenv("WACLI_LINKPREVIEW_ALLOW_CIDRS", "127.0.0.0/8")
-	caller, leave := context.WithCancel(t.Context())
-	defer leave()
-	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		leave()
-		select {
-		case <-r.Context().Done():
-		case <-time.After(5 * time.Second):
-			t.Error("the page read kept going")
-		}
-	}))
-	defer srv.Close()
-
-	if preview, _ := fetchLinkPreview(wa.WithCaller(t.Context(), caller), srv.URL, false); preview != nil {
-		t.Fatalf("preview = %+v, want none", preview)
 	}
 }
 

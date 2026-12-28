@@ -316,12 +316,10 @@ func sendTextMessageWithSender(ctx context.Context, sender textMessageSender, db
 			return "", err
 		}
 	}
-	prepareCtx, stop := wa.WithCallerCancel(ctx)
-	defer stop()
 	var reply *waProto.ContextInfo
 	var err error
 	if options.replyToChat != "" {
-		reply, err = buildPrivateReplyContextInfo(prepareCtx, sender, db, to, replyTo, replyToSender, options.replyToChat)
+		reply, err = buildPrivateReplyContextInfo(ctx, sender, db, to, replyTo, replyToSender, options.replyToChat)
 		if err == nil {
 			// Pin delivery to the verified account independently of the
 			// source group's addressing mode.
@@ -335,7 +333,7 @@ func sendTextMessageWithSender(ctx context.Context, sender textMessageSender, db
 			}
 		}
 	} else {
-		reply, err = buildReplyContextInfo(prepareCtx, sender, db, to, replyTo, replyToSender)
+		reply, err = buildReplyContextInfo(ctx, sender, db, to, replyTo, replyToSender)
 	}
 	if err != nil {
 		return "", err
@@ -343,11 +341,11 @@ func sendTextMessageWithSender(ctx context.Context, sender textMessageSender, db
 	msg, plainText := buildTextMessage(text, reply, preview, mentionedJIDs)
 	if preview != nil && len(preview.Thumbnail) > 0 && !plainText {
 		up, _ := sender.(linkPreviewUploader)
-		if warning := applyLinkPreviewImage(prepareCtx, up, msg.GetExtendedTextMessage(), preview.Thumbnail); warning != "" && options.warn != nil {
+		if warning := applyLinkPreviewImage(ctx, up, msg.GetExtendedTextMessage(), preview.Thumbnail); warning != "" && options.warn != nil {
 			options.warn(warning)
 		}
 	}
-	resolved, err := resolveTextEphemeral(prepareCtx, sender, to, ephemeral)
+	resolved, err := resolveTextEphemeral(ctx, sender, to, ephemeral)
 	if err != nil {
 		return "", err
 	}
@@ -525,8 +523,6 @@ func fetchLinkPreview(ctx context.Context, text string, disabled bool) (*linkpre
 	if rawURL == "" {
 		return nil, ""
 	}
-	ctx, stop := wa.WithCallerCancel(ctx)
-	defer stop()
 	previewCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	preview, err := linkpreview.Fetch(previewCtx, nil, rawURL)

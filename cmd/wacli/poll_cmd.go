@@ -184,8 +184,6 @@ func requirePollSelectableCount(selectable uint32, requested []string) error {
 // vote. Looks up the poll in the local store first; falls back to manually
 // supplied --sender for unknown polls.
 func buildPollVoteInfo(ctx context.Context, a pollVoteApp, chat types.JID, pollMsgID, senderOverride string) (*types.MessageInfo, []string, uint32, string, error) {
-	ctx, stop := wa.WithCallerCancel(ctx)
-	defer stop()
 	return buildPollVoteInfoForChats(ctx, a, chat, pollChatJIDCandidates(ctx, a, chat), pollMsgID, senderOverride)
 }
 
@@ -391,7 +389,7 @@ func executeDelegatedPollVote(ctx context.Context, a pollVoteApp, req sendDelega
 	if err != nil {
 		return sendDelegateResponse{}, err
 	}
-	toJID = warmupDelegatedRecipient(ctx, a, toJID)
+	toJID = wa.WarmupRecipient(ctx, a.WA(), toJID, os.Stderr)
 	vote, err := sendPollVote(ctx, a, toJID, req.ID, req.Sender, cleaned)
 	if err != nil {
 		return sendDelegateResponse{}, err

@@ -22,7 +22,7 @@ func canonicalCLIJID(jid types.JID) types.JID {
 	return jid
 }
 
-func messageChatJIDFilter(ctx context.Context, a pollVoteApp, chat string) ([]string, error) {
+func messageChatJIDFilter(ctx context.Context, a *app.App, chat string) ([]string, error) {
 	chat = strings.TrimSpace(chat)
 	if chat == "" {
 		return nil, nil
@@ -259,9 +259,7 @@ func isNoRows(err error) bool {
 	return errors.Is(err, sql.ErrNoRows)
 }
 
-func loadMessageMutationTarget(ctx context.Context, a pollVoteApp, chat, id string) (store.Message, types.JID, error) {
-	ctx, stop := wa.WithCallerCancel(ctx)
-	defer stop()
+func loadMessageMutationTarget(ctx context.Context, a *app.App, chat, id string) (store.Message, types.JID, error) {
 	chatJIDs, err := messageChatJIDFilter(ctx, a, chat)
 	if err != nil {
 		return store.Message{}, types.JID{}, err

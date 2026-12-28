@@ -172,52 +172,42 @@ func TestDisconnectedCallerAtDispatch(t *testing.T) {
 	}
 }
 
-// WhatsApp may already have a started change, so sync must finish and store it
-// after its caller disconnects. Deletes, lookups, downloads, read receipts and
-// typing stop.
-func TestDisconnectedCallerKeepsStartedChange(t *testing.T) {
-	keeps := []sendDelegateRequest{
-		{Kind: "text"}, {Kind: chatStateKind}, {Kind: groupCreateKind}, {Kind: groupInviteLinkKind, GroupResetInvite: true},
-		{Kind: markReadKind}, {Kind: markReadThroughKind},
-	}
-	stops := []sendDelegateRequest{
-		{Kind: deleteKind}, {Kind: deleteForMeKind}, {Kind: contactsCheckKind}, {Kind: groupInviteLinkKind},
-		{Kind: groupInfoKind}, {Kind: mediaDownloadKind}, {Kind: "presence"},
-		{Kind: markReadReceiptsKind}, {Kind: markReadThroughKind, Receipts: true},
-	}
-	for i, req := range append(keeps, stops...) {
-		canceled := i >= len(keeps)
-		t.Run(fmt.Sprintf("%s reset=%v receipts=%v", req.Kind, req.GroupResetInvite, req.Receipts), func(t *testing.T) {
+// Only a message that is going out outlives its caller. Any other request stops
+// when its caller disconnects, and so does a send that is still being prepared.
+func TestDisconnectedCallerCancelsRequest(t *testing.T) {
+	for _, kind := range []string{
+		"text", deleteKind, deleteForMeKind, chatStateKind, markReadKind, markReadReceiptsKind, contactsSaveKind, contactsCheckKind,
+		groupCreateKind, groupInviteLinkKind, groupInfoKind, mediaDownloadKind, "presence",
+	} {
+		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			dir := shortPresenceDelegateStoreDir(t)
 			started, result := make(chan struct{}), make(chan error, 1)
 			stop, err := startSendDelegateServerForStore(t.Context(), dir, sendSpacing{}, func(ctx context.Context, _ sendDelegateRequest) (sendDelegateResponse, error) {
+				if outlives := wa.CallerLeft(ctx) != nil; outlives == (kind == deleteKind) {
+					t.Errorf("a message of this request can outlive its caller: %v", outlives)
+				}
 				close(started)
-				<-wa.CallerContext(ctx).Done()
+				select {
+				case <-ctx.Done():
+				case <-time.After(5 * time.Second):
+				}
 				result <- ctx.Err()
-				return sendDelegateResponse{OK: true}, ctx.Err()
+				return sendDelegateResponse{}, ctx.Err()
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer stop()
-			conn, err := delegate.Dial(t.Context(), dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer conn.Close()
-			req.Version, req.TimeoutMS = sendDelegateVersion, 10_000
-			if err := json.NewEncoder(conn).Encode(req); err != nil {
-				t.Fatal(err)
-			}
+			conn := writeSocketRequest(t, dir, kind, time.Minute, false)
 			select {
 			case <-started:
 			case <-time.After(10 * time.Second):
 				t.Fatal("the request never started")
 			}
 			_ = conn.Close()
-			if err := <-result; errors.Is(err, context.Canceled) != canceled || (err != nil) != canceled {
-				t.Fatalf("after the caller disconnected: %v, want canceled=%v", err, canceled)
+			if err := <-result; !errors.Is(err, context.Canceled) {
+				t.Fatalf("after the caller disconnected: %v, want it canceled", err)
 			}
 		})
 	}
@@ -232,7 +222,8 @@ func TestDisconnectedCallerEndsPostSendWait(t *testing.T) {
 	stop, err := startSendDelegateServerForStore(t.Context(), dir, sendSpacing{}, func(ctx context.Context, _ sendDelegateRequest) (sendDelegateResponse, error) {
 		if sends.Add(1) == 1 {
 			close(stored)
-			waitForPostSendRetryReceipts(ctx, 30*time.Second)
+			// Its message went out, so the context no longer ends with the caller.
+			waitForPostSendRetryReceipts(context.WithoutCancel(ctx), 30*time.Second)
 		}
 		return sendDelegateResponse{OK: true}, nil
 	})

@@ -22,9 +22,7 @@ func (c *Client) SendPoll(ctx context.Context, to types.JID, name string, option
 	}
 	var groupInfo *types.GroupInfo
 	if to.Server == types.GroupServer {
-		prepareCtx, stop := WithCallerCancel(ctx)
-		groupInfo, _ = cli.GetGroupInfo(prepareCtx, to)
-		stop()
+		groupInfo, _ = cli.GetGroupInfo(ctx, to)
 	}
 	msg := buildPollCreationMessage(name, options, selectable, isCommunityAnnouncementGroup(groupInfo))
 	if ephemeral {
@@ -99,11 +97,9 @@ func (c *Client) SendPollVote(ctx context.Context, pollInfo *types.MessageInfo, 
 		return "", fmt.Errorf("poll info is required")
 	}
 
-	prepareCtx, stop := WithCallerCancel(ctx)
-	defer stop()
-	info := rewritePollVoteInfoForLID(prepareCtx, cli, *pollInfo, resolvePNToLID)
+	info := rewritePollVoteInfoForLID(ctx, cli, *pollInfo, resolvePNToLID)
 
-	msg, err := cli.BuildPollVote(prepareCtx, &info, options)
+	msg, err := cli.BuildPollVote(ctx, &info, options)
 	if err != nil {
 		return "", fmt.Errorf("build poll vote: %w", err)
 	}

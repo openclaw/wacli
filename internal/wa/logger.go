@@ -87,12 +87,13 @@ func safeLibsignalMessage(message string) string {
 }
 
 type whatsmeowLogger struct {
-	module       string
-	min          int
-	w            io.Writer
-	mu           *sync.Mutex
-	onError      func(string, ...any)
-	onMessageAck func(string)
+	module        string
+	min           int
+	w             io.Writer
+	mu            *sync.Mutex
+	onError       func(string, ...any)
+	onMessageAck  func(string)
+	onMessageSend func(string)
 }
 
 var _ waLog.Logger = (*whatsmeowLogger)(nil)
@@ -130,12 +131,17 @@ func (l *whatsmeowLogger) Errorf(msg string, args ...any) {
 func (l *whatsmeowLogger) Warnf(msg string, args ...any) { l.outputf("WARN", msg, args...) }
 func (l *whatsmeowLogger) Infof(msg string, args ...any) { l.outputf("INFO", msg, args...) }
 func (l *whatsmeowLogger) Debugf(msg string, args ...any) {
-	// The pinned SDK emits no recovery-complete event. Its send logger
-	// sees the message ack after synchronous recovery finishes or is skipped.
-	if l.onMessageAck != nil && l.module == "Client/Send" && len(args) == 1 {
-		if n, ok := args[0].(*waBinary.Node); ok && n != nil && n.Tag == "ack" && n.Attrs["class"] == "message" {
-			if id, ok := n.Attrs["id"].(string); ok {
+	if l.module == "Client/Send" && len(args) == 1 {
+		if n, ok := args[0].(*waBinary.Node); ok && n != nil {
+			id, ok := n.Attrs["id"].(string)
+			switch {
+			// The pinned SDK emits no recovery-complete event. Its send logger
+			// sees the message ack after synchronous recovery finishes or is skipped.
+			case ok && l.onMessageAck != nil && n.Tag == "ack" && n.Attrs["class"] == "message":
 				l.onMessageAck(id)
+			// It also sees each message right before it is written to the socket.
+			case ok && l.onMessageSend != nil && n.Tag == "message":
+				l.onMessageSend(id)
 			}
 		}
 	}
@@ -144,12 +150,13 @@ func (l *whatsmeowLogger) Debugf(msg string, args ...any) {
 
 func (l *whatsmeowLogger) Sub(module string) waLog.Logger {
 	return &whatsmeowLogger{
-		module:       fmt.Sprintf("%s/%s", l.module, module),
-		min:          l.min,
-		w:            l.w,
-		mu:           l.mu,
-		onError:      l.onError,
-		onMessageAck: l.onMessageAck,
+		module:        fmt.Sprintf("%s/%s", l.module, module),
+		min:           l.min,
+		w:             l.w,
+		mu:            l.mu,
+		onError:       l.onError,
+		onMessageAck:  l.onMessageAck,
+		onMessageSend: l.onMessageSend,
 	}
 }
 
