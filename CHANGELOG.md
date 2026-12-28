@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Groups: add `groups events`, an offline history of participant joins, leaves, promotions and demotions that wacli observes live or after a reconnect, with actor, event time and observation time. Replayed notifications are stored once, and saved participant lists are unchanged. Thanks @carlosrve (#656).
+- Use less memory when ranking many matching recipients for `--to`, while keeping the same `--pick` order.
+- Skip redundant profile lookups that triggered `429: rate-overlimit` warnings when sending to a known phone/LID pair. Phone registration and device discovery still run. Restart `sync --follow` after updating. Thanks @nicolasbiondic (#713).
 
 ## 0.31.0 - 2026-12-23
 

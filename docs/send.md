@@ -34,6 +34,7 @@ wacli polls list [--chat RECIPIENT] [--limit N] [--json]
 - Channel JIDs use `...@newsletter`; `send text` and `send file` can target channels when the authenticated account has posting permission.
 - If a name matches multiple recipients, interactive terminals prompt.
 - In scripts, use `--pick N` to choose a displayed match.
+- wacli checks phone registration on every send. When the registered phone number and linked ID (LID) match the pair already saved in the session, it skips an extra profile lookup that can trigger a `429: rate-overlimit` warning. An explicit LID also skips that lookup when the saved mapping agrees in both directions. New or changed pairs still get the lookup. Device discovery and private reply author checks run separately. Restart `sync --follow` after upgrading.
 - Phone numbers may use common formatting such as `+1 (234) 567-8900`.
 - `send text` rejects the linked account's own phone-number or LID target by default. Pass `--allow-self` to explicitly attempt the send. WhatsApp may acknowledge these self-DMs without delivering them to Message Yourself, so `sent: true` still does not confirm device delivery. The flag also works when the send is delegated through a running `sync --follow` process.
 - Restart `sync --follow` after upgrading before using `--allow-self`: an older daemon retains its self-send rejection, which the CLI reports as an error. Upgrading the CLI does not change an already-running daemon.

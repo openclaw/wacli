@@ -2,6 +2,7 @@ package resolve
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -77,6 +78,12 @@ func Resolve(src Source, input string, limit int) ([]Candidate, error) {
 
 	const perSourceLimit = 10000
 
+	contacts, err := src.SearchContacts(q, perSourceLimit)
+	if err != nil {
+		return nil, fmt.Errorf("search contacts: %w", err)
+	}
+
+	contactCount := len(contacts)
 	seen := make(map[string]int)
 	var out []Candidate
 	add := func(c Candidate) {
@@ -89,19 +96,20 @@ func Resolve(src Source, input string, limit int) ([]Candidate, error) {
 			}
 			return
 		}
+		// A broad JID search can yield very few matches. Double only
+		// as distinct matches arrive, up to the contact count.
+		if n := len(out); n > 0 && n == cap(out) && n < contactCount {
+			out = slices.Grow(out, min(n, contactCount-n))
+		}
 		seen[c.JID] = len(out)
 		out = append(out, c)
 	}
 
 	qLower := strings.ToLower(q)
 
-	contacts, err := src.SearchContacts(q, perSourceLimit)
-	if err != nil {
-		return nil, fmt.Errorf("search contacts: %w", err)
-	}
 	for _, c := range contacts {
 		display := pickContactName(c)
-		score := rank(q, c.Name, c.Alias, c.Phone)
+		score := rank(qLower, c.Name, c.Alias, c.Phone)
 		if score == 0 && !strings.Contains(strings.ToLower(c.JID), qLower) {
 			score = scoreSubstring
 		}
@@ -124,7 +132,7 @@ func Resolve(src Source, input string, limit int) ([]Candidate, error) {
 			Name:   g.Name,
 			Detail: "group",
 			Kind:   KindGroup,
-			Score:  rank(q, g.Name),
+			Score:  rank(qLower, g.Name),
 		})
 	}
 
@@ -138,27 +146,54 @@ func Resolve(src Source, input string, limit int) ([]Candidate, error) {
 			Name:   ch.Name,
 			Detail: ch.Kind,
 			Kind:   KindChat,
-			Score:  rank(q, ch.Name),
+			Score:  rank(qLower, ch.Name),
 		})
 	}
 
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Score != out[j].Score {
-			return out[i].Score > out[j].Score
+	return rankedCandidates(out, limit), nil
+}
+
+func rankedCandidates(candidates []Candidate, limit int) []Candidate {
+	if len(candidates) < 2 {
+		return candidates
+	}
+
+	// Build keys after deduplication so a better match can replace a name.
+	type sortKey struct {
+		candidate *Candidate
+		lowerName string
+	}
+	order := make([]sortKey, len(candidates))
+	for i := range candidates {
+		order[i].candidate = &candidates[i]
+	}
+	lowerName := func(i int) string {
+		key := &order[i]
+		if key.lowerName == "" {
+			key.lowerName = strings.ToLower(key.candidate.Name)
 		}
-		if kindRank(out[i].Kind) != kindRank(out[j].Kind) {
-			return kindRank(out[i].Kind) < kindRank(out[j].Kind)
+		return key.lowerName
+	}
+	sort.SliceStable(order, func(i, j int) bool {
+		a, b := order[i].candidate, order[j].candidate
+		if a.Score != b.Score {
+			return a.Score > b.Score
 		}
-		if !strings.EqualFold(out[i].Name, out[j].Name) {
-			return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+		if ka, kb := kindRank(a.Kind), kindRank(b.Kind); ka != kb {
+			return ka < kb
 		}
-		return out[i].JID < out[j].JID
+		// Unicode folding can equate names with different lowercase forms.
+		if !strings.EqualFold(a.Name, b.Name) {
+			return lowerName(i) < lowerName(j)
+		}
+		return a.JID < b.JID
 	})
 
-	if len(out) > limit {
-		out = out[:limit]
+	result := make([]Candidate, min(limit, len(order)))
+	for i := range result {
+		result[i] = *order[i].candidate
 	}
-	return out, nil
+	return result
 }
 
 func shouldReplace(old, next Candidate) bool {
@@ -189,11 +224,7 @@ func pickContactName(c store.Contact) string {
 	return strings.TrimSpace(c.Phone)
 }
 
-func rank(query string, haystacks ...string) int {
-	q := strings.ToLower(strings.TrimSpace(query))
-	if q == "" {
-		return 0
-	}
+func rank(qLower string, haystacks ...string) int {
 	best := 0
 	for _, h := range haystacks {
 		h = strings.ToLower(strings.TrimSpace(h))
@@ -202,13 +233,13 @@ func rank(query string, haystacks ...string) int {
 		}
 		score := 0
 		switch {
-		case h == q:
-			score = ScoreExact
-		case strings.HasPrefix(h, q):
+		case h == qLower:
+			return ScoreExact
+		case strings.HasPrefix(h, qLower):
 			score = scorePrefix
-		case hasWordPrefix(h, q):
+		case hasWordPrefix(h, qLower):
 			score = scoreWordStart
-		case strings.Contains(h, q):
+		case strings.Contains(h, qLower):
 			score = scoreSubstring
 		}
 		if score > best {

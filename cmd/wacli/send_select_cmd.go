@@ -121,7 +121,7 @@ func newSendSelectCmd(flags *rootFlags) *cobra.Command {
 			if err := a.Connect(ctx, false, nil); err != nil {
 				return err
 			}
-			toJID = warmupRecipient(ctx, a.WA(), toJID, os.Stderr)
+			toJID = wa.WarmupRecipient(ctx, a.WA(), toJID, os.Stderr)
 
 			res, err := sendButtonListSelection(ctx, a, toJID, msgID, req)
 			if err != nil {
