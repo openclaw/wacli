@@ -31,7 +31,8 @@ type fakeSendFileWA struct {
 	mappedChat types.JID
 	wireTarget types.JID
 	sent       *waProto.Message
-	unnamed    bool // no contact name: only the bare address comes back
+	unnamed    bool   // no contact name: only the bare address comes back
+	lidName    string // contact name kept under the LID only
 }
 
 func (f *fakeSendFileWA) Upload(_ context.Context, data []byte, _ whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
@@ -47,6 +48,9 @@ func (f *fakeSendFileWA) SendProtoMessage(_ context.Context, to types.JID, msg *
 }
 
 func (f *fakeSendFileWA) ResolveChatName(_ context.Context, chat types.JID, _ string) string {
+	if f.lidName != "" && chat.Server == types.HiddenUserServer {
+		return f.lidName
+	}
 	if f.unnamed {
 		return chat.String()
 	}

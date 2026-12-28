@@ -21,6 +21,7 @@ func TestSendStickerKeepsTheRecipientsOneChat(t *testing.T) {
 		{name: "known phone number", mapped: phone, stored: phone},
 		{name: "known phone number without a contact name", mapped: phone, stored: phone, unnamed: true},
 		{name: "unknown phone number", stored: lid},
+		{name: "phone number learned after the chat was stored", mapped: phone, stored: lid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, db, _ := newSendFileFixture(t)
@@ -49,5 +50,25 @@ func TestSendStickerKeepsTheRecipientsOneChat(t *testing.T) {
 				t.Fatalf("chats = %+v, err %v", chats, err)
 			}
 		})
+	}
+}
+
+// WhatsApp can keep a contact's name under the LID only.
+func TestSendStickerUsesTheContactNameKeptUnderTheLID(t *testing.T) {
+	phone := types.NewJID("15550000001", types.DefaultUserServer)
+	lid := types.NewJID("20001", types.HiddenUserServer)
+	a, db, _ := newSendFileFixture(t)
+	fake := a.wa.(*fakeSendFileWA)
+	fake.mappedChat = phone
+	fake.unnamed = true
+	fake.lidName = "Ana"
+
+	res, err := sendSticker(context.Background(), a, lid, minimalStickerWebP(t), sendStickerOptions{})
+	if err != nil || res.storeWarning != nil {
+		t.Fatalf("outcome = %+v, err %v", res, err)
+	}
+	chats, err := db.ListChats("Ana", 10)
+	if err != nil || len(chats) != 1 || chats[0].JID != phone.String() {
+		t.Fatalf("chats = %+v, err %v", chats, err)
 	}
 }

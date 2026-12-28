@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -70,14 +71,7 @@ func sendSticker(ctx context.Context, a sendApp, to types.JID, filePath string, 
 	now := time.Now().UTC()
 	name := filepath.Base(filePath)
 	// Keep the wire destination. History has one chat per person.
-	chat := canonicalOutboundChat(ctx, a.WA(), to)
-	chatName := a.WA().ResolveChatName(ctx, chat, "")
-	if chatName == chat.String() {
-		// Nothing names the recipient now. Keep the name stored earlier.
-		if stored, err := a.DB().GetChat(chatName); err == nil && strings.TrimSpace(stored.Name) != "" {
-			chatName = stored.Name
-		}
-	}
+	chat, chatName := outboundStickerChat(ctx, a, to)
 	var storeErr error
 	if err := a.DB().UpsertChat(chat.String(), chatKindFromJID(chat), chatName, now); err != nil {
 		storeErr = fmt.Errorf("chat update: %w", err)
@@ -113,6 +107,39 @@ func sendSticker(ctx context.Context, a sendApp, to types.JID, filePath string, 
 		},
 		storeWarning: storeErr,
 	}, nil
+}
+
+// outboundStickerChat picks the chat that records a sent sticker, and its name.
+func outboundStickerChat(ctx context.Context, a sendApp, to types.JID) (types.JID, string) {
+	wire := to.ToNonAD()
+	phone := canonicalOutboundChat(ctx, a.WA(), to)
+	chat := phone
+	if phone != wire {
+		// The lookup before this send may be the first to map the two. Until
+		// sync merges them, a second chat would hide the first one's state.
+		if _, err := a.DB().GetChat(phone.String()); errors.Is(err, sql.ErrNoRows) {
+			if _, err := a.DB().GetChat(wire.String()); err == nil {
+				chat = wire
+			}
+		}
+	}
+
+	if name := a.WA().ResolveChatName(ctx, phone, ""); name != phone.String() {
+		return chat, name
+	}
+	// Keep the name stored earlier. A bare address is not a name.
+	if stored, err := a.DB().GetChat(chat.String()); err == nil {
+		if name := strings.TrimSpace(stored.Name); name != "" && name != chat.String() && name != phone.String() {
+			return chat, name
+		}
+	}
+	if phone != wire {
+		// A contact can be named under the LID only.
+		if name := a.WA().ResolveChatName(ctx, wire, ""); name != wire.String() {
+			return chat, name
+		}
+	}
+	return chat, chat.String()
 }
 
 func newStickerMessage(up whatsmeow.UploadResponse, info *waProto.ContextInfo, meta webPStickerMetadata) *waProto.Message {
