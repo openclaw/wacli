@@ -136,6 +136,13 @@ func TestSyncFollowComesBackOnline(t *testing.T) {
 			time.Sleep(5 * time.Minute)
 			s.down.Store(false)
 		}, online: 6 * time.Minute},
+		{name: "session opened elsewhere", outage: func(t *testing.T, s *outageServer, _ *app.App) {
+			s.push <- waBinary.Node{Tag: "stream:error", Content: []waBinary.Node{{Tag: "conflict", Attrs: waBinary.Attrs{"type": "replaced"}}}}
+			time.Sleep(5 * time.Second)
+			if dials := s.dials.Load(); dials != 2 {
+				t.Errorf("%d dials soon after, want 2", dials)
+			}
+		}, online: 10 * time.Minute, dials: 2},
 		{name: "healthy connection", online: 10 * time.Minute, dials: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
