@@ -35,7 +35,6 @@ type Client struct {
 	healthGeneration    atomic.Uint64
 	phoneRecovery       atomic.Pointer[phoneRecoveryWait]
 	healthProbeInFlight atomic.Bool
-	sending             sync.Map // message ID to *sendCaller
 	opts                Options
 
 	mu              sync.Mutex

@@ -2,7 +2,14 @@ package wa_test
 
 import (
 	"context"
+	"net"
+	"net/http"
 	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -11,7 +18,7 @@ import (
 	"go.mau.fi/whatsmeow/types"
 )
 
-// A caller that leaves cancels its send until whatsmeow writes the message.
+// A caller that leaves cancels its send until the message goes out.
 // From then on the send waits for WhatsApp, so sync can store it.
 func TestDepartedCallerAroundSendStart(t *testing.T) {
 	group := types.NewJID("120363000000000001", types.GroupServer)
@@ -141,9 +148,6 @@ func TestDepartedCallerAroundSendStart(t *testing.T) {
 					t.Fatalf("first message: %v", err)
 				}
 			}
-			if n := wa.SendsInProgress(a.WA().(*wa.Client)); n != 0 {
-				t.Errorf("%d sends still registered after returning", n)
-			}
 			a.Close()
 			attempt.check(t, 0)
 			if !reached || attempt.sends != want {
@@ -156,61 +160,121 @@ func TestDepartedCallerAroundSendStart(t *testing.T) {
 	}
 }
 
-// Edits of one channel message share its ID. One that expires while it waits
-// its turn must not take the next one's protection with it.
-func TestExpiredChannelEditLeavesNextOneProtected(t *testing.T) {
-	channel := types.NewJID("120363000000000002", types.NewsletterServer)
-	s := newReplayServer(t)
-	dir := t.TempDir()
-	wa.PairedSessionStoreAt(t, filepath.Join(dir, "session.db"))
-	a, _ := s.client(t, dir)
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-	expiring, expire := context.WithCancel(ctx)
-	defer expire()
-	firstCtx, _ := wa.WithSendCaller(expiring)
-	nextCtx, leave := wa.WithSendCaller(ctx)
-	held, release := make(chan struct{}), make(chan struct{})
-	attempt := s.start(&replayAttempt{dir: dir, onMessage: func(message waBinary.Node) {
-		if message.Attrs["to"] != channel {
-			close(held)
-			<-release
-			return
+// heldConn stops at its next write once hold is set.
+type heldConn struct {
+	net.Conn
+	hold          atomic.Bool
+	held, release chan struct{}
+	resume        func()
+}
+
+func (c *heldConn) Write(p []byte) (int, error) {
+	if c.hold.CompareAndSwap(true, false) {
+		close(c.held)
+		<-c.release
+	}
+	return c.Conn.Write(p)
+}
+
+// waitsForSocket reports whether a message is blocked on whatsmeow's write lock.
+func waitsForSocket() bool {
+	buf := make([]byte, 1<<20)
+	for goroutine := range strings.SplitSeq(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+		if strings.Contains(goroutine, "sync.(*Mutex).Lock") && strings.Contains(goroutine, "(*NoiseSocket).SendFrame(") && strings.Contains(goroutine, "(*Client).SendMessage(") {
+			return true
 		}
-		leave()
-		time.Sleep(100 * time.Millisecond)
-	}})
-	if err := a.Connect(ctx, false, nil); err != nil {
-		t.Fatal(err)
 	}
-	holder, first, next := make(chan error, 1), make(chan error, 1), make(chan error, 1)
-	go func() {
-		_, err := a.WA().SendText(ctx, replayRecipient, "synthetic")
-		holder <- err
-	}()
-	<-held
-	edit := func(ctx context.Context, done chan error) {
-		_, err := a.WA().EditMessage(ctx, channel, "original", "synthetic", nil)
-		done <- err
-	}
-	go edit(firstCtx, first)
-	time.Sleep(200 * time.Millisecond)
-	expire()
-	go edit(nextCtx, next)
-	time.Sleep(200 * time.Millisecond)
-	close(release)
-	if err := <-holder; err != nil {
-		t.Fatalf("message holding the turn: %v", err)
-	}
-	if err := <-first; err == nil {
-		t.Fatal("the expired edit went out")
-	}
-	if err := <-next; err != nil {
-		t.Fatalf("next edit: %v, want it to wait for WhatsApp", err)
-	}
-	a.Close()
-	attempt.check(t, 0)
-	if attempt.sends != 2 {
-		t.Fatalf("messages=%d, want the first one and the next edit", attempt.sends)
+	return false
+}
+
+// Another write to the socket is stuck, so the message waits for its turn. It
+// must not go out if its caller leaves meanwhile, only if it leaves later.
+func TestDepartedCallerWaitingForSocket(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		to   types.JID
+		sent bool
+	}{
+		{"direct, caller leaves while it waits", replayRecipient, false},
+		{"direct, caller leaves once it is out", replayRecipient, true},
+		{"channel, caller leaves while it waits", types.NewJID("120363000000000002", types.NewsletterServer), false},
+		{"channel, caller leaves once it is out", types.NewJID("120363000000000002", types.NewsletterServer), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newReplayServer(t)
+			dir := t.TempDir()
+			wa.PairedSessionStoreAt(t, filepath.Join(dir, "session.db"))
+			a, cli := s.client(t, dir)
+			conn := &heldConn{held: make(chan struct{}), release: make(chan struct{})}
+			conn.resume = sync.OnceFunc(func() { close(conn.release) })
+			t.Cleanup(conn.resume)
+			cli.SetWebsocketHTTPClient(&http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				var err error
+				conn.Conn, err = new(net.Dialer).DialContext(ctx, network, addr)
+				return conn, err
+			}}})
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			sendCtx, leave := wa.WithSendCaller(ctx)
+			var received []any
+			attempt := s.start(&replayAttempt{dir: dir, onLookup: func(_ waBinary.Node, reply *waBinary.Node) {
+				// Both device lists, so that whatsmeow keeps them for later.
+				var users []waBinary.Node
+				for _, jid := range []types.JID{replayRecipient, cli.Store.GetLID().ToNonAD()} {
+					device := waBinary.Node{Tag: "device", Attrs: waBinary.Attrs{"id": "0"}}
+					devices := waBinary.Node{Tag: "devices", Content: []waBinary.Node{{Tag: "device-list", Content: []waBinary.Node{device}}}}
+					users = append(users, waBinary.Node{Tag: "user", Attrs: waBinary.Attrs{"jid": jid}, Content: []waBinary.Node{devices}})
+				}
+				reply.Content = []waBinary.Node{{Tag: "usync", Content: []waBinary.Node{{Tag: "list", Content: users}}}}
+			}, onMessage: func(message waBinary.Node) {
+				if received = append(received, message.Attrs["id"]); len(received) == 2 && tc.sent {
+					leave()
+					time.Sleep(100 * time.Millisecond)
+				}
+			}})
+			if err := a.Connect(ctx, false, nil); err != nil {
+				t.Fatal(err)
+			}
+			// After this one, a direct message needs no lookups.
+			first, err := a.WA().SendText(ctx, tc.to, "first")
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn.hold.Store(true)
+			go func() { _ = a.WA().SendChatPresence(ctx, replayRecipient, types.ChatPresenceComposing, "") }()
+			<-conn.held
+			type result struct {
+				id  types.MessageID
+				err error
+			}
+			done := make(chan result, 1)
+			go func() {
+				id, err := a.WA().SendText(sendCtx, tc.to, "synthetic")
+				done <- result{id, err}
+			}()
+			for !waitsForSocket() {
+				if time.Sleep(5 * time.Millisecond); ctx.Err() != nil {
+					t.Fatal("the message never got to the socket")
+				}
+			}
+			if !tc.sent {
+				leave()
+			}
+			conn.resume()
+			got := <-done
+			last, err := a.WA().SendText(ctx, tc.to, "last")
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.Close()
+			attempt.check(t, 0)
+			want := []any{first, last}
+			if tc.sent {
+				want = []any{first, got.id, last}
+			}
+			if !slices.Equal(received, want) || (got.err == nil) != tc.sent {
+				t.Fatalf("send: %+v; the server received %v, want %v", got, received, want)
+			}
+		})
 	}
 }

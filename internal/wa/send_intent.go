@@ -16,20 +16,7 @@ func (c *Client) sendTrackedMessage(ctx context.Context, cli *whatsmeow.Client, 
 		extra.ID = cli.GenerateMessageID()
 	}
 	if caller, ok := ctx.Value(sendCallerKey{}).(*sendCaller); ok {
-		id := extra.ID
-		// whatsmeow edits or deletes a channel message under that message's own ID.
-		if to.Server == types.NewsletterServer {
-			change := msg.GetProtocolMessage()
-			if edit := msg.GetEditedMessage(); edit != nil {
-				change = edit.GetMessage().GetProtocolMessage()
-			}
-			if target := change.GetKey().GetID(); target != "" {
-				id = target
-			}
-		}
-		c.sending.Store(id, caller)
-		// A later change to the same channel message can own the entry by now.
-		defer c.sending.CompareAndDelete(id, caller)
+		ctx = sendContext{ctx, caller}
 	}
 	return sendWithIntent(ctx, to, extra, c.opts.RecordSendIntent, func(extra whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 		return cli.SendMessage(ctx, to, msg, extra)
