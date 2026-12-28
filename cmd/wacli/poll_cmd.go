@@ -280,12 +280,17 @@ func buildPollVoteInfoForChats(ctx context.Context, a pollVoteApp, chat types.JI
 	return info, knownOptions, selectableCount, chatJID, nil
 }
 
+// primaryPollChatJID is the first of pollChatJIDCandidates. It needs no LID,
+// which sync would ask WhatsApp for when none is stored.
 func primaryPollChatJID(ctx context.Context, a pollVoteApp, jid types.JID) string {
-	candidates := pollChatJIDCandidates(ctx, a, jid)
-	if len(candidates) == 0 {
-		return ""
+	if a != nil {
+		if _, err := os.Stat(filepath.Join(a.StoreDir(), "session.db")); err == nil {
+			if resolver, _ := a.LocalResolver(); resolver != nil {
+				jid = resolver.ResolveLIDToPN(ctx, jid)
+			}
+		}
 	}
-	return candidates[0]
+	return canonicalCLIJID(jid).String()
 }
 
 func pollChatJIDCandidates(ctx context.Context, a pollVoteApp, jid types.JID) []string {
