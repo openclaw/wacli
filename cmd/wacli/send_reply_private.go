@@ -186,6 +186,8 @@ func privateReplyHistoryChat(ctx context.Context, sender textMessageSender, db *
 	if to.Server != types.HiddenUserServer {
 		return to
 	}
+	ctx, stop := wa.WithCallerCancel(ctx)
+	defer stop()
 	phone := sender.ResolveLIDToPN(ctx, to).ToNonAD()
 	if phone.Server != types.DefaultUserServer {
 		return to

@@ -260,7 +260,9 @@ func isNoRows(err error) bool {
 }
 
 func loadMessageMutationTarget(ctx context.Context, a pollVoteApp, chat, id string) (store.Message, types.JID, error) {
-	chatJIDs, err := messageChatJIDFilter(wa.CallerContext(ctx), a, chat)
+	ctx, stop := wa.WithCallerCancel(ctx)
+	defer stop()
+	chatJIDs, err := messageChatJIDFilter(ctx, a, chat)
 	if err != nil {
 		return store.Message{}, types.JID{}, err
 	}

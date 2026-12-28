@@ -472,7 +472,8 @@ func TestDepartedCallerIsNotRetried(t *testing.T) {
 	}
 }
 
-// heldLookupWA never answers a lookup, and its caller leaves during it.
+// heldLookupWA never answers a lookup, and its caller leaves or its attempt
+// ends during it.
 type heldLookupWA struct {
 	app.WAClient
 	leave     func()
@@ -513,11 +514,11 @@ func (*heldLookupWA) GetUserInfo(ctx context.Context, _ []types.JID) (map[types.
 func (*heldLookupWA) LinkedJID() string { return "" }
 
 func (*heldLookupWA) SendProtoMessage(ctx context.Context, _ types.JID, _ *waProto.Message) (types.MessageID, error) {
-	return "", wa.CallerContext(ctx).Err()
+	return "", errors.Join(ctx.Err(), wa.CallerContext(ctx).Err())
 }
 
 func (*heldLookupWA) SendPollVote(ctx context.Context, _ *types.MessageInfo, _ []string) (types.MessageID, error) {
-	return "", wa.CallerContext(ctx).Err()
+	return "", errors.Join(ctx.Err(), wa.CallerContext(ctx).Err())
 }
 
 type heldLookupApp struct {
@@ -532,14 +533,38 @@ func (a heldLookupApp) DB() *store.DB                             { return a.db 
 func (a heldLookupApp) StoreDir() string                          { return a.dir }
 func (a heldLookupApp) LocalResolver() (app.LocalResolver, error) { return a.wa, nil }
 
-// The lookups before a send must not hold up the next one.
+// heldIdentityWA knows the phone number of an account, and never answers
+// whose number it is now.
+type heldIdentityWA struct {
+	*heldLookupWA
+	phone types.JID
+}
+
+func (f heldIdentityWA) ResolveLIDToPN(context.Context, types.JID) types.JID { return f.phone }
+
+func (f heldIdentityWA) GetUserInfo(ctx context.Context, _ []types.JID) (map[types.JID]types.UserInfo, error) {
+	return nil, f.hold(ctx)
+}
+
+// The lookups before a send must not hold up the next one: they end when the
+// caller leaves, and when their own attempt does.
 func TestDepartedCallerEndsLookups(t *testing.T) {
 	person := types.NewJID("15550000001", types.DefaultUserServer)
 	group := types.NewJID("120363000000000001", types.GroupServer)
 	for name, lookup := range map[string]func(context.Context, heldLookupApp, string) error{
 		"registration": func(ctx context.Context, a heldLookupApp, _ string) error {
 			warmupDelegatedRecipient(ctx, a, person)
-			return wa.CallerContext(ctx).Err()
+			return errors.Join(ctx.Err(), wa.CallerContext(ctx).Err())
+		},
+		"private reply chat": func(ctx context.Context, a heldLookupApp, _ string) error {
+			lid := types.NewJID("20001", types.HiddenUserServer)
+			if err := a.db.UpsertChat(person.String(), "dm", "Synthetic", time.Now()); err != nil {
+				return err
+			}
+			if got := privateReplyHistoryChat(ctx, heldIdentityWA{a.wa, person}, a.db, lid); got != lid {
+				t.Errorf("history chat = %s, want the unverified number left alone", got)
+			}
+			return errors.Join(ctx.Err(), wa.CallerContext(ctx).Err())
 		},
 		"text quote": func(ctx context.Context, a heldLookupApp, _ string) error {
 			_, err := sendTextMessage(ctx, a, person, "hi", "quoted", "", nil, nil, textEphemeralOptions{}, textSendOptions{})
@@ -570,23 +595,31 @@ func TestDepartedCallerEndsLookups(t *testing.T) {
 			return err
 		},
 	} {
-		t.Run(name, func(t *testing.T) {
-			_, db, _ := newSendFileFixture(t)
-			caller, leave := context.WithCancel(t.Context())
-			defer leave()
-			a := heldLookupApp{wa: &heldLookupWA{leave: leave}, db: db, dir: t.TempDir()}
-			sticker := filepath.Join(a.dir, "sticker.webp")
-			for path, data := range map[string][]byte{sticker: testWebPVP8X(512, 512, false, nil), filepath.Join(a.dir, "session.db"): nil} {
-				if err := os.WriteFile(path, data, 0o600); err != nil {
-					t.Fatal(err)
+		for _, end := range []string{"caller leaves", "attempt ends"} {
+			t.Run(name+" "+end, func(t *testing.T) {
+				_, db, _ := newSendFileFixture(t)
+				caller, leave := context.WithCancel(t.Context())
+				defer leave()
+				attempt, expire := context.WithCancel(t.Context())
+				defer expire()
+				ended, stop := caller, leave
+				if end == "attempt ends" {
+					ended, stop = attempt, expire
 				}
-			}
-			if err := lookup(wa.WithCaller(t.Context(), caller), a, sticker); err == nil {
-				t.Error("the send went on after its caller left")
-			}
-			if caller.Err() == nil || a.wa.keptGoing {
-				t.Fatalf("looked up=%v kept going=%v, want the lookup canceled", caller.Err() != nil, a.wa.keptGoing)
-			}
-		})
+				a := heldLookupApp{wa: &heldLookupWA{leave: stop}, db: db, dir: t.TempDir()}
+				sticker := filepath.Join(a.dir, "sticker.webp")
+				for path, data := range map[string][]byte{sticker: testWebPVP8X(512, 512, false, nil), filepath.Join(a.dir, "session.db"): nil} {
+					if err := os.WriteFile(path, data, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := lookup(wa.WithCaller(attempt, caller), a, sticker); err == nil {
+					t.Error("the send went on")
+				}
+				if ended.Err() == nil || a.wa.keptGoing {
+					t.Fatalf("looked up=%v kept going=%v, want the lookup canceled", ended.Err() != nil, a.wa.keptGoing)
+				}
+			})
+		}
 	}
 }

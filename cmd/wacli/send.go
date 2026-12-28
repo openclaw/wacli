@@ -316,7 +316,7 @@ func sendTextMessageWithSender(ctx context.Context, sender textMessageSender, db
 			return "", err
 		}
 	}
-	prepareCtx, stop := withCallerCancel(ctx)
+	prepareCtx, stop := wa.WithCallerCancel(ctx)
 	defer stop()
 	var reply *waProto.ContextInfo
 	var err error
@@ -525,7 +525,7 @@ func fetchLinkPreview(ctx context.Context, text string, disabled bool) (*linkpre
 	if rawURL == "" {
 		return nil, ""
 	}
-	ctx, stop := withCallerCancel(ctx)
+	ctx, stop := wa.WithCallerCancel(ctx)
 	defer stop()
 	previewCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

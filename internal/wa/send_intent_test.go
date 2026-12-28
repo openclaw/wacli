@@ -75,6 +75,9 @@ func TestSendStartGuardSurvivesPairing(t *testing.T) {
 	if _, ok := device.Sessions.(*sendStartStore); ok {
 		t.Fatal("test premise: saving the device should replace the session store")
 	}
+	if _, ok := device.EventBuffer.(*sendStartBuffer); ok {
+		t.Fatal("test premise: saving the device should replace the event buffer")
+	}
 	c.client.DangerousInternals().DispatchEvent(&events.PairSuccess{ID: *device.ID})
 
 	departed := errors.New("the caller left")
@@ -85,5 +88,11 @@ func TestSendStartGuardSurvivesPairing(t *testing.T) {
 	}
 	if saved, err := device.Sessions.HasSession(t.Context(), address); err != nil || saved {
 		t.Fatalf("saved=%v err=%v, want no session saved", saved, err)
+	}
+	// Only a channel message starts here. The others still have lookups ahead.
+	for server, want := range map[string]error{types.NewsletterServer: departed, types.DefaultUserServer: nil} {
+		if err := device.EventBuffer.AddOutgoingEvent(ctx, types.NewJID("15550000001", server), "id", "wa", []byte{1}); !errors.Is(err, want) {
+			t.Fatalf("%s: err = %v, want %v", server, err, want)
+		}
 	}
 }

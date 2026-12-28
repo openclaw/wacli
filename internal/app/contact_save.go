@@ -27,7 +27,9 @@ type SavedContact struct {
 // Debt is settled only after coverage and a successful journal drain; partial
 // decoding can advance the SDK cursor without applying the batch's names.
 func (a *App) SaveContact(ctx context.Context, target types.JID, fullName, firstName string, phonebook bool) (SavedContact, error) {
-	lid := a.wa.ResolvePNToLID(wa.CallerContext(ctx), target)
+	prepareCtx, stop := wa.WithCallerCancel(ctx)
+	lid := a.wa.ResolvePNToLID(prepareCtx, target)
+	stop()
 	if lid.Server != types.HiddenUserServer || lid.User == "" {
 		return SavedContact{}, fmt.Errorf("could not find the WhatsApp ID (LID) of %s; nothing was saved (is the number on WhatsApp?)", target.User)
 	}

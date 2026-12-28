@@ -402,7 +402,8 @@ func TestDepartedCallerCancelsSaveDuringRefresh(t *testing.T) {
 	release()
 }
 
-// heldLookupWA never answers a lookup, and its caller leaves during it.
+// heldLookupWA never answers a lookup, and its caller leaves or its own limit
+// ends during it.
 type heldLookupWA struct {
 	*fakeWA
 	leave     func()
@@ -455,6 +456,19 @@ func TestDepartedCallerCancelsLookupBeforeWrite(t *testing.T) {
 			}
 			if n := len(f.markReadCalls) + len(f.saveContactCalls); n != 0 {
 				t.Errorf("sent %d changes after the caller left", n)
+			}
+		})
+		// The lookup also ends with the request itself while the caller stays.
+		t.Run(name+" request ends", func(t *testing.T) {
+			a, f := newContactSaveTestApp(t)
+			seedReceiptChat(t, a, group, "group", []store.UpsertMessageParams{{MsgID: "in-1", SenderJID: testContactPN.String()}}, 1)
+			request, end := context.WithCancel(t.Context())
+			defer end()
+			client := &heldLookupWA{fakeWA: f, leave: end}
+			a.wa = client
+			_ = write(a, wa.WithCaller(request, t.Context()))
+			if request.Err() == nil || client.keptGoing {
+				t.Errorf("looked up=%v kept going=%v, want the lookup canceled", request.Err() != nil, client.keptGoing)
 			}
 		})
 	}

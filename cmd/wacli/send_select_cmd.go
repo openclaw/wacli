@@ -212,8 +212,10 @@ func sendButtonListSelection(ctx context.Context, a *app.App, chat types.JID, ta
 }
 
 func loadSelectTargetMessage(ctx context.Context, a pollVoteApp, chat types.JID, msgID string) (store.Message, string, error) {
+	ctx, stop := wa.WithCallerCancel(ctx)
+	defer stop()
 	var lastErr error = sql.ErrNoRows
-	for _, chatJID := range pollChatJIDCandidates(wa.CallerContext(ctx), a, chat) {
+	for _, chatJID := range pollChatJIDCandidates(ctx, a, chat) {
 		msg, err := a.DB().GetMessage(chatJID, msgID)
 		if err == nil {
 			if msg.FromMe {

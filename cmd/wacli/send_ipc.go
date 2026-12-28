@@ -947,7 +947,7 @@ func writeDelegatedSendOutput(flags *rootFlags, kind string, resp sendDelegateRe
 }
 
 func warmupDelegatedRecipient(ctx context.Context, a interface{ WA() app.WAClient }, jid types.JID) types.JID {
-	ctx, stop := withCallerCancel(ctx)
+	ctx, stop := wa.WithCallerCancel(ctx)
 	defer stop()
 	return wa.WarmupRecipient(ctx, a.WA(), jid, os.Stderr)
 }

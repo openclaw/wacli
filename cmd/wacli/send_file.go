@@ -157,7 +157,7 @@ func sendFile(ctx context.Context, a sendApp, to types.JID, filePath string, opt
 	if isNewsletter && (strings.TrimSpace(opts.replyTo) != "" || strings.TrimSpace(opts.replyToSender) != "") {
 		return sendFileOutcome{}, fmt.Errorf("quoted file replies are not supported for channels")
 	}
-	prepareCtx, stop := withCallerCancel(ctx)
+	prepareCtx, stop := wa.WithCallerCancel(ctx)
 	defer stop()
 	// Quote before uploading, so a message that cannot be quoted is refused
 	// without spending an upload.
