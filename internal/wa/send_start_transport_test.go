@@ -125,7 +125,11 @@ func TestDepartedCallerAroundSendStart(t *testing.T) {
 					_, err := a.WA().SendText(ctx, replayRecipient, "first")
 					first <- err
 				}()
-				<-held
+				select {
+				case <-held:
+				case err := <-first:
+					t.Fatalf("the first message did not hold up the next: %v", err)
+				}
 				go func() {
 					time.Sleep(200 * time.Millisecond)
 					leave()
@@ -242,7 +246,11 @@ func TestDepartedCallerWaitingForSocket(t *testing.T) {
 			}
 			conn.hold.Store(true)
 			go func() { _ = a.WA().SendChatPresence(ctx, replayRecipient, types.ChatPresenceComposing, "") }()
-			<-conn.held
+			select {
+			case <-conn.held:
+			case <-ctx.Done():
+				t.Fatal("no other write got stuck")
+			}
 			type result struct {
 				id  types.MessageID
 				err error
