@@ -128,6 +128,8 @@ func applyLinkPreviewImage(ctx context.Context, up linkPreviewUploader, ext *waP
 	if err != nil || w < linkPreviewMinLargeWidth {
 		return ""
 	}
+	ctx, stop := withCallerCancel(ctx)
+	defer stop()
 	upCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	resp, err := up.Upload(upCtx, hq, whatsmeow.MediaLinkThumbnail)

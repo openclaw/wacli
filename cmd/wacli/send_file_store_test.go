@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/openclaw/wacli/internal/app"
+	"github.com/openclaw/wacli/internal/linkpreview"
 	"github.com/openclaw/wacli/internal/out"
 	"github.com/openclaw/wacli/internal/store"
 	"go.mau.fi/whatsmeow"
@@ -220,8 +221,9 @@ func TestSendFileStatusPersistsHistory(t *testing.T) {
 // departingSendWA lets a send's caller leave at one step of the send.
 type departingSendWA struct {
 	*fakeSendFileWA
-	at    string
-	leave context.CancelFunc
+	at        string
+	leave     context.CancelFunc
+	keptGoing bool
 }
 
 func (f *departingSendWA) Upload(ctx context.Context, data []byte, kind whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
@@ -232,6 +234,7 @@ func (f *departingSendWA) Upload(ctx context.Context, data []byte, kind whatsmeo
 		case <-ctx.Done():
 			return whatsmeow.UploadResponse{}, ctx.Err()
 		case <-time.After(5 * time.Second):
+			f.keptGoing = true
 			return whatsmeow.UploadResponse{}, errors.New("the upload kept going")
 		}
 	case "uploaded":
@@ -297,6 +300,11 @@ func TestDepartedCallerDuringMediaSend(t *testing.T) {
 			_, err := sendStatus(ctx, a, sendDelegateRequest{File: path, MIME: "video/mp4"})
 			return err
 		}},
+		{"text with a link preview", to, nil, func(ctx context.Context, a sendApp, _ string) error {
+			preview := &linkpreview.Preview{URL: "https://example.com", Title: "Example", Thumbnail: testPNG(t, 400, 200)}
+			_, storeErr, err := sendTextWithHistory(ctx, a, nil, to, "see https://example.com", "", "", preview, nil, textEphemeralOptions{}, textSendOptions{})
+			return errors.Join(storeErr, err)
+		}},
 	} {
 		for _, at := range []string{"uploading", "uploaded", "submitted"} {
 			t.Run(tc.name+" "+at, func(t *testing.T) {
@@ -319,8 +327,8 @@ func TestDepartedCallerDuringMediaSend(t *testing.T) {
 					if err != nil || storedErr != nil {
 						t.Fatalf("send: %v, stored: %v; want it stored", err, storedErr)
 					}
-				} else if !errors.Is(err, context.Canceled) || client.sent != nil || storedErr == nil {
-					t.Fatalf("err=%v sent=%v stored=%v; want nothing sent", err, client.sent != nil, storedErr == nil)
+				} else if !errors.Is(err, context.Canceled) || client.keptGoing || client.sent != nil || storedErr == nil {
+					t.Fatalf("err=%v upload kept going=%v sent=%v stored=%v; want nothing sent", err, client.keptGoing, client.sent != nil, storedErr == nil)
 				}
 			})
 		}

@@ -349,6 +349,10 @@ func sendTextMessageWithSender(ctx context.Context, sender textMessageSender, db
 	if err != nil {
 		return "", err
 	}
+	// Nothing is sent yet, so a caller that left still cancels the message.
+	if err := app.CallerContext(ctx).Err(); err != nil {
+		return "", err
+	}
 	if plainText && !resolved.enabled {
 		return sender.SendText(ctx, to, text)
 	}
@@ -523,6 +527,8 @@ func fetchLinkPreview(ctx context.Context, text string, disabled bool) (*linkpre
 	if rawURL == "" {
 		return nil, ""
 	}
+	ctx, stop := withCallerCancel(ctx)
+	defer stop()
 	previewCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	preview, err := linkpreview.Fetch(previewCtx, nil, rawURL)
