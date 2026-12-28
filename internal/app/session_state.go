@@ -1,9 +1,11 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -63,6 +65,7 @@ type sessionObservation struct {
 	confirmed      bool
 	terminalErr    error
 	persistenceErr error
+	refusedUntil   time.Time
 	changed        chan struct{}
 }
 
@@ -99,6 +102,7 @@ func (s *sessionObservation) confirmLogin() error {
 		return nil
 	}
 	s.terminalErr = nil
+	s.refusedUntil = time.Time{}
 	s.persistenceErr = ClearSessionRevoked(s.storeDir)
 	s.confirmed = s.persistenceErr == nil
 	return s.persistenceErr
@@ -117,8 +121,10 @@ func (s *sessionObservation) observe(evt any) error {
 		}
 		return s.rejectLogin(fmt.Errorf("WhatsApp login failed: %s", v.Reason), revokedReason)
 	case *events.ClientOutdated:
+		s.refuseFor(math.MaxInt64)
 		return s.rejectLogin(fmt.Errorf("WhatsApp client is outdated; update wacli and try again"), "")
 	case *events.TemporaryBan:
+		s.refuseFor(cmp.Or(v.Expire, math.MaxInt64))
 		return s.rejectLogin(fmt.Errorf("WhatsApp account is temporarily banned: %s", v), "")
 	case *events.StreamReplaced:
 		return s.rejectLogin(fmt.Errorf("WhatsApp stream was replaced by another client"), "")
@@ -152,6 +158,25 @@ func (s *sessionObservation) rejectLogin(err error, revokedReason string) error 
 		s.persistenceErr = MarkSessionRevoked(s.storeDir, revokedReason)
 	}
 	return s.persistenceErr
+}
+
+// refuseFor keeps sync from reconnecting on its own for d. terminalErr can't tell
+// it: that keeps only the first error, and the next Connect clears it.
+func (s *sessionObservation) refuseFor(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refusedUntil = nowUTC().Add(d)
+}
+
+// canReconnect reports whether sync may connect on its own: no other Connect is
+// running, and WhatsApp isn't refusing this client.
+func (a *App) canReconnect() bool {
+	if len(a.connectGate) == 0 {
+		return false
+	}
+	a.sessionState.mu.Lock()
+	defer a.sessionState.mu.Unlock()
+	return !nowUTC().Before(a.sessionState.refusedUntil)
 }
 
 func (s *sessionObservation) waitForLogin(ctx context.Context) error {
