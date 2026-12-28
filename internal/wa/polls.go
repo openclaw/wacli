@@ -22,7 +22,7 @@ func (c *Client) SendPoll(ctx context.Context, to types.JID, name string, option
 	}
 	var groupInfo *types.GroupInfo
 	if to.Server == types.GroupServer {
-		groupInfo, _ = cli.GetGroupInfo(ctx, to)
+		groupInfo, _ = cli.GetGroupInfo(CallerContext(ctx), to)
 	}
 	msg := buildPollCreationMessage(name, options, selectable, isCommunityAnnouncementGroup(groupInfo))
 	if ephemeral {
@@ -97,7 +97,7 @@ func (c *Client) SendPollVote(ctx context.Context, pollInfo *types.MessageInfo, 
 		return "", fmt.Errorf("poll info is required")
 	}
 
-	info := rewritePollVoteInfoForLID(ctx, cli, *pollInfo, resolvePNToLID)
+	info := rewritePollVoteInfoForLID(CallerContext(ctx), cli, *pollInfo, resolvePNToLID)
 
 	msg, err := cli.BuildPollVote(ctx, &info, options)
 	if err != nil {

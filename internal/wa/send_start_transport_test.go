@@ -34,6 +34,8 @@ func TestDepartedCallerAroundSendStart(t *testing.T) {
 		{"group", group, "confirmation", 1},
 		{"channel", channel, "before", 0},
 		{"channel", channel, "confirmation", 1},
+		{"poll", group, "members", 0},
+		{"poll vote", replayChat, "devices", 0},
 	} {
 		// The lookup is answered right after the caller leaves, or only once
 		// the send gave up.
@@ -49,7 +51,7 @@ func TestDepartedCallerAroundSendStart(t *testing.T) {
 				s := newReplayServer(t)
 				dir := t.TempDir()
 				wa.PairedSessionStoreAt(t, filepath.Join(dir, "session.db"))
-				a, _ := s.client(t, dir)
+				a, cli := s.client(t, dir)
 				caller, leave := context.WithCancel(t.Context())
 				defer leave()
 				returned := make(chan struct{})
@@ -100,7 +102,18 @@ func TestDepartedCallerAroundSendStart(t *testing.T) {
 				if tc.at == "before" {
 					leave()
 				}
-				id, err := a.WA().SendText(wa.WithCaller(ctx, caller), tc.to, "synthetic")
+				sendCtx := wa.WithCaller(ctx, caller)
+				var id types.MessageID
+				var err error
+				switch tc.name {
+				case "poll":
+					id, err = a.WA().SendPoll(sendCtx, tc.to, "synthetic", []string{"a", "b"}, 1, false)
+				case "poll vote":
+					cli.Store.LIDMigrationTimestamp = 1
+					id, err = a.WA().SendPollVote(sendCtx, &types.MessageInfo{ID: "poll", MessageSource: types.MessageSource{Chat: tc.to, Sender: tc.to}}, []string{"a"})
+				default:
+					id, err = a.WA().SendText(sendCtx, tc.to, "synthetic")
+				}
 				close(returned)
 				a.Close()
 				attempt.check(t, 0)

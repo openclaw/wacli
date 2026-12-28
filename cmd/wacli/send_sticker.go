@@ -46,8 +46,10 @@ func sendSticker(ctx context.Context, a sendApp, to types.JID, filePath string, 
 		return sendFileOutcome{}, err
 	}
 
+	prepareCtx, stop := withCallerCancel(ctx)
+	defer stop()
 	// Quote before uploading, as file sends do.
-	replyContext, err := buildReplyContextInfo(ctx, a.WA(), a.DB(), to, opts.replyTo, opts.replyToSender)
+	replyContext, err := buildReplyContextInfo(prepareCtx, a.WA(), a.DB(), to, opts.replyTo, opts.replyToSender)
 	if err != nil {
 		return sendFileOutcome{}, err
 	}
@@ -55,9 +57,7 @@ func sendSticker(ctx context.Context, a sendApp, to types.JID, filePath string, 
 	if err != nil {
 		return sendFileOutcome{}, err
 	}
-	uploadCtx, cancelUpload := withCallerCancel(ctx)
-	defer cancelUpload()
-	up, err := a.WA().Upload(uploadCtx, data, uploadType)
+	up, err := a.WA().Upload(prepareCtx, data, uploadType)
 	if err != nil {
 		return sendFileOutcome{}, err
 	}

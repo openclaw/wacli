@@ -173,18 +173,21 @@ func TestDisconnectedCallerAtDispatch(t *testing.T) {
 }
 
 // WhatsApp may already have a started change, so sync must finish and store it
-// after its caller disconnects. Deletes, lookups, downloads and typing stop.
+// after its caller disconnects. Deletes, lookups, downloads, read receipts and
+// typing stop.
 func TestDisconnectedCallerKeepsStartedChange(t *testing.T) {
 	keeps := []sendDelegateRequest{
 		{Kind: "text"}, {Kind: chatStateKind}, {Kind: groupCreateKind}, {Kind: groupInviteLinkKind, GroupResetInvite: true},
+		{Kind: markReadKind}, {Kind: markReadThroughKind},
 	}
 	stops := []sendDelegateRequest{
 		{Kind: deleteKind}, {Kind: deleteForMeKind}, {Kind: contactsCheckKind}, {Kind: groupInviteLinkKind},
 		{Kind: groupInfoKind}, {Kind: mediaDownloadKind}, {Kind: "presence"},
+		{Kind: markReadReceiptsKind}, {Kind: markReadThroughKind, Receipts: true},
 	}
 	for i, req := range append(keeps, stops...) {
 		canceled := i >= len(keeps)
-		t.Run(fmt.Sprintf("%s reset=%v", req.Kind, req.GroupResetInvite), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s reset=%v receipts=%v", req.Kind, req.GroupResetInvite, req.Receipts), func(t *testing.T) {
 			t.Parallel()
 			dir := shortPresenceDelegateStoreDir(t)
 			started, result := make(chan struct{}), make(chan error, 1)

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openclaw/wacli/internal/store"
 	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waSyncAction"
@@ -399,6 +400,64 @@ func TestDepartedCallerCancelsSaveDuringRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	release()
+}
+
+// heldLookupWA never answers a lookup, and its caller leaves during it.
+type heldLookupWA struct {
+	*fakeWA
+	leave     func()
+	keptGoing bool
+}
+
+func (w *heldLookupWA) hold(ctx context.Context) {
+	w.leave()
+	select {
+	case <-ctx.Done():
+	case <-time.After(3 * time.Second):
+		w.keptGoing = true
+	}
+}
+
+func (w *heldLookupWA) GetGroupInfo(ctx context.Context, _ types.JID) (*types.GroupInfo, error) {
+	w.hold(ctx)
+	return nil, errors.New("no answer")
+}
+
+func (w *heldLookupWA) ResolvePNToLID(ctx context.Context, _ types.JID) types.JID {
+	w.hold(ctx)
+	return testContactLID
+}
+
+// A mark read in a group asks WhatsApp about the group, and a contact save about
+// the number. If the caller leaves then, the change must not go out.
+func TestDepartedCallerCancelsLookupBeforeWrite(t *testing.T) {
+	group := types.NewJID("120363000000000001", types.GroupServer)
+	for name, write := range map[string]func(*App, context.Context) error{
+		"mark read":         func(a *App, ctx context.Context) error { return a.MarkChatRead(ctx, group, true) },
+		"mark read through": func(a *App, ctx context.Context) error { return a.MarkChatReadThrough(ctx, group, "in-1") },
+		"save contact": func(a *App, ctx context.Context) error {
+			_, err := a.SaveContact(ctx, testContactPN, "Ada Lovelace", "", false)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, f := newContactSaveTestApp(t)
+			seedReceiptChat(t, a, group, "group", []store.UpsertMessageParams{{MsgID: "in-1", SenderJID: testContactPN.String()}}, 1)
+			caller, leave := context.WithCancel(t.Context())
+			defer leave()
+			client := &heldLookupWA{fakeWA: f, leave: leave}
+			a.wa = client
+			if err := write(a, wa.WithCaller(t.Context(), caller)); !errors.Is(err, context.Canceled) {
+				t.Errorf("err = %v, want the change canceled", err)
+			}
+			if caller.Err() == nil || client.keptGoing {
+				t.Errorf("looked up=%v kept going=%v, want the lookup canceled", caller.Err() != nil, client.keptGoing)
+			}
+			if n := len(f.markReadCalls) + len(f.saveContactCalls); n != 0 {
+				t.Errorf("sent %d changes after the caller left", n)
+			}
+		})
+	}
 }
 
 // A one-shot save returns, disconnects and removes its persistence handler

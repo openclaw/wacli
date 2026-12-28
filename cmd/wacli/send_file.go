@@ -157,23 +157,23 @@ func sendFile(ctx context.Context, a sendApp, to types.JID, filePath string, opt
 	if isNewsletter && (strings.TrimSpace(opts.replyTo) != "" || strings.TrimSpace(opts.replyToSender) != "") {
 		return sendFileOutcome{}, fmt.Errorf("quoted file replies are not supported for channels")
 	}
+	prepareCtx, stop := withCallerCancel(ctx)
+	defer stop()
 	// Quote before uploading, so a message that cannot be quoted is refused
 	// without spending an upload.
 	var replyContext *waProto.ContextInfo
 	if !isNewsletter {
-		replyContext, err = buildReplyContextInfo(ctx, a.WA(), a.DB(), to, opts.replyTo, opts.replyToSender)
+		replyContext, err = buildReplyContextInfo(prepareCtx, a.WA(), a.DB(), to, opts.replyTo, opts.replyToSender)
 		if err != nil {
 			return sendFileOutcome{}, err
 		}
 	}
 
-	uploadCtx, cancelUpload := withCallerCancel(ctx)
-	defer cancelUpload()
 	var up whatsmeow.UploadResponse
 	if isNewsletter {
-		up, err = a.WA().UploadNewsletter(uploadCtx, data, uploadType)
+		up, err = a.WA().UploadNewsletter(prepareCtx, data, uploadType)
 	} else {
-		up, err = a.WA().Upload(uploadCtx, data, uploadType)
+		up, err = a.WA().Upload(prepareCtx, data, uploadType)
 	}
 	if err != nil {
 		return sendFileOutcome{}, err
@@ -184,7 +184,7 @@ func sendFile(ctx context.Context, a sendApp, to types.JID, filePath string, opt
 	voiceMeta := voiceNoteMetadata{}
 	var voiceWarning string
 	if opts.ptt {
-		voiceMeta, voiceWarning = completeVoiceNoteMetadata(uploadCtx, filePath, opts.voice)
+		voiceMeta, voiceWarning = completeVoiceNoteMetadata(prepareCtx, filePath, opts.voice)
 	}
 
 	switch mediaType {

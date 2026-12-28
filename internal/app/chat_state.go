@@ -154,6 +154,7 @@ func (a *App) MarkChatReadThrough(ctx context.Context, jid types.JID, messageID 
 }
 
 func (a *App) markChatRead(ctx context.Context, jid types.JID, read bool, throughID string) error {
+	caller := wa.CallerContext(ctx)
 	var chatJID string
 	var lastTS time.Time
 	var lastKey *waCommon.MessageKey
@@ -163,7 +164,7 @@ func (a *App) markChatRead(ctx context.Context, jid types.JID, read bool, throug
 		if err != nil {
 			return err
 		}
-		lastTS, lastKey = m.Timestamp, a.chatStateMessageKey(ctx, m)
+		lastTS, lastKey = m.Timestamp, a.chatStateMessageKey(caller, m)
 	}
 	release, err := a.beginChatStateWrite(ctx, appstate.WAPatchRegularLow)
 	if err != nil {
@@ -173,7 +174,11 @@ func (a *App) markChatRead(ctx context.Context, jid types.JID, read bool, throug
 	if throughID == "" {
 		// Keep legacy resolution and latest-message capture after recovery.
 		chatJID = canonicalJIDString(a.canonicalStoreJID(ctx, jid))
-		lastTS, lastKey = a.latestMessageRange(ctx, chatJID)
+		lastTS, lastKey = a.latestMessageRange(caller, chatJID)
+		// That can ask WhatsApp for the group, so check the caller again.
+		if err := caller.Err(); err != nil {
+			return err
+		}
 	}
 	pending, err := a.beginLocalAppStateWrite(appstate.WAPatchRegularLow)
 	if err != nil {

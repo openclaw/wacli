@@ -316,10 +316,12 @@ func sendTextMessageWithSender(ctx context.Context, sender textMessageSender, db
 			return "", err
 		}
 	}
+	prepareCtx, stop := withCallerCancel(ctx)
+	defer stop()
 	var reply *waProto.ContextInfo
 	var err error
 	if options.replyToChat != "" {
-		reply, err = buildPrivateReplyContextInfo(ctx, sender, db, to, replyTo, replyToSender, options.replyToChat)
+		reply, err = buildPrivateReplyContextInfo(prepareCtx, sender, db, to, replyTo, replyToSender, options.replyToChat)
 		if err == nil {
 			// Pin delivery to the verified account independently of the
 			// source group's addressing mode.
@@ -333,7 +335,7 @@ func sendTextMessageWithSender(ctx context.Context, sender textMessageSender, db
 			}
 		}
 	} else {
-		reply, err = buildReplyContextInfo(ctx, sender, db, to, replyTo, replyToSender)
+		reply, err = buildReplyContextInfo(prepareCtx, sender, db, to, replyTo, replyToSender)
 	}
 	if err != nil {
 		return "", err
@@ -341,11 +343,11 @@ func sendTextMessageWithSender(ctx context.Context, sender textMessageSender, db
 	msg, plainText := buildTextMessage(text, reply, preview, mentionedJIDs)
 	if preview != nil && len(preview.Thumbnail) > 0 && !plainText {
 		up, _ := sender.(linkPreviewUploader)
-		if warning := applyLinkPreviewImage(ctx, up, msg.GetExtendedTextMessage(), preview.Thumbnail); warning != "" && options.warn != nil {
+		if warning := applyLinkPreviewImage(prepareCtx, up, msg.GetExtendedTextMessage(), preview.Thumbnail); warning != "" && options.warn != nil {
 			options.warn(warning)
 		}
 	}
-	resolved, err := resolveTextEphemeral(ctx, sender, to, ephemeral)
+	resolved, err := resolveTextEphemeral(prepareCtx, sender, to, ephemeral)
 	if err != nil {
 		return "", err
 	}

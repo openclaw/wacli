@@ -438,11 +438,13 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 // stopsWithCaller reports whether a started request is canceled when its caller
 // disconnects. A send or another change is not: WhatsApp may already have it,
 // and canceling it would skip storing it. The wa client still cancels a send
-// that is being prepared. A typing indicator stores nothing.
+// that is being prepared. Read receipts and typing updates wait for no answer.
 func stopsWithCaller(req sendDelegateRequest) bool {
 	switch req.Kind {
-	case deleteKind, deleteForMeKind, contactsCheckKind, "presence":
+	case deleteKind, deleteForMeKind, contactsCheckKind, markReadReceiptsKind, "presence":
 		return true
+	case markReadKind, markReadThroughKind:
+		return req.Receipts
 	case groupInviteLinkKind:
 		return !req.GroupResetInvite
 	}
