@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Keep messages in the chat when the command that sent them through `sync --follow` is stopped before WhatsApp confirms them. Since 0.31.0 the recipient got them, but sync did not store them. Restart `sync --follow` after updating. Thanks @nicolasbiondic (#NNN).
+- Keep messages in the chat when the command that sent them through `sync --follow` is stopped before WhatsApp confirms them. Since 0.31.0 the recipient got them, but sync did not store them. Restart `sync --follow` after updating. Thanks @nicolasbiondic (#714).
 - Skip redundant profile lookups that triggered `429: rate-overlimit` warnings when sending to a known phone/LID pair. Phone registration and device discovery still run. Restart `sync --follow` after updating. Thanks @nicolasbiondic (#713).
 
 ## 0.31.0 - 2026-12-23
