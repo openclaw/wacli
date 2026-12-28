@@ -315,11 +315,7 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 	requestCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	deadline, _ = requestCtx.Deadline()
-	callerLeft := cancel
-	if req.Kind != deleteKind {
-		// One delete request can hold several messages, so it always stops.
-		requestCtx, callerLeft = wa.WithSendCaller(requestCtx)
-	}
+	requestCtx, callerLeft := wa.WithSendCaller(requestCtx)
 	// The fixed initial deadline only protects request decoding. A queued or
 	// paced request may intentionally run longer than five minutes, so keep the
 	// transport alive through its budget and the final response write.

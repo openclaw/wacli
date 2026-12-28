@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/openclaw/wacli/internal/delegate"
-	"github.com/openclaw/wacli/internal/wa"
 )
 
 func writeSocketRequest(t *testing.T, dir, kind string, timeout time.Duration, halfClose bool) net.Conn {
@@ -184,9 +183,6 @@ func TestDisconnectedCallerCancelsRequest(t *testing.T) {
 			dir := shortPresenceDelegateStoreDir(t)
 			started, result := make(chan struct{}), make(chan error, 1)
 			stop, err := startSendDelegateServerForStore(t.Context(), dir, sendSpacing{}, func(ctx context.Context, _ sendDelegateRequest) (sendDelegateResponse, error) {
-				if outlives := wa.CallerLeft(ctx) != nil; outlives == (kind == deleteKind) {
-					t.Errorf("a message of this request can outlive its caller: %v", outlives)
-				}
 				close(started)
 				select {
 				case <-ctx.Done():

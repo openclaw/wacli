@@ -27,6 +27,8 @@ func TestDepartedCallerAroundSendStart(t *testing.T) {
 		{"direct", replayRecipient, "devices", 0},
 		{"direct", replayRecipient, "prekeys", 0},
 		{"direct", replayRecipient, "confirmation", 1},
+		{"direct delete", replayRecipient, "turn", 0},
+		{"direct delete", replayRecipient, "confirmation", 1},
 		{"group", group, "members", 0},
 		{"group", group, "devices", 0},
 		{"group", group, "prekeys", 0},
@@ -37,6 +39,7 @@ func TestDepartedCallerAroundSendStart(t *testing.T) {
 		{"channel", channel, "turn", 0},
 		{"channel", channel, "confirmation", 1},
 		{"channel edit", channel, "confirmation", 1},
+		{"channel delete", channel, "confirmation", 1},
 	} {
 		t.Run(tc.name+" "+tc.at, func(t *testing.T) {
 			s := newReplayServer(t)
@@ -124,9 +127,12 @@ func TestDepartedCallerAroundSendStart(t *testing.T) {
 			}
 			var id types.MessageID
 			var err error
-			if tc.name == "channel edit" {
+			switch tc.name {
+			case "channel edit":
 				id, err = a.WA().EditMessage(sendCtx, tc.to, "original", "synthetic", nil)
-			} else {
+			case "direct delete", "channel delete":
+				id, err = a.WA().RevokeMessage(sendCtx, tc.to, types.EmptyJID, "original")
+			default:
 				id, err = a.WA().SendText(sendCtx, tc.to, "synthetic")
 			}
 			close(returned)
@@ -147,5 +153,64 @@ func TestDepartedCallerAroundSendStart(t *testing.T) {
 				t.Fatalf("id=%q err=%v context=%v", id, err, sendCtx.Err())
 			}
 		})
+	}
+}
+
+// Edits of one channel message share its ID. One that expires while it waits
+// its turn must not take the next one's protection with it.
+func TestExpiredChannelEditLeavesNextOneProtected(t *testing.T) {
+	channel := types.NewJID("120363000000000002", types.NewsletterServer)
+	s := newReplayServer(t)
+	dir := t.TempDir()
+	wa.PairedSessionStoreAt(t, filepath.Join(dir, "session.db"))
+	a, _ := s.client(t, dir)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	expiring, expire := context.WithCancel(ctx)
+	defer expire()
+	firstCtx, _ := wa.WithSendCaller(expiring)
+	nextCtx, leave := wa.WithSendCaller(ctx)
+	held, release := make(chan struct{}), make(chan struct{})
+	attempt := s.start(&replayAttempt{dir: dir, onMessage: func(message waBinary.Node) {
+		if message.Attrs["to"] != channel {
+			close(held)
+			<-release
+			return
+		}
+		leave()
+		time.Sleep(100 * time.Millisecond)
+	}})
+	if err := a.Connect(ctx, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	holder, first, next := make(chan error, 1), make(chan error, 1), make(chan error, 1)
+	go func() {
+		_, err := a.WA().SendText(ctx, replayRecipient, "synthetic")
+		holder <- err
+	}()
+	<-held
+	edit := func(ctx context.Context, done chan error) {
+		_, err := a.WA().EditMessage(ctx, channel, "original", "synthetic", nil)
+		done <- err
+	}
+	go edit(firstCtx, first)
+	time.Sleep(200 * time.Millisecond)
+	expire()
+	go edit(nextCtx, next)
+	time.Sleep(200 * time.Millisecond)
+	close(release)
+	if err := <-holder; err != nil {
+		t.Fatalf("message holding the turn: %v", err)
+	}
+	if err := <-first; err == nil {
+		t.Fatal("the expired edit went out")
+	}
+	if err := <-next; err != nil {
+		t.Fatalf("next edit: %v, want it to wait for WhatsApp", err)
+	}
+	a.Close()
+	attempt.check(t, 0)
+	if attempt.sends != 2 {
+		t.Fatalf("messages=%d, want the first one and the next edit", attempt.sends)
 	}
 }
