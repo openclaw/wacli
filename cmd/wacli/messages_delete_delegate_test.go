@@ -1285,7 +1285,13 @@ func TestDelegatedDeleteRecordedAfterCallerLeaves(t *testing.T) {
 	if err := json.NewEncoder(conn).Encode(req); err != nil {
 		t.Fatal(err)
 	}
-	<-sent
+	select {
+	case <-sent:
+	case err := <-done:
+		t.Fatalf("the delete ended before it was sent: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the delete was never sent")
+	}
 	_ = conn.Close()
 	select {
 	case err := <-done:
