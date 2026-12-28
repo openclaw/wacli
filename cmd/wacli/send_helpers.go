@@ -117,16 +117,12 @@ func runOperationWithRetry[T any](
 	if !retryable(err) || ctx.Err() != nil || caller.Err() != nil {
 		return zero, err
 	}
-	// The new connection lives on this context, so the caller may only end it
-	// while it is being made.
-	reconnectCtx, cancel := context.WithCancel(ctx)
-	stop := context.AfterFunc(caller, cancel)
-	reconnectErr := reconnect(reconnectCtx)
-	if !stop() && reconnectErr == nil {
-		reconnectErr = caller.Err()
-	}
-	if reconnectErr != nil {
+	// The connection belongs to sync, so a caller that leaves doesn't end the reconnect.
+	if reconnectErr := reconnect(ctx); reconnectErr != nil {
 		return zero, fmt.Errorf("%w; reconnect failed: %v", err, reconnectErr)
+	}
+	if caller.Err() != nil {
+		return zero, err
 	}
 	return runSendAttempt(ctx, timeout, op)
 }

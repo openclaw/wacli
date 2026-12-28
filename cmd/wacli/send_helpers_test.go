@@ -424,28 +424,26 @@ func TestFileSendUploadDeadlineGrowsWithFileSize(t *testing.T) {
 	}
 }
 
-// A caller that left gets no second attempt, and the shared session is not
-// reconnected for it.
+// A caller that left gets no second attempt. Sync doesn't reconnect for it, but
+// finishes a reconnect that already started.
 func TestDepartedCallerIsNotRetried(t *testing.T) {
 	lookupErr := fmt.Errorf("failed to get device list: %w", whatsmeow.ErrIQTimedOut)
 	for _, at := range []string{"lookup", "reconnect", "second attempt"} {
 		t.Run(at, func(t *testing.T) {
 			caller, leave := context.WithCancel(t.Context())
 			defer leave()
-			var connection context.Context
-			attempts := 0
+			attempts, reconnected := 0, false
 			_, err := runSendOperation(wa.WithCaller(t.Context(), caller), func(ctx context.Context) error {
-				connection = ctx
-				if at != "reconnect" {
-					return nil
+				if at == "reconnect" {
+					leave()
 				}
-				leave()
 				select {
 				case <-ctx.Done():
-				case <-time.After(5 * time.Second):
-					t.Error("the reconnect kept going")
+					return ctx.Err()
+				case <-time.After(50 * time.Millisecond):
+					reconnected = true
+					return nil
 				}
-				return ctx.Err()
 			}, func(context.Context) (string, error) {
 				attempts++
 				if at == "lookup" || attempts == 2 {
@@ -456,20 +454,17 @@ func TestDepartedCallerIsNotRetried(t *testing.T) {
 				}
 				return "ok", nil
 			})
+			if reconnected != (at != "lookup") {
+				t.Errorf("reconnected=%v", reconnected)
+			}
 			if at == "second attempt" {
-				// The new connection carries the message that just went out.
 				if err != nil || attempts != 2 {
 					t.Fatalf("err=%v attempts=%d, want the second attempt to succeed", err, attempts)
 				}
-				select {
-				case <-connection.Done():
-					t.Fatal("the caller closed the new connection")
-				case <-time.After(50 * time.Millisecond):
-				}
 				return
 			}
-			if !errors.Is(err, whatsmeow.ErrIQTimedOut) || attempts != 1 || (connection != nil) != (at == "reconnect") {
-				t.Fatalf("err=%v attempts=%d reconnected=%v", err, attempts, connection != nil)
+			if !errors.Is(err, whatsmeow.ErrIQTimedOut) || attempts != 1 {
+				t.Fatalf("err=%v attempts=%d, want the first error alone", err, attempts)
 			}
 		})
 	}
