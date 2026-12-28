@@ -200,7 +200,7 @@ func (fixture transportFixture) sync(t *testing.T, dir string, run func(context.
 				return
 			}
 			if node.Tag == "receipt" {
-				if kind := fmt.Sprint(node.Attrs["type"]); kind != "inactive" && kind != "sender" {
+				if kind := fmt.Sprint(node.Attrs["type"]); kind != "inactive" && kind != "sender" && kind != "retry" {
 					t.Errorf("unexpected receipt type %s: automatic acknowledgement must stay local", kind)
 				}
 				if err := peer.write(ctx, waBinary.Node{Tag: "ack", Attrs: waBinary.Attrs{"id": node.Attrs["id"], "class": "receipt", "type": node.Attrs["type"], "from": node.Attrs["to"]}}); err != nil {

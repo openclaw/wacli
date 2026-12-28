@@ -796,7 +796,7 @@ func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *ev
 		return a.handleHousekeeping(ctx, pm, limits...)
 	}
 	// An edit or deletion targets another message, which keeps its own mark.
-	if pm.SentByAI == "" && !pm.Revoked && pm.ID == v.Info.ID {
+	if pm.SentByAI == "" && !pm.Edited && !pm.Revoked && pm.ID == v.Info.ID {
 		pm.SentByAI = a.wa.SentByAI(v.Info)
 	}
 	contentReady := true

@@ -1,6 +1,7 @@
 package wa
 
 import (
+	"slices"
 	"sync"
 
 	"go.mau.fi/whatsmeow"
@@ -23,8 +24,9 @@ type aiMarkKey struct {
 	id           types.MessageID
 }
 
-// aiMarks holds the marks of the last received messages until their events
-// arrive. Some messages never produce an event, so entries expire by count.
+// aiMarks remembers the marks of the last marked messages. Reading an entry
+// keeps it: when decryption fails, the retry can arrive without the mark, and
+// it then uses the one already received. Entries expire by count.
 type aiMarks struct {
 	mu    sync.Mutex
 	marks map[aiMarkKey]string
@@ -48,16 +50,16 @@ func (a *aiMarks) observe(cli *whatsmeow.Client, node *waBinary.Node) {
 	if err != nil {
 		return
 	}
-	key := aiMarkKey{source.Chat, source.Sender, node.AttrGetter().OptionalString("id")}
+	// The phone can resend a message that another device sent.
+	key := aiMarkKey{source.Chat, source.Sender.ToNonAD(), node.AttrGetter().OptionalString("id")}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if _, ok := a.marks[key]; ok {
-		return
-	}
 	if a.marks == nil {
 		a.marks = make(map[aiMarkKey]string)
 	}
-	if len(a.order) == maxAIMarks {
+	if i := slices.Index(a.order, key); i >= 0 {
+		a.order = slices.Delete(a.order, i, i+1)
+	} else if len(a.order) == maxAIMarks {
 		delete(a.marks, a.order[0])
 		a.order = a.order[1:]
 	}
@@ -69,7 +71,7 @@ func (a *aiMarks) observe(cli *whatsmeow.Client, node *waBinary.Node) {
 func (c *Client) SentByAI(info types.MessageInfo) string {
 	c.aiMarks.mu.Lock()
 	defer c.aiMarks.mu.Unlock()
-	return c.aiMarks.marks[aiMarkKey{info.Chat, info.Sender, info.ID}]
+	return c.aiMarks.marks[aiMarkKey{info.Chat, info.Sender.ToNonAD(), info.ID}]
 }
 
 // History and phone resends only identify Meta's AI. The mark describes the

@@ -120,7 +120,7 @@ Media messages include a `Media` object containing only `Type`, `Caption`, `File
 
 Messages that WhatsApp marks as written by a business's AI add `"SentByAI":"meta"` or
 `"SentByAI":"third_party"`. See [`sent_by_ai`](messages.md#search) for what the mark covers.
-A missing field means unknown.
+It is a hint, not proof. A missing field means unknown.
 
 `EventType: "receipt"` reports delivery and read state for messages you sent. Only
 `delivered`, `read`, and `played` cross the webhook; the protocol bookkeeping types

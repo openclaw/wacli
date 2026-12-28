@@ -1,14 +1,12 @@
 package store
 
-import "database/sql"
+import "encoding/json"
 
 func migrateSentByAI(d *DB) error {
 	if exists, err := d.tableExists("messages"); err != nil || !exists {
 		return err
 	}
-	// New stores get the column from the core schema, before the change
-	// journal lists the columns it watches. Upgraded ones need their own trigger.
-	if exists, err := d.tableHasColumn("messages", "sent_by_ai"); err != nil || exists {
+	if err := d.addMissingColumns("messages", schemaColumn{"sent_by_ai", `ALTER TABLE messages ADD COLUMN sent_by_ai TEXT`}); err != nil {
 		return err
 	}
 	tx, err := d.sql.Begin()
@@ -16,30 +14,47 @@ func migrateSentByAI(d *DB) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`ALTER TABLE messages ADD COLUMN sent_by_ai TEXT;
-		CREATE TRIGGER messages_sent_by_ai AFTER UPDATE OF sent_by_ai ON messages
-		WHEN old.sent_by_ai IS NOT new.sent_by_ai AND new.deleted_at IS NULL BEGIN
-			UPDATE retrieval_state SET revision=revision+1 WHERE id=1;
-			INSERT INTO message_changes(recorded_at,operation,chat_jid,msg_id,message_ts)
-			SELECT CAST(strftime('%s','now') AS INTEGER),'upsert',new.chat_jid,new.msg_id,new.ts
-			WHERE (SELECT suppress FROM change_state WHERE id=1)=0;
-		END;`); err != nil {
+	if err := createMessageChangeTriggers(tx); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-// A read-only open cannot add the column to an older store.
 func attachSentByAI(db queryRows, messages []Message) error {
+	if len(messages) == 0 {
+		return nil
+	}
+	// A read-only open cannot add the column to an older store.
 	var exists bool
 	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name='sent_by_ai')`).Scan(&exists); err != nil || !exists {
 		return err
 	}
+	ids := make([]int64, len(messages))
 	for i := range messages {
-		err := db.QueryRow(`SELECT COALESCE(sent_by_ai,'') FROM messages WHERE rowid=?`, messages[i].rowID).Scan(&messages[i].SentByAI)
-		if err != nil && err != sql.ErrNoRows {
+		ids[i] = messages[i].rowID
+	}
+	// One parameter keeps large pages under SQLite's statement length limit.
+	list, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	rows, err := db.Query(`SELECT rowid,sent_by_ai FROM messages
+		WHERE sent_by_ai IS NOT NULL AND rowid IN (SELECT value FROM json_each(?))`, string(list))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	marks := make(map[int64]string)
+	for rows.Next() {
+		var id int64
+		var mark string
+		if err := rows.Scan(&id, &mark); err != nil {
 			return err
 		}
+		marks[id] = mark
 	}
-	return nil
+	for i := range messages {
+		messages[i].SentByAI = marks[messages[i].rowID]
+	}
+	return rows.Err()
 }

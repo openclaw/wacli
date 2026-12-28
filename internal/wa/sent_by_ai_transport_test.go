@@ -40,7 +40,7 @@ func TestSentByAIRealTransport(t *testing.T) {
 		own := newTransportPayloadSender(t, ctx, s.device, ownDevice)
 		text := func(body string) *waE2E.Message { return &waE2E.Message{Conversation: proto.String(body)} }
 		at := time.Unix(1700000000, 0)
-		check := func(step, id, target, want string, node waBinary.Node, bot waBinary.Attrs) {
+		check := func(step string, chat types.JID, id, target, want string, node waBinary.Node, bot waBinary.Attrs) {
 			t.Helper()
 			if bot != nil {
 				node.Content = append(node.Content.([]waBinary.Node), waBinary.Node{Tag: "bot", Attrs: bot})
@@ -67,8 +67,8 @@ func TestSentByAIRealTransport(t *testing.T) {
 			if want != "" {
 				wantRow = want
 			}
-			// The webhook reports this delivery. The archive keeps what it knew.
-			if bot != nil && id == target {
+			// An edit's webhook never carries a mark, its own or the target's.
+			if id == target {
 				wantHook = wantRow
 			}
 			t.Logf("%s: messages JSON sent_by_ai=%v, webhook SentByAI=%v", step, row["sent_by_ai"], hook["SentByAI"])
@@ -76,14 +76,45 @@ func TestSentByAIRealTransport(t *testing.T) {
 				t.Errorf("%s: want sent_by_ai=%v SentByAI=%v for %s, got webhook ID %v", step, wantRow, wantHook, target, hook["ID"])
 			}
 		}
-		check("no mark", "plain", "plain", "", incoming("plain", chat, at, "", text("one")), nil)
-		check("Meta's AI", "meta", "meta", "meta", incoming("meta", chat, at, "", text("two")), waBinary.Attrs{"biz_bot": "1"})
-		check("third-party AI", "other", "other", "third_party", incoming("other", chat, at, "", text("three")), waBinary.Attrs{"biz_bot": "3"})
-		check("unknown value", "unknown", "unknown", "", incoming("unknown", chat, at, "", text("four")), waBinary.Attrs{"biz_bot": "2"})
-		check("own business account", "own", "own", "meta", own("own", chat, at, "", text("five")), waBinary.Attrs{"biz_bot": "1"})
-		check("marked edit of an unmarked message", "edit", "plain", "", incoming("edit", chat, at.Add(time.Second), "", &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
+		meta, thirdParty := waBinary.Attrs{"biz_bot": "1"}, waBinary.Attrs{"biz_bot": "3"}
+		check("no mark", chat, "plain", "plain", "", incoming("plain", chat, at, "", text("one")), nil)
+		check("Meta's AI", chat, "meta", "meta", "meta", incoming("meta", chat, at, "", text("two")), meta)
+		check("third-party AI", chat, "other", "other", "third_party", incoming("other", chat, at, "", text("three")), thirdParty)
+		check("unknown value", chat, "unknown", "unknown", "", incoming("unknown", chat, at, "", text("four")), waBinary.Attrs{"biz_bot": "2"})
+		check("own business account", chat, "own", "own", "meta", own("own", chat, at, "", text("five")), meta)
+		check("marked edit of an unmarked message", chat, "edit", "plain", "", incoming("edit", chat, at.Add(time.Second), "", &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{
 			Type: waE2E.ProtocolMessage_MESSAGE_EDIT.Enum(), Key: &waCommon.MessageKey{ID: proto.String("plain")}, EditedMessage: text("one, corrected"),
-		}}), waBinary.Attrs{"biz_bot": "1"})
+		}}), meta)
+
+		linked := chat
+		linked.Device = 3
+		fromLinked := newTransportPayloadSender(t, ctx, s.device, linked)
+		check("contact's linked device", chat, "linked", "linked", "meta", fromLinked("linked", chat, at, "", text("six")), meta)
+
+		broken := incoming("retry", chat, at, "", text("seven"))
+		broken.Content.([]waBinary.Node)[0].Attrs["type"] = "msg" // It is a prekey message.
+		broken.Content = append(broken.Content.([]waBinary.Node), waBinary.Node{Tag: "bot", Attrs: meta})
+		if err := s.peer.write(ctx, broken); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case id := <-s.receipts:
+			if id != "retry" || len(s.seen) != 0 {
+				t.Fatalf("receipt for %s with %d readable messages, want an undecryptable retry", id, len(s.seen))
+			}
+		case <-ctx.Done():
+			t.Fatal("no retry receipt")
+		}
+		check("unmarked retry after a failed decryption", chat, "retry", "retry", "meta", incoming("retry", chat, at, "", text("seven")), nil)
+
+		lid := types.NewJID("100000000000042", types.HiddenUserServer)
+		fromLID := newTransportPayloadSender(t, ctx, s.device, lid)
+		check("LID sender", lid, "lid", "lid", "third_party", fromLID("lid", lid, at, "", text("eight")), thirdParty)
+		group := types.NewJID("123456", types.GroupServer)
+		inGroup := fromLID("group", group, at, "", text("nine"))
+		inGroup.Attrs["from"], inGroup.Attrs["participant"] = group, lid
+		delete(inGroup.Attrs, "recipient")
+		check("LID sender in a group", group, "group", "group", "meta", inGroup, meta)
 		return nil
 	}, func(opts *app.SyncOptions) {
 		opts.WebhookURL, opts.WebhookAllowPrivate = receiver.URL, true
