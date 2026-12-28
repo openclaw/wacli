@@ -8,12 +8,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/openclaw/wacli/internal/app"
 	"github.com/openclaw/wacli/internal/out"
@@ -211,6 +214,129 @@ func TestSendFileStatusPersistsHistory(t *testing.T) {
 	}
 	if _, err := db.GetStatusMessage("MSG1"); err != nil {
 		t.Fatalf("status message not persisted: %v", err)
+	}
+}
+
+// departingSendWA lets a send's caller leave at one step of the send.
+type departingSendWA struct {
+	*fakeSendFileWA
+	at    string
+	leave context.CancelFunc
+}
+
+func (f *departingSendWA) Upload(ctx context.Context, data []byte, kind whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
+	switch f.at {
+	case "uploading":
+		f.leave()
+		select {
+		case <-ctx.Done():
+			return whatsmeow.UploadResponse{}, ctx.Err()
+		case <-time.After(5 * time.Second):
+			return whatsmeow.UploadResponse{}, errors.New("the upload kept going")
+		}
+	case "uploaded":
+		f.leave()
+	}
+	return f.fakeSendFileWA.Upload(ctx, data, kind)
+}
+
+func (f *departingSendWA) UploadNewsletter(ctx context.Context, data []byte, kind whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
+	return f.Upload(ctx, data, kind)
+}
+
+func (f *departingSendWA) SendProtoMessage(ctx context.Context, to types.JID, msg *waProto.Message) (types.MessageID, error) {
+	id, _ := f.fakeSendFileWA.SendProtoMessage(ctx, to, msg)
+	if f.at == "submitted" {
+		f.leave()
+	}
+	return id, ctx.Err()
+}
+
+func (f *departingSendWA) SendProtoMessageWithExtra(ctx context.Context, to types.JID, msg *waProto.Message, _ string) (types.MessageID, error) {
+	return f.SendProtoMessage(ctx, to, msg)
+}
+
+// A caller that leaves during an upload cancels the message. Once WhatsApp has
+// the message, sync finishes and stores it.
+func TestDepartedCallerDuringMediaSend(t *testing.T) {
+	to := types.NewJID("15550000001", types.DefaultUserServer)
+	channel := types.NewJID("123", types.NewsletterServer)
+	status := types.StatusBroadcastJID
+	voice := sendFileOptions{ptt: true, mimeOverride: "audio/ogg; codecs=opus", voice: voiceNoteMetadata{seconds: 1, waveform: make([]byte, voiceWaveformSamples)}}
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, image.NewGray(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		to   types.JID
+		data []byte
+		send func(context.Context, sendApp, string) error
+	}{
+		{"file", to, []byte("hello"), func(ctx context.Context, a sendApp, path string) error {
+			_, err := sendFile(ctx, a, to, path, sendFileOptions{})
+			return err
+		}},
+		{"channel file", channel, []byte("hello"), func(ctx context.Context, a sendApp, path string) error {
+			_, err := sendFile(ctx, a, channel, path, sendFileOptions{})
+			return err
+		}},
+		{"voice", to, []byte("OggS stand-in"), func(ctx context.Context, a sendApp, path string) error {
+			_, err := sendFile(ctx, a, to, path, voice)
+			return err
+		}},
+		{"sticker", to, testWebPVP8X(512, 512, false, nil), func(ctx context.Context, a sendApp, path string) error {
+			_, err := sendSticker(ctx, a, to, path, sendStickerOptions{})
+			return err
+		}},
+		{"image status", status, picture.Bytes(), func(ctx context.Context, a sendApp, path string) error {
+			_, err := sendStatus(ctx, a, sendDelegateRequest{File: path, MIME: "image/png"})
+			return err
+		}},
+		{"video status", status, []byte("video"), func(ctx context.Context, a sendApp, path string) error {
+			_, err := sendStatus(ctx, a, sendDelegateRequest{File: path, MIME: "video/mp4"})
+			return err
+		}},
+	} {
+		for _, at := range []string{"uploading", "uploaded", "submitted"} {
+			t.Run(tc.name+" "+at, func(t *testing.T) {
+				a, db, path := newSendFileFixture(t)
+				if err := os.WriteFile(path, tc.data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				caller, leave := context.WithCancel(t.Context())
+				defer leave()
+				client := &departingSendWA{fakeSendFileWA: a.wa.(*fakeSendFileWA), at: at, leave: leave}
+				a.wa = client
+				err := tc.send(app.WithCaller(t.Context(), caller), a, path)
+				var storedErr error
+				if tc.to == status {
+					_, storedErr = db.GetStatusMessage("MSG1")
+				} else {
+					_, storedErr = db.GetMessage(tc.to.String(), "MSG1")
+				}
+				if at == "submitted" {
+					if err != nil || storedErr != nil {
+						t.Fatalf("send: %v, stored: %v; want it stored", err, storedErr)
+					}
+				} else if !errors.Is(err, context.Canceled) || client.sent != nil || storedErr == nil {
+					t.Fatalf("err=%v sent=%v stored=%v; want nothing sent", err, client.sent != nil, storedErr == nil)
+				}
+			})
+		}
+	}
+}
+
+// The upload keeps the limit of its own attempt while the caller stays.
+func TestUploadStopsWithItsAttempt(t *testing.T) {
+	attempt, cancel := context.WithCancel(app.WithCaller(t.Context(), t.Context()))
+	defer cancel()
+	a, _, path := newSendFileFixture(t)
+	client := &departingSendWA{fakeSendFileWA: a.wa.(*fakeSendFileWA), at: "uploading", leave: cancel}
+	a.wa = client
+	_, err := sendFile(attempt, a, types.NewJID("15550000001", types.DefaultUserServer), path, sendFileOptions{})
+	if !errors.Is(err, context.Canceled) || client.sent != nil {
+		t.Fatalf("err=%v sent=%v, want the upload canceled", err, client.sent != nil)
 	}
 }
 

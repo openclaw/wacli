@@ -231,6 +231,11 @@ func (a *App) beginChatStateWrite(ctx context.Context, collection appstate.WAPat
 		release()
 		return nil, err
 	}
+	// Storing what the sync fetched ignores cancellation, so check again.
+	if err := ctx.Err(); err != nil {
+		release()
+		return nil, fmt.Errorf("sync WhatsApp chat state before update: %w", err)
+	}
 	return release, nil
 }
 

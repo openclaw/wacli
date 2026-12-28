@@ -356,6 +356,50 @@ func TestDepartedCallerCancelsWaitingAppStateWrite(t *testing.T) {
 	}
 }
 
+// departingWA runs leave when the contact journal drain resolves a LID.
+type departingWA struct {
+	*fakeWA
+	leave func()
+}
+
+func (w *departingWA) ResolveLIDToPN(ctx context.Context, jid types.JID) types.JID {
+	if jid == testContactLID {
+		w.leave()
+	}
+	return w.fakeWA.ResolveLIDToPN(ctx, jid)
+}
+
+// The drain ignores cancellation, so the refresh before a save can succeed
+// after its caller left. The save must still not go out.
+func TestDepartedCallerCancelsSaveDuringRefresh(t *testing.T) {
+	a, f := newContactSaveTestApp(t)
+	caller, leave := context.WithCancel(t.Context())
+	defer leave()
+	a.wa = &departingWA{fakeWA: f, leave: leave}
+	f.appStateFetchEvent = func(string, bool, bool) any {
+		if caller.Err() != nil {
+			t.Error("the caller left before the refresh fetched anything")
+		}
+		f.applyContactBatch(contactEvent(testContactLID, "Grace Hopper", "Grace"))
+		return nil
+	}
+	_, err := a.SaveContact(WithCaller(t.Context(), caller), testContactPN, "Ada Lovelace", "", false)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want the save canceled", err)
+	}
+	if len(f.saveContactCalls) != 0 {
+		t.Error("the save went out after its caller left")
+	}
+	if got := storedContact(t, a, testContactPN); got.full != "Grace Hopper" {
+		t.Errorf("stored name = %q, want the refreshed one", got.full)
+	}
+	release, err := a.acquireChatStateSync(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+}
+
 // A one-shot save returns, disconnects and removes its persistence handler
 // before whatsmeow's dispatch goroutine runs, so the events of the post-send
 // batch never reach wacli.db. whatsmeow wrote that batch to its contact store

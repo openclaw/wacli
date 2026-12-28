@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openclaw/wacli/internal/app"
 	"github.com/openclaw/wacli/internal/store"
 	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/whatsmeow"
@@ -167,11 +168,13 @@ func sendFile(ctx context.Context, a sendApp, to types.JID, filePath string, opt
 		}
 	}
 
+	uploadCtx, cancelUpload := withCallerCancel(ctx)
+	defer cancelUpload()
 	var up whatsmeow.UploadResponse
 	if isNewsletter {
-		up, err = a.WA().UploadNewsletter(ctx, data, uploadType)
+		up, err = a.WA().UploadNewsletter(uploadCtx, data, uploadType)
 	} else {
-		up, err = a.WA().Upload(ctx, data, uploadType)
+		up, err = a.WA().Upload(uploadCtx, data, uploadType)
 	}
 	if err != nil {
 		return sendFileOutcome{}, err
@@ -182,7 +185,7 @@ func sendFile(ctx context.Context, a sendApp, to types.JID, filePath string, opt
 	voiceMeta := voiceNoteMetadata{}
 	var voiceWarning string
 	if opts.ptt {
-		voiceMeta, voiceWarning = completeVoiceNoteMetadata(ctx, filePath, opts.voice)
+		voiceMeta, voiceWarning = completeVoiceNoteMetadata(uploadCtx, filePath, opts.voice)
 	}
 
 	switch mediaType {
@@ -221,6 +224,10 @@ func sendFile(ctx context.Context, a sendApp, to types.JID, filePath string, opt
 	}
 	attachSendFileReplyContext(msg, replyContext)
 
+	// Nothing is sent yet, so a caller that left still cancels the message.
+	if err := app.CallerContext(ctx).Err(); err != nil {
+		return sendFileOutcome{}, err
+	}
 	var id types.MessageID
 	if isNewsletter {
 		id, err = a.WA().SendProtoMessageWithExtra(ctx, to, msg, up.Handle)

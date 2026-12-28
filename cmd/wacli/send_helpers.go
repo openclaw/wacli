@@ -180,6 +180,16 @@ func reconnectForSend(a interface {
 	}
 }
 
+// withCallerCancel also ends ctx when the caller of a delegated send leaves.
+func withCallerCancel(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(app.CallerContext(ctx), cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+	}
+}
+
 func waitForPostSendRetryReceipts(ctx context.Context, d time.Duration) {
 	if d <= 0 {
 		return
