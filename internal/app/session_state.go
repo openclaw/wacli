@@ -75,7 +75,8 @@ type sessionObservation struct {
 type loginRefusal struct {
 	code   int
 	reason string
-	final  bool // not tried again until a restart
+	final  bool          // not tried again until a restart
+	wait   time.Duration // how long sync waits, 0 if it grows
 }
 
 func newSessionObservation(storeDir string) *sessionObservation {
@@ -189,7 +190,7 @@ func (s *sessionObservation) refuse(code events.ConnectFailureReason, detail str
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := nowUTC()
-	s.refusal = loginRefusal{code: int(code), reason: code.String() + detail, final: wait == math.MaxInt64}
+	s.refusal = loginRefusal{code: int(code), reason: code.String() + detail, final: wait == math.MaxInt64, wait: wait}
 	if wait > 0 {
 		s.refusedUntil, s.refusals = now.Add(wait), 0
 		return
@@ -202,7 +203,8 @@ func (s *sessionObservation) refuse(code events.ConnectFailureReason, detail str
 	s.refusedUntil = now.Add(wait - halfTick)
 }
 
-// reportRefusedLogin says once why sync is offline and when it tries again.
+// reportRefusedLogin says once why sync is offline and when it tries again. It
+// says so again for another code, or for a longer ban than the one it said.
 func (a *App) reportRefusedLogin() {
 	s := a.sessionState
 	if s == nil || !a.following.Load() {
@@ -210,12 +212,15 @@ func (a *App) reportRefusedLogin() {
 	}
 	s.mu.Lock()
 	refusal, said := s.refusal, s.saidRefusal
+	longer := refusal.wait > said.wait
+	said.wait = refusal.wait
+	if refusal == (loginRefusal{}) || refusal == said && !longer {
+		s.mu.Unlock()
+		return
+	}
 	s.saidRefusal = refusal
 	wait, growing := s.refusedUntil.Sub(nowUTC()), s.refusals > 0
 	s.mu.Unlock()
-	if refusal == said || refusal == (loginRefusal{}) {
-		return
-	}
 	data := map[string]any{"reason": refusal.reason, "reason_code": refusal.code}
 	next := "Not retrying until restarted."
 	switch {

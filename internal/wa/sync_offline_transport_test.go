@@ -329,6 +329,33 @@ func TestRefusedLoginIsSaidAgainWhenItsCodeChanges(t *testing.T) {
 	}
 }
 
+func TestLongerBanIsSaidAgain(t *testing.T) {
+	stderr := stderrFile(t)
+	s := &outageServer{}
+	followServer(t, s, supervisedOptions(), func(t *testing.T, _ *app.App, _ <-chan error) {
+		ban := func(seconds string) *waBinary.Node {
+			return &waBinary.Node{Tag: "failure", Attrs: waBinary.Attrs{"reason": "402", "code": "101", "expire": seconds}}
+		}
+		s.refuse.Store(ban("90"))
+		s.push <- *ban("90")
+		time.Sleep(3 * time.Minute)
+		s.refuse.Store(ban("86400"))
+		time.Sleep(23 * time.Hour)
+		if n := s.dials.Load(); n != 3 {
+			t.Errorf("%d logins, want the first one and one after each short ban", n)
+		}
+	})
+	var said []string
+	for line := range strings.Lines(stderr()) {
+		if strings.HasPrefix(line, "WhatsApp refused") {
+			said = append(said, line[strings.LastIndex(line, " in ")+1:len(line)-1])
+		}
+	}
+	if want := []string{"in 1m30s.", "in 24h0m0s."}; !slices.Equal(said, want) {
+		t.Errorf("said %q, want %q\n%s", said, want, stderr())
+	}
+}
+
 func TestSyncFollowComesBackOnline(t *testing.T) {
 	failure := func(attrs waBinary.Attrs) waBinary.Node { return waBinary.Node{Tag: "failure", Attrs: attrs} }
 	for _, tc := range []struct {
