@@ -186,6 +186,29 @@ func canonicalOutboundChat(ctx context.Context, resolver outboundTextResolver, c
 	return chat
 }
 
+// outboundChatName names the chat of a message that went out, stored under
+// chatJID. Only groups and channels ask WhatsApp. Once the caller leaves, that
+// answer isn't worth holding up the next send, so the chat keeps its name.
+func outboundChatName(ctx context.Context, db *store.DB, resolver outboundTextResolver, chat types.JID, chatJID string) string {
+	if chat.Server != types.GroupServer && chat.Server != types.NewsletterServer {
+		return resolver.ResolveChatName(ctx, chat, "")
+	}
+	name, resolved := chat.String(), make(chan string, 1)
+	go func() { resolved <- resolver.ResolveChatName(ctx, chat, "") }()
+	select {
+	case name = <-resolved:
+	case <-wa.CallerLeft(ctx):
+	}
+	select {
+	case <-wa.CallerLeft(ctx):
+		if stored, err := db.GetChat(chatJID); err == nil && name == chat.String() && strings.TrimSpace(stored.Name) != "" {
+			return stored.Name
+		}
+	default:
+	}
+	return name
+}
+
 // Immediate history follows sync's canonical sender contract. Resolve only
 // the stored identity; the native context still describes the wire quote.
 func canonicalOutboundQuoteSender(ctx context.Context, resolver outboundTextResolver, raw string) string {
@@ -233,7 +256,7 @@ func persistOutboundTextWith(ctx context.Context, db *store.DB, resolver outboun
 		chat = canonicalOutboundChat(ctx, resolver, chat)
 		quotedSender = canonicalOutboundQuoteSender(ctx, resolver, quotedSender)
 	}
-	chatName := resolver.ResolveChatName(ctx, chat, "")
+	chatName := outboundChatName(ctx, db, resolver, chat, chat.String())
 	var storeErr error
 	if err := db.UpsertChat(chat.String(), chatKindFromJID(chat), chatName, now); err != nil {
 		storeErr = fmt.Errorf("chat update: %w", err)

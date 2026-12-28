@@ -267,7 +267,7 @@ func persistOutboundContact(ctx context.Context, a *app.App, chat types.JID, msg
 // received contact card, so it shows up in history and search right away.
 func persistOutboundContactWith(ctx context.Context, db *store.DB, resolver outboundTextResolver, chat types.JID, msgID string, opts contactOptions, now time.Time) error {
 	chat = canonicalOutboundChat(ctx, resolver, chat)
-	chatName := resolver.ResolveChatName(ctx, chat, "")
+	chatName := outboundChatName(ctx, db, resolver, chat, chat.String())
 	text := wa.ContactDisplayText(buildContactMessage(opts).GetContactMessage())
 	var storeErr error
 	if err := db.UpsertChat(chat.String(), chatKindFromJID(chat), chatName, now); err != nil {

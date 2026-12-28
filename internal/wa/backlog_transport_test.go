@@ -181,6 +181,9 @@ func newReplayServer(t *testing.T) *replayServer {
 					}
 					reply.Content = []waBinary.Node{{Tag: "sync", Content: []waBinary.Node{result}}}
 				}
+				if reply.Tag == "" { // onQuery withholds the answer.
+					continue
+				}
 				if err := peer.write(ctx, reply); err != nil {
 					return
 				}

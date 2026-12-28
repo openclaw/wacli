@@ -75,14 +75,16 @@ func newSendPollCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
+			var senderJID string
 			msgID, err := runSendOperation(ctx, reconnectForSend(a), func(ctx context.Context) (types.MessageID, error) {
+				senderJID = outboundPollSenderJID(ctx, a.WA(), toJID)
 				return a.WA().SendPoll(ctx, toJID, question, cleaned, multi, ephemeral)
 			})
 			if err != nil {
 				return err
 			}
 
-			storeErr := persistOutboundPoll(ctx, a, toJID, string(msgID), question, cleaned, uint32(multi), time.Now().UTC())
+			storeErr := persistOutboundPoll(ctx, a, toJID, string(msgID), senderJID, question, cleaned, uint32(multi), time.Now().UTC())
 			warnSendStoreFailure(os.Stderr, string(msgID), storeErr)
 			waitForPostSendRetryReceipts(ctx, postSendWait)
 
@@ -143,9 +145,9 @@ func validatePollOptions(question string, options []string, multi int) ([]string
 	return cleaned, nil
 }
 
-func persistOutboundPoll(ctx context.Context, a *app.App, chat types.JID, msgID, question string, options []string, selectable uint32, now time.Time) error {
+func persistOutboundPoll(ctx context.Context, a pollVoteApp, chat types.JID, msgID, senderJID, question string, options []string, selectable uint32, now time.Time) error {
 	chatJID := primaryPollChatJID(ctx, a, chat)
-	chatName := a.WA().ResolveChatName(ctx, chat, "")
+	chatName := outboundChatName(ctx, a.DB(), a.WA(), chat, chatJID)
 	var storeErr error
 	if err := a.DB().UpsertChat(chatJID, chatKindFromJID(chat), chatName, now); err != nil {
 		storeErr = fmt.Errorf("chat update: %w", err)
@@ -164,7 +166,7 @@ func persistOutboundPoll(ctx context.Context, a *app.App, chat types.JID, msgID,
 	if err := a.DB().UpsertPoll(store.Poll{
 		ChatJID:         chatJID,
 		MsgID:           msgID,
-		SenderJID:       outboundPollSenderJID(ctx, a.WA(), chat),
+		SenderJID:       senderJID,
 		Question:        question,
 		Options:         options,
 		SelectableCount: selectable,
@@ -207,13 +209,17 @@ func executeDelegatedPoll(ctx context.Context, a *app.App, req sendDelegateReque
 	if err != nil {
 		return sendDelegateResponse{}, err
 	}
+	// Asked before sending, so that a poll that went out can be stored without
+	// waiting for WhatsApp.
+	var senderJID string
 	msgID, err := runSendOperation(ctx, reconnectForSend(a), func(ctx context.Context) (types.MessageID, error) {
+		senderJID = outboundPollSenderJID(ctx, a.WA(), toJID)
 		return a.WA().SendPoll(ctx, toJID, req.Question, cleaned, req.Selectable, req.Ephemeral)
 	})
 	if err != nil {
 		return sendDelegateResponse{}, err
 	}
-	storeErr := persistOutboundPoll(ctx, a, toJID, string(msgID), req.Question, cleaned, uint32(req.Selectable), time.Now().UTC())
+	storeErr := persistOutboundPoll(ctx, a, toJID, string(msgID), senderJID, req.Question, cleaned, uint32(req.Selectable), time.Now().UTC())
 	waitForPostSendRetryReceipts(ctx, millisDuration(req.PostSendWaitMS, 0))
 	resp := sendDelegateResponse{
 		OK:       true,
