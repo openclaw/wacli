@@ -34,6 +34,7 @@ func TestAIMarksKeepTheLatest(t *testing.T) {
 		observe(n)
 	}
 	expect(0, "meta")
+	expect(0, "meta") // Reading keeps the mark.
 	observe(maxAIMarks)
 	expect(0, "")
 	expect(maxAIMarks, "meta")

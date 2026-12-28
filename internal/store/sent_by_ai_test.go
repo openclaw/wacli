@@ -64,25 +64,29 @@ func TestSentByAIOnUpgradedStore(t *testing.T) {
 	if got, want := trigger(db), trigger(fresh); got != want {
 		t.Fatalf("upgraded trigger:\n%s\nnew store:\n%s", got, want)
 	}
-	journal := func() (n int) {
+	journal := func(id string) (n int) {
 		t.Helper()
-		if err := db.sql.QueryRow(`SELECT count(*) FROM message_changes WHERE msg_id='old'`).Scan(&n); err != nil {
+		if err := db.sql.QueryRow(`SELECT count(*) FROM message_changes WHERE msg_id=?`, id).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
 	}
-	before := journal()
+	before := journal("old")
 	if _, err := db.sql.Exec(`UPDATE messages SET text='changed', sent_by_ai='meta' WHERE msg_id='old'`); err != nil {
 		t.Fatal(err)
 	}
-	if got := journal() - before; got != 1 {
+	if got := journal("old") - before; got != 1 {
 		t.Fatalf("text and mark together added %d journal entries, want 1", got)
 	}
 	put(db, pn, "old", "")
 	expect(db, pn, "old", "meta")
 	put(db, pn, "late", "")
+	before = journal("late")
 	put(db, pn, "late", "meta")
 	expect(db, pn, "late", "meta")
+	if got := journal("late") - before; got != 1 {
+		t.Fatalf("a mark that arrives later added %d journal entries, want 1", got)
+	}
 
 	put(db, lid, "lid-only", "meta")
 	put(db, lid, "both", "third_party")

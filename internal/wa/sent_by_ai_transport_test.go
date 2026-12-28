@@ -20,6 +20,7 @@ import (
 
 func TestSentByAIRealTransport(t *testing.T) {
 	fixture := newTransportFixture(t)
+	fixture.allowRetry = true
 	dir := t.TempDir()
 	wa.PairedSessionStoreAt(t, filepath.Join(dir, "session.db"))
 	hooks := make(chan map[string]any, 16)

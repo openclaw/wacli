@@ -117,8 +117,9 @@ func TestHousekeepingReceiptRealTransport(t *testing.T) {
 }
 
 type transportFixture struct {
-	static *keys.KeyPair
-	cert   []byte
+	static     *keys.KeyPair
+	cert       []byte
+	allowRetry bool
 }
 
 func newTransportFixture(t *testing.T) transportFixture {
@@ -129,7 +130,7 @@ func newTransportFixture(t *testing.T) transportFixture {
 	whatsmeow.WACertPubKey = *root.Pub
 	t.Cleanup(func() { whatsmeow.WACertPubKey = previous })
 	static := keys.NewKeyPair()
-	return transportFixture{static, ownTransportCertificate(t, root, static)}
+	return transportFixture{static: static, cert: ownTransportCertificate(t, root, static)}
 }
 
 type transportSender func(id string, chat types.JID, at time.Time, notify, text string) waBinary.Node
@@ -200,7 +201,7 @@ func (fixture transportFixture) sync(t *testing.T, dir string, run func(context.
 				return
 			}
 			if node.Tag == "receipt" {
-				if kind := fmt.Sprint(node.Attrs["type"]); kind != "inactive" && kind != "sender" && kind != "retry" {
+				if kind := fmt.Sprint(node.Attrs["type"]); kind != "inactive" && kind != "sender" && (kind != "retry" || !fixture.allowRetry) {
 					t.Errorf("unexpected receipt type %s: automatic acknowledgement must stay local", kind)
 				}
 				if err := peer.write(ctx, waBinary.Node{Tag: "ack", Attrs: waBinary.Attrs{"id": node.Attrs["id"], "class": "receipt", "type": node.Attrs["type"], "from": node.Attrs["to"]}}); err != nil {
