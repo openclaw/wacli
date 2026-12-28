@@ -158,7 +158,7 @@ func (s transportSync) deliver(t *testing.T, ctx context.Context, id string, nod
 	}
 }
 
-func (fixture transportFixture) sync(t *testing.T, dir string, run func(context.Context, transportSync) error) {
+func (fixture transportFixture) sync(t *testing.T, dir string, run func(context.Context, transportSync) error, configure ...func(*app.SyncOptions)) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -239,7 +239,7 @@ func (fixture transportFixture) sync(t *testing.T, dir string, run func(context.
 			t.Error("SDK did not drain disconnect")
 		}
 	}()
-	_, err = a.Sync(ctx, app.SyncOptions{
+	opts := app.SyncOptions{
 		Mode:         app.SyncModeOnce,
 		IdleExit:     20 * time.Millisecond,
 		PresenceMode: app.SyncPresenceModeQuiet,
@@ -253,8 +253,11 @@ func (fixture transportFixture) sync(t *testing.T, dir string, run func(context.
 			defer cli.RemoveEventHandler(observer)
 			return run(ctx, transportSync{a, cli.Store, peer, seen, receipts})
 		},
-	})
-	if err != nil {
+	}
+	for _, apply := range configure {
+		apply(&opts)
+	}
+	if _, err := a.Sync(ctx, opts); err != nil {
 		t.Fatal(err)
 	}
 }

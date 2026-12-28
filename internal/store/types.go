@@ -92,6 +92,7 @@ type Message struct {
 	Location        *MessageLocation `json:",omitempty"`
 	IsForwarded     bool
 	ForwardingScore uint32
+	SentByAI        string `json:"sent_by_ai,omitempty"`
 	ReactionToID    string
 	ReactionEmoji   string
 	MediaType       string

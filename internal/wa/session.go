@@ -9,6 +9,7 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/openclaw/wacli/internal/sqliteutil"
 	"go.mau.fi/whatsmeow"
+	waBinary "go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types/events"
@@ -58,6 +59,8 @@ func (c *Client) init() (err error) {
 	logger := newWhatsmeowLogger("Client", "ERROR", os.Stderr)
 	logger.onError = c.observePairCodeFailure
 	logger.onMessageAck = c.finishPhoneRecovery
+	var cli *whatsmeow.Client
+	logger.onMessage = func(node *waBinary.Node) { c.aiMarks.observe(cli, node) }
 	c.client = whatsmeow.NewClient(deviceStore, logger)
 	// FetchAppStateEvents fails closed without this: recovery snapshots must
 	// return every mutation so wacli can rebuild its own database.
@@ -68,7 +71,7 @@ func (c *Client) init() (err error) {
 	// "Waiting for this message" indefinitely because whatsmeow can't find the
 	// original plaintext to re-encrypt when the retry arrives.
 	c.client.UseRetryMessageStore = true
-	cli := c.client
+	cli = c.client
 	onEmptyKey := func(keyID []byte) {
 		cli.DangerousInternals().DispatchEvent(&AppStateKeyUnavailable{KeyID: keyID})
 	}

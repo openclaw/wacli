@@ -100,6 +100,7 @@ type ParsedMessage struct {
 	ReactionEmoji    string
 	IsForwarded      bool
 	ForwardingScore  uint32
+	SentByAI         string `json:",omitempty"`
 	StarredKnown     bool
 	Starred          bool
 	Edited           bool
@@ -131,6 +132,7 @@ func ParseLiveMessage(evt *events.Message) ParsedMessage {
 	}
 
 	parseMessagePayload(evt, &msg)
+	applyHistoryAIMark(evt.SourceWebMsg, &msg)
 	return msg
 }
 
@@ -175,6 +177,7 @@ func ParseHistoryMessage(chatJID string, hist *waProto.WebMessageInfo) ParsedMes
 		}
 		parseMessagePayload(evt, &pm)
 	}
+	applyHistoryAIMark(hist, &pm)
 	return pm
 }
 

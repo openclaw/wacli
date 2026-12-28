@@ -43,6 +43,9 @@ func attachMessageMetadata(db queryRows, messages []Message) error {
 	if err := attachMessageMentions(db, messages); err != nil {
 		return err
 	}
+	if err := attachSentByAI(db, messages); err != nil {
+		return err
+	}
 	var ids []string
 	byID := make(map[int64]*Message)
 	for i := range messages {

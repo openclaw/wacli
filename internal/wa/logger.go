@@ -93,6 +93,7 @@ type whatsmeowLogger struct {
 	mu           *sync.Mutex
 	onError      func(string, ...any)
 	onMessageAck func(string)
+	onMessage    func(*waBinary.Node)
 }
 
 var _ waLog.Logger = (*whatsmeowLogger)(nil)
@@ -139,6 +140,11 @@ func (l *whatsmeowLogger) Debugf(msg string, args ...any) {
 			}
 		}
 	}
+	if l.onMessage != nil && l.module == "Client/Recv" && len(args) == 1 {
+		if n, ok := args[0].(*waBinary.Node); ok && n != nil && n.Tag == "message" {
+			l.onMessage(n)
+		}
+	}
 	l.outputf("DEBUG", msg, args...)
 }
 
@@ -150,6 +156,7 @@ func (l *whatsmeowLogger) Sub(module string) waLog.Logger {
 		mu:           l.mu,
 		onError:      l.onError,
 		onMessageAck: l.onMessageAck,
+		onMessage:    l.onMessage,
 	}
 }
 

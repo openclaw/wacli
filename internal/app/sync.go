@@ -657,6 +657,7 @@ func (a *App) storeParsedMessage(ctx context.Context, pm wa.ParsedMessage, optio
 		Buttons:                  waButtonsToStore(pm.Buttons),
 		IsForwarded:              pm.IsForwarded,
 		ForwardingScore:          pm.ForwardingScore,
+		SentByAI:                 pm.SentByAI,
 		ReactionToID:             pm.ReactionToID,
 		ReactionEmoji:            pm.ReactionEmoji,
 		MediaType:                mediaType,

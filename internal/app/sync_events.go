@@ -795,6 +795,10 @@ func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *ev
 	if pm.Housekeeping {
 		return a.handleHousekeeping(ctx, pm, limits...)
 	}
+	// An edit or deletion targets another message, which keeps its own mark.
+	if pm.SentByAI == "" && !pm.Revoked && pm.ID == v.Info.ID {
+		pm.SentByAI = a.wa.SentByAI(v.Info)
+	}
 	contentReady := true
 	if v.Message.GetEncCommentMessage() != nil {
 		contentReady = a.decryptComment(ctx, &pm, v)

@@ -40,6 +40,7 @@ type UpsertMessageParams struct {
 	Buttons                  []Button
 	IsForwarded              bool
 	ForwardingScore          uint32
+	SentByAI                 string
 	ReactionToID             string
 	ReactionEmoji            string
 	MediaType                string
@@ -129,6 +130,7 @@ func (d *DB) UpsertMessage(p UpsertMessageParams) error {
 		QuotedSenderJid: nullString(p.QuotedSenderJID),
 		IsForwarded:     boolToInt64(p.IsForwarded),
 		ForwardingScore: int64(p.ForwardingScore),
+		SentByAi:        nullString(p.SentByAI),
 		ReactionToID:    nullString(p.ReactionToID),
 		ReactionEmoji:   nullString(p.ReactionEmoji),
 		MediaType:       nullString(p.MediaType),
@@ -595,6 +597,7 @@ const clearMessagePayloadSQL = `
 			quoted_sender_jid = NULL,
 			is_forwarded = 0,
 			forwarding_score = 0,
+			sent_by_ai = NULL,
 			reaction_to_id = NULL,
 			reaction_emoji = NULL,
 			media_type = NULL,

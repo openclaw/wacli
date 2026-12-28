@@ -847,6 +847,8 @@ func (f *fakeWA) SubscribePresence(ctx context.Context, jid types.JID) error {
 	return nil
 }
 
+func (f *fakeWA) SentByAI(types.MessageInfo) string { return "" }
+
 func (f *fakeWA) DecryptReaction(ctx context.Context, reaction *events.Message) (*waProto.ReactionMessage, error) {
 	if f.decryptReactionPanic != "" {
 		panic(f.decryptReactionPanic)
