@@ -160,8 +160,8 @@ func (s *sessionObservation) rejectLogin(err error, revokedReason string) error 
 	return s.persistenceErr
 }
 
-// refuseFor keeps sync from reconnecting on its own for d. terminalErr can't tell
-// it: that keeps only the first error, and the next Connect clears it.
+// refuseFor keeps sync from reconnecting on its own for d. terminalErr isn't
+// enough: it keeps only the first error, and the next Connect clears it.
 func (s *sessionObservation) refuseFor(d time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
