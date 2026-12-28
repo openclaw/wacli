@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openclaw/wacli/internal/app"
 	"github.com/openclaw/wacli/internal/delegate"
 )
 
@@ -171,30 +173,24 @@ func TestDisconnectedCallerAtDispatch(t *testing.T) {
 }
 
 // WhatsApp may already have a started change, so sync must finish and store it
-// after its caller disconnects. Deletes, lookups and downloads stop instead.
+// after its caller disconnects. Deletes, lookups, downloads and typing stop.
 func TestDisconnectedCallerKeepsStartedChange(t *testing.T) {
 	keeps := []sendDelegateRequest{
 		{Kind: "text"}, {Kind: chatStateKind}, {Kind: groupCreateKind}, {Kind: groupInviteLinkKind, GroupResetInvite: true},
 	}
 	stops := []sendDelegateRequest{
 		{Kind: deleteKind}, {Kind: deleteForMeKind}, {Kind: contactsCheckKind}, {Kind: groupInviteLinkKind},
-		{Kind: groupInfoKind}, {Kind: mediaDownloadKind},
+		{Kind: groupInfoKind}, {Kind: mediaDownloadKind}, {Kind: "presence"},
 	}
 	for i, req := range append(keeps, stops...) {
-		canceled, wait := false, 500*time.Millisecond
-		if i >= len(keeps) {
-			canceled, wait = true, 10*time.Second
-		}
+		canceled := i >= len(keeps)
 		t.Run(fmt.Sprintf("%s reset=%v", req.Kind, req.GroupResetInvite), func(t *testing.T) {
 			t.Parallel()
 			dir := shortPresenceDelegateStoreDir(t)
 			started, result := make(chan struct{}), make(chan error, 1)
 			stop, err := startSendDelegateServerForStore(t.Context(), dir, sendSpacing{}, func(ctx context.Context, _ sendDelegateRequest) (sendDelegateResponse, error) {
 				close(started)
-				select {
-				case <-time.After(wait):
-				case <-ctx.Done():
-				}
+				<-app.CallerContext(ctx).Done()
 				result <- ctx.Err()
 				return sendDelegateResponse{OK: true}, ctx.Err()
 			})
@@ -207,7 +203,7 @@ func TestDisconnectedCallerKeepsStartedChange(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer conn.Close()
-			req.Version, req.TimeoutMS = sendDelegateVersion, 30_000
+			req.Version, req.TimeoutMS = sendDelegateVersion, 10_000
 			if err := json.NewEncoder(conn).Encode(req); err != nil {
 				t.Fatal(err)
 			}
@@ -217,10 +213,40 @@ func TestDisconnectedCallerKeepsStartedChange(t *testing.T) {
 				t.Fatal("the request never started")
 			}
 			_ = conn.Close()
-			if err := <-result; (err != nil) != canceled {
+			if err := <-result; errors.Is(err, context.Canceled) != canceled || (err != nil) != canceled {
 				t.Fatalf("after the caller disconnected: %v, want canceled=%v", err, canceled)
 			}
 		})
+	}
+}
+
+// The optional receipt wait runs after the message is stored, so it must not
+// hold up the next send once its caller is gone.
+func TestDisconnectedCallerEndsPostSendWait(t *testing.T) {
+	dir := shortPresenceDelegateStoreDir(t)
+	stored := make(chan struct{})
+	var sends atomic.Int32
+	stop, err := startSendDelegateServerForStore(t.Context(), dir, sendSpacing{}, func(ctx context.Context, _ sendDelegateRequest) (sendDelegateResponse, error) {
+		if sends.Add(1) == 1 {
+			close(stored)
+			waitForPostSendRetryReceipts(ctx, 30*time.Second)
+		}
+		return sendDelegateResponse{OK: true}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	conn := writeSocketRequest(t, dir, "text", time.Minute, false)
+	select {
+	case <-stored:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first send never started")
+	}
+	_ = conn.Close()
+	resp, err := readSocketReply(writeSocketRequest(t, dir, "text", 5*time.Second, false))
+	if err != nil || !resp.OK || sends.Load() != 2 {
+		t.Fatalf("err=%v reply=%+v sends=%d, want the next send to go out", err, resp, sends.Load())
 	}
 }
 

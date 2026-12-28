@@ -224,6 +224,22 @@ func New(opts Options) (*App, error) {
 	return a, nil
 }
 
+type callerKey struct{}
+
+// WithCaller lets a delegated change finish after its caller disconnects, while
+// the waits before and after the change still end with the caller.
+func WithCaller(ctx, caller context.Context) context.Context {
+	return context.WithValue(ctx, callerKey{}, caller)
+}
+
+// CallerContext returns the caller's context, or ctx itself without one.
+func CallerContext(ctx context.Context) context.Context {
+	if caller, ok := ctx.Value(callerKey{}).(context.Context); ok {
+		return caller
+	}
+	return ctx
+}
+
 type privateReplyChatKey struct{}
 
 // WithPrivateReplyChat passes the verified history destination to the

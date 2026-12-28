@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -315,6 +316,43 @@ func TestSaveContactSerializesWithAppStateWrites(t *testing.T) {
 	defer f.mu.Unlock()
 	if len(f.appStateFetches) == 0 || f.appStateFetches[0].name != string(contactCollection) {
 		t.Fatalf("contacts save did not synchronize %s before writing: %+v", contactCollection, f.appStateFetches)
+	}
+}
+
+// A delegated change outlives its caller only once it is admitted. One still
+// waiting for the coordinator when its caller leaves must not go out.
+func TestDepartedCallerCancelsWaitingAppStateWrite(t *testing.T) {
+	chat := testContactPN
+	for name, write := range map[string]func(*App, context.Context) error{
+		"archive":   func(a *App, ctx context.Context) error { return a.ArchiveChat(ctx, chat, true) },
+		"pin":       func(a *App, ctx context.Context) error { return a.PinChat(ctx, chat, true) },
+		"mute":      func(a *App, ctx context.Context) error { return a.MuteChat(ctx, chat, true, time.Hour) },
+		"mark read": func(a *App, ctx context.Context) error { return a.MarkChatRead(ctx, chat, true) },
+		"save contact": func(a *App, ctx context.Context) error {
+			_, err := a.SaveContact(ctx, chat, "Ada Lovelace", "", false)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, f := newContactSaveTestApp(t)
+			release, err := a.acquireChatStateSync(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			caller, leave := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() { done <- write(a, WithCaller(t.Context(), caller)) }()
+			leave()
+			release()
+			if err := <-done; !errors.Is(err, context.Canceled) {
+				t.Errorf("err = %v, want the write canceled", err)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if n := len(f.archiveCalls) + len(f.pinCalls) + len(f.muteCalls) + len(f.markReadCalls) + len(f.saveContactCalls); n != 0 {
+				t.Errorf("sent %d changes after the caller left", n)
+			}
+		})
 	}
 }
 

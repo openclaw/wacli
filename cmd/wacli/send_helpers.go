@@ -188,7 +188,7 @@ func waitForPostSendRetryReceipts(ctx context.Context, d time.Duration) {
 	defer timer.Stop()
 	select {
 	case <-timer.C:
-	case <-ctx.Done():
+	case <-app.CallerContext(ctx).Done():
 	}
 }
 
