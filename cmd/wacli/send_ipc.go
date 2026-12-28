@@ -315,6 +315,11 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 	requestCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	deadline, _ = requestCtx.Deadline()
+	runCtx, cancelRun := context.WithDeadline(ctx, deadline)
+	defer cancelRun()
+	if stopsWithCaller(req) {
+		runCtx = requestCtx
+	}
 	// The fixed initial deadline only protects request decoding. A queued or
 	// paced request may intentionally run longer than five minutes, so keep the
 	// transport alive through its budget and the final response write.
@@ -367,7 +372,7 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 			_ = json.NewEncoder(conn).Encode(sendDelegateResponse{OK: false, Error: "request deadline passed before dispatch; it was not sent"})
 			return
 		}
-		resp, err := execute(requestCtx, req)
+		resp, err := execute(runCtx, req)
 		writeDelegateResult(conn, requestCtx, req, resp, err)
 		return
 	}
@@ -420,7 +425,7 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 		return
 	}
 
-	resp, err := execute(requestCtx, req)
+	resp, err := execute(runCtx, req)
 	if pacer.enabled() {
 		// Record completion, not handler entry: recipient resolution, media
 		// preparation, and the actual wire send all happen inside execute.
@@ -428,6 +433,19 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 		pacer.record()
 	}
 	writeDelegateResult(conn, requestCtx, req, resp, err)
+}
+
+// stopsWithCaller reports whether a started request is canceled when its caller
+// disconnects. A send or another change is not: WhatsApp may already have it,
+// and canceling it would skip storing it.
+func stopsWithCaller(req sendDelegateRequest) bool {
+	switch req.Kind {
+	case deleteKind, deleteForMeKind, contactsCheckKind:
+		return true
+	case groupInviteLinkKind:
+		return !req.GroupResetInvite
+	}
+	return false
 }
 
 func writeDelegateResult(conn net.Conn, requestCtx context.Context, req sendDelegateRequest, resp sendDelegateResponse, err error) {
