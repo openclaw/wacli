@@ -32,6 +32,9 @@ func (a *App) runSyncFollow(ctx context.Context, maxReconnect time.Duration, pre
 	// The SDK can learn a sender mapping without a new message event.
 	scheduled := time.NewTicker(time.Minute)
 	defer scheduled.Stop()
+	a.following.Store(true)
+	defer a.following.Store(false)
+	a.reportRefusedLogin()
 	for {
 		select {
 		case <-scheduled.C:
@@ -77,7 +80,7 @@ func (a *App) runSyncFollow(ctx context.Context, maxReconnect time.Duration, pre
 		if loggedOutDuringReconnect {
 			return a.stopLoggedOut(messagesStored)
 		}
-		if err != nil {
+		if err != nil && ctx.Err() == nil {
 			return SyncResult{MessagesStored: messagesStored.Load()}, err
 		}
 	}

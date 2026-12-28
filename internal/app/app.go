@@ -142,6 +142,7 @@ type App struct {
 	ingestion               ingestionOwner
 	scheduledMu             sync.Mutex
 	connectGate             chan struct{}
+	following               atomic.Bool // sync --follow is in its loop
 	sessionResolver         *readOnlySessionResolver
 	db                      *store.DB
 	statusMu                sync.Mutex
