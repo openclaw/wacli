@@ -222,7 +222,7 @@ func (a *App) acquireChatStateSync(ctx context.Context) (func(), error) {
 
 func (a *App) beginChatStateWrite(ctx context.Context, collection appstate.WAPatchName) (func(), error) {
 	// Nothing is sent yet, so a caller that left still cancels the write.
-	ctx = CallerContext(ctx)
+	ctx = wa.CallerContext(ctx)
 	release, err := a.acquireChatStateSync(ctx)
 	if err != nil {
 		return nil, err

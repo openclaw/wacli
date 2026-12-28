@@ -60,6 +60,8 @@ type replayAttempt struct {
 	receipts       int
 	archiveFetches []string
 	onLookup       func(waBinary.Node, *waBinary.Node)
+	onQuery        func(waBinary.Node, *waBinary.Node)
+	onMessage      func(waBinary.Node)
 	onPatch        func(*sql.DB, waBinary.Node) string
 	history        int
 	sends          int
@@ -156,6 +158,9 @@ func newReplayServer(t *testing.T) *replayServer {
 				if query, ok := n.GetOptionalChildByTag("usync"); ok && a.onLookup != nil {
 					a.onLookup(query, &reply)
 				}
+				if a.onQuery != nil {
+					a.onQuery(*n, &reply)
+				}
 				if collection, ok := n.GetOptionalChildByTag("sync", "collection"); ok {
 					result := waBinary.Node{Tag: "collection", Attrs: waBinary.Attrs{"name": collection.Attrs["name"], "has_more_patches": "false"}}
 					if _, hasPatch := collection.GetOptionalChildByTag("patch"); hasPatch && a.onPatch != nil {
@@ -209,7 +214,9 @@ func newReplayServer(t *testing.T) *replayServer {
 				}
 			case "message":
 				a.sends++
-				if len(s.archivePatch) > 0 {
+				if a.onMessage != nil {
+					a.onMessage(*n)
+				} else if len(s.archivePatch) > 0 {
 					if _, ok := n.GetOptionalChildByTag("enc"); !ok || n.Attrs["category"] != "peer" {
 						t.Error("expected an encrypted recovery request to the synthetic primary")
 					}

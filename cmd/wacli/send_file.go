@@ -22,7 +22,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/openclaw/wacli/internal/app"
 	"github.com/openclaw/wacli/internal/store"
 	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/whatsmeow"
@@ -224,10 +223,6 @@ func sendFile(ctx context.Context, a sendApp, to types.JID, filePath string, opt
 	}
 	attachSendFileReplyContext(msg, replyContext)
 
-	// Nothing is sent yet, so a caller that left still cancels the message.
-	if err := app.CallerContext(ctx).Err(); err != nil {
-		return sendFileOutcome{}, err
-	}
 	var id types.MessageID
 	if isNewsletter {
 		id, err = a.WA().SendProtoMessageWithExtra(ctx, to, msg, up.Handle)

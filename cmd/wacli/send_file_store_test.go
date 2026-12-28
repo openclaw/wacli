@@ -22,6 +22,7 @@ import (
 	"github.com/openclaw/wacli/internal/linkpreview"
 	"github.com/openclaw/wacli/internal/out"
 	"github.com/openclaw/wacli/internal/store"
+	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/whatsmeow"
 	waProto "go.mau.fi/whatsmeow/binary/proto"
 	"go.mau.fi/whatsmeow/types"
@@ -248,6 +249,10 @@ func (f *departingSendWA) UploadNewsletter(ctx context.Context, data []byte, kin
 }
 
 func (f *departingSendWA) SendProtoMessage(ctx context.Context, to types.JID, msg *waProto.Message) (types.MessageID, error) {
+	// The real client refuses a message whose caller already left.
+	if err := wa.CallerContext(ctx).Err(); err != nil {
+		return "", err
+	}
 	id, _ := f.fakeSendFileWA.SendProtoMessage(ctx, to, msg)
 	if f.at == "submitted" {
 		f.leave()
@@ -316,7 +321,7 @@ func TestDepartedCallerDuringMediaSend(t *testing.T) {
 				defer leave()
 				client := &departingSendWA{fakeSendFileWA: a.wa.(*fakeSendFileWA), at: at, leave: leave}
 				a.wa = client
-				err := tc.send(app.WithCaller(t.Context(), caller), a, path)
+				err := tc.send(wa.WithCaller(t.Context(), caller), a, path)
 				var storedErr error
 				if tc.to == status {
 					_, storedErr = db.GetStatusMessage("MSG1")
@@ -337,7 +342,7 @@ func TestDepartedCallerDuringMediaSend(t *testing.T) {
 
 // The upload keeps the limit of its own attempt while the caller stays.
 func TestUploadStopsWithItsAttempt(t *testing.T) {
-	attempt, cancel := context.WithCancel(app.WithCaller(t.Context(), t.Context()))
+	attempt, cancel := context.WithCancel(wa.WithCaller(t.Context(), t.Context()))
 	defer cancel()
 	a, _, path := newSendFileFixture(t)
 	client := &departingSendWA{fakeSendFileWA: a.wa.(*fakeSendFileWA), at: "uploading", leave: cancel}

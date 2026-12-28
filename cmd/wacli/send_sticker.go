@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/openclaw/wacli/internal/app"
 	"github.com/openclaw/wacli/internal/store"
 	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/whatsmeow"
@@ -64,10 +63,6 @@ func sendSticker(ctx context.Context, a sendApp, to types.JID, filePath string, 
 	}
 	msg := newStickerMessage(up, replyContext, meta)
 
-	// Nothing is sent yet, so a caller that left still cancels the message.
-	if err := app.CallerContext(ctx).Err(); err != nil {
-		return sendFileOutcome{}, err
-	}
 	id, err := a.WA().SendProtoMessage(ctx, to, msg)
 	if err != nil {
 		return sendFileOutcome{}, err

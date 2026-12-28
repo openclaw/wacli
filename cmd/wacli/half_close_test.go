@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/openclaw/wacli/internal/app"
 	"github.com/openclaw/wacli/internal/delegate"
+	"github.com/openclaw/wacli/internal/wa"
 )
 
 func writeSocketRequest(t *testing.T, dir, kind string, timeout time.Duration, halfClose bool) net.Conn {
@@ -190,7 +190,7 @@ func TestDisconnectedCallerKeepsStartedChange(t *testing.T) {
 			started, result := make(chan struct{}), make(chan error, 1)
 			stop, err := startSendDelegateServerForStore(t.Context(), dir, sendSpacing{}, func(ctx context.Context, _ sendDelegateRequest) (sendDelegateResponse, error) {
 				close(started)
-				<-app.CallerContext(ctx).Done()
+				<-wa.CallerContext(ctx).Done()
 				result <- ctx.Err()
 				return sendDelegateResponse{OK: true}, ctx.Err()
 			})

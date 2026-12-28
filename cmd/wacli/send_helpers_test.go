@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openclaw/wacli/internal/app"
 	"github.com/openclaw/wacli/internal/fsutil"
 	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/whatsmeow"
@@ -420,5 +421,39 @@ func TestFileSendUploadDeadlineGrowsWithFileSize(t *testing.T) {
 	send(callerCtx)
 	if !wa.deadline.Equal(callerDeadline) {
 		t.Fatalf("upload deadline = %s, want caller deadline %s", wa.deadline, callerDeadline)
+	}
+}
+
+type heldLookupWA struct {
+	app.WAClient
+	leave func()
+}
+
+func (f heldLookupWA) WA() app.WAClient { return f }
+
+func (heldLookupWA) CachedPNToLID(_ context.Context, jid types.JID) types.JID { return jid }
+
+func (f heldLookupWA) IsOnWhatsApp(ctx context.Context, _ []string) ([]types.IsOnWhatsAppResponse, error) {
+	f.leave()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(5 * time.Second):
+		return nil, errors.New("the registration lookup kept going")
+	}
+}
+
+func (heldLookupWA) GetUserInfo(ctx context.Context, _ []types.JID) (map[types.JID]types.UserInfo, error) {
+	return nil, ctx.Err()
+}
+
+// The lookups before a send must not hold up the next one.
+func TestDepartedCallerEndsRegistrationLookup(t *testing.T) {
+	caller, leave := context.WithCancel(t.Context())
+	defer leave()
+	started := time.Now()
+	warmupDelegatedRecipient(wa.WithCaller(t.Context(), caller), heldLookupWA{leave: leave}, types.NewJID("15550000001", types.DefaultUserServer))
+	if waited := time.Since(started); waited > 3*time.Second {
+		t.Fatalf("the lookup went on for %s", waited)
 	}
 }

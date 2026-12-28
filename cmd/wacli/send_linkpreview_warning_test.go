@@ -3,15 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/openclaw/wacli/internal/app"
-	"go.mau.fi/whatsmeow/types"
+	"github.com/openclaw/wacli/internal/wa"
 )
 
 // Delegated sends call fetchLinkPreview inside `sync --follow`, whose stderr
@@ -39,8 +37,7 @@ func TestFetchLinkPreviewReturnsWarningWithoutWritingStderr(t *testing.T) {
 	}
 }
 
-// A caller that leaves while sync reads the page ends the read, and the plain
-// text that would follow is not sent.
+// A caller that leaves while sync reads the page ends the read.
 func TestDepartedCallerDuringPageRead(t *testing.T) {
 	t.Setenv("WACLI_LINKPREVIEW_ALLOW_CIDRS", "127.0.0.0/8")
 	caller, leave := context.WithCancel(t.Context())
@@ -55,12 +52,8 @@ func TestDepartedCallerDuringPageRead(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	ctx := app.WithCaller(t.Context(), caller)
-	preview, _ := fetchLinkPreview(ctx, srv.URL, false)
-	sender := &recordingTextSender{}
-	_, err := sendTextMessageWithSender(ctx, sender, nil, types.NewJID("15550000001", types.DefaultUserServer), srv.URL, "", "", preview, nil, textEphemeralOptions{}, textSendOptions{})
-	if !errors.Is(err, context.Canceled) || sender.textCalls+sender.protoCalls != 0 {
-		t.Fatalf("err=%v sends=%d, want nothing sent", err, sender.textCalls+sender.protoCalls)
+	if preview, _ := fetchLinkPreview(wa.WithCaller(t.Context(), caller), srv.URL, false); preview != nil {
+		t.Fatalf("preview = %+v, want none", preview)
 	}
 }
 

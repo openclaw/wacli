@@ -315,7 +315,7 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 	requestCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	deadline, _ = requestCtx.Deadline()
-	runCtx, cancelRun := context.WithDeadline(app.WithCaller(ctx, requestCtx), deadline)
+	runCtx, cancelRun := context.WithDeadline(wa.WithCaller(ctx, requestCtx), deadline)
 	defer cancelRun()
 	if stopsWithCaller(req) {
 		runCtx = requestCtx
@@ -437,7 +437,8 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 
 // stopsWithCaller reports whether a started request is canceled when its caller
 // disconnects. A send or another change is not: WhatsApp may already have it,
-// and canceling it would skip storing it. A typing indicator stores nothing.
+// and canceling it would skip storing it. The wa client still cancels a send
+// that is being prepared. A typing indicator stores nothing.
 func stopsWithCaller(req sendDelegateRequest) bool {
 	switch req.Kind {
 	case deleteKind, deleteForMeKind, contactsCheckKind, "presence":
@@ -944,6 +945,8 @@ func writeDelegatedSendOutput(flags *rootFlags, kind string, resp sendDelegateRe
 }
 
 func warmupDelegatedRecipient(ctx context.Context, a interface{ WA() app.WAClient }, jid types.JID) types.JID {
+	ctx, stop := withCallerCancel(ctx)
+	defer stop()
 	return wa.WarmupRecipient(ctx, a.WA(), jid, os.Stderr)
 }
 

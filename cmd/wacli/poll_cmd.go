@@ -389,7 +389,7 @@ func executeDelegatedPollVote(ctx context.Context, a pollVoteApp, req sendDelega
 	if err != nil {
 		return sendDelegateResponse{}, err
 	}
-	toJID = wa.WarmupRecipient(ctx, a.WA(), toJID, os.Stderr)
+	toJID = warmupDelegatedRecipient(ctx, a, toJID)
 	vote, err := sendPollVote(ctx, a, toJID, req.ID, req.Sender, cleaned)
 	if err != nil {
 		return sendDelegateResponse{}, err

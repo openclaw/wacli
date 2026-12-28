@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waSyncAction"
 	"go.mau.fi/whatsmeow/types"
@@ -341,7 +342,7 @@ func TestDepartedCallerCancelsWaitingAppStateWrite(t *testing.T) {
 			}
 			caller, leave := context.WithCancel(t.Context())
 			done := make(chan error, 1)
-			go func() { done <- write(a, WithCaller(t.Context(), caller)) }()
+			go func() { done <- write(a, wa.WithCaller(t.Context(), caller)) }()
 			leave()
 			release()
 			if err := <-done; !errors.Is(err, context.Canceled) {
@@ -383,7 +384,7 @@ func TestDepartedCallerCancelsSaveDuringRefresh(t *testing.T) {
 		f.applyContactBatch(contactEvent(testContactLID, "Grace Hopper", "Grace"))
 		return nil
 	}
-	_, err := a.SaveContact(WithCaller(t.Context(), caller), testContactPN, "Ada Lovelace", "", false)
+	_, err := a.SaveContact(wa.WithCaller(t.Context(), caller), testContactPN, "Ada Lovelace", "", false)
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want the save canceled", err)
 	}

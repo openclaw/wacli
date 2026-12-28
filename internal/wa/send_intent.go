@@ -15,7 +15,18 @@ func (c *Client) sendTrackedMessage(ctx context.Context, cli *whatsmeow.Client, 
 	if extra.ID == "" {
 		extra.ID = cli.GenerateMessageID()
 	}
+	if err := CallerContext(ctx).Err(); err != nil {
+		return whatsmeow.SendResponse{}, err
+	}
+	ctx, start, cancel := untilSendStarts(ctx)
+	defer cancel()
 	return sendWithIntent(ctx, to, extra, c.opts.RecordSendIntent, func(extra whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+		// Channel messages are not encrypted, so nothing else starts them.
+		if to.Server == types.NewsletterServer {
+			if err := start(); err != nil {
+				return whatsmeow.SendResponse{}, err
+			}
+		}
 		return cli.SendMessage(ctx, to, msg, extra)
 	})
 }

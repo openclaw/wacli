@@ -349,10 +349,6 @@ func sendTextMessageWithSender(ctx context.Context, sender textMessageSender, db
 	if err != nil {
 		return "", err
 	}
-	// Nothing is sent yet, so a caller that left still cancels the message.
-	if err := app.CallerContext(ctx).Err(); err != nil {
-		return "", err
-	}
 	if plainText && !resolved.enabled {
 		return sender.SendText(ctx, to, text)
 	}
