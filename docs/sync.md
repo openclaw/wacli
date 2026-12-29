@@ -45,12 +45,12 @@ wacli sync [--once] [--follow] [--idle-exit 30s] [--max-reconnect 5m] [--stale-t
 - Default behavior follows continuously.
 - `--once` exits after sync becomes idle.
 - `--idle-exit` controls idle exit timing in once mode.
-- `--max-reconnect 0` keeps reconnecting indefinitely.
+- `--max-reconnect` makes `sync --follow` exit with an error after that long without a good login (5 minutes by default). It counts the whole outage, also refused logins and a temporary ban. With `0` it keeps reconnecting and waits for a ban to end.
 - Every minute, `sync --follow` reconnects if it is offline and nothing else is connecting. If WhatsApp refuses the login:
   - It does not retry until restarted when WhatsApp says the client is outdated (405, update wacli first) or rejects its user agent (409).
   - It waits for a temporary ban (402) to end. A ban without a valid end also waits for a restart.
   - Any other refusal is retried after about 1, 2, 4… minutes, up to an hour. A good login starts the count again. 401, 403 and 406 sign this device out instead, and 500, 503, 413 and 414 still reconnect at once.
-  - The code is printed at the first refusal, when it changes and when a new ban is longer than the last one printed, with what happens next: `WhatsApp refused the login (400: unknown error). Next attempt in about 1m0s, then less often, down to once an hour.` With `--events` it is `login_refused`, with `reason`, `reason_code` and, if it will retry, `retry_in`.
+  - The code is printed at the first refusal, when it changes and when a new ban is longer than the last one printed, with what happens next: `WhatsApp refused the login (400: unknown error). Next attempt in about 1m0s, then less often. Without a login, sync stops in 5m0s.` With `--events` it is `login_refused`, with `reason`, `reason_code`, `retry_in` if there is something to wait for, and `stops_in` if `--max-reconnect` isn't `0`. The shorter of the two comes first.
 - If WhatsApp revokes the linked session, sync emits a terminal `logged_out` event, cancels any reconnect already in progress, and exits cleanly. Re-pair with `wacli auth logout` followed by `wacli auth --phone`.
 - `--max-messages N` stops before storing more than `N` total messages locally.
 - `--max-db-size SIZE` stops when `wacli.db` plus SQLite sidecars reaches `SIZE` (`500MB`, `2GB`, etc.).

@@ -32,6 +32,7 @@ func (a *App) runSyncFollow(ctx context.Context, maxReconnect time.Duration, pre
 	// The SDK can learn a sender mapping without a new message event.
 	scheduled := time.NewTicker(time.Minute)
 	defer scheduled.Stop()
+	giveUp := a.limitReconnect(maxReconnect)
 	a.following.Store(true)
 	defer a.following.Store(false)
 	a.reportRefusedLogin()
@@ -51,6 +52,14 @@ func (a *App) runSyncFollow(ctx context.Context, maxReconnect time.Duration, pre
 		case <-ctx.Done():
 			a.emitOrPrint("stopping", map[string]any{"messages_synced": messagesStored.Load()}, "\nStopping sync.\n")
 			return SyncResult{MessagesStored: messagesStored.Load()}, nil
+		case <-giveUp:
+			if loggedOutPending(loggedOut) {
+				return a.stopLoggedOut(messagesStored)
+			}
+			if _, err := a.reconnectLeft(); err != nil && ctx.Err() == nil {
+				return SyncResult{MessagesStored: messagesStored.Load()}, err
+			}
+			continue
 		case req := <-staleReconnect:
 			if loggedOutPending(loggedOut) {
 				return a.stopLoggedOut(messagesStored)
@@ -75,13 +84,20 @@ func (a *App) runSyncFollow(ctx context.Context, maxReconnect time.Duration, pre
 		case <-loggedOut:
 			return a.stopLoggedOut(messagesStored)
 		}
+		left, err := a.reconnectLeft()
+		if err != nil && ctx.Err() == nil {
+			return SyncResult{MessagesStored: messagesStored.Load()}, err
+		}
 		connectionEpoch.Store(nowUTC().UnixNano())
-		loggedOutDuringReconnect, err := a.reconnectWhileWatchingLogout(ctx, maxReconnect, presenceMode, loggedOut)
+		loggedOutDuringReconnect, err := a.reconnectWhileWatchingLogout(ctx, left, presenceMode, loggedOut)
 		if loggedOutDuringReconnect {
 			return a.stopLoggedOut(messagesStored)
 		}
 		if err != nil && ctx.Err() == nil {
-			return SyncResult{MessagesStored: messagesStored.Load()}, err
+			// Something else may have logged in meanwhile.
+			if _, err := a.reconnectLeft(); err != nil {
+				return SyncResult{MessagesStored: messagesStored.Load()}, err
+			}
 		}
 	}
 }

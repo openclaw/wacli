@@ -68,6 +68,9 @@ type sessionObservation struct {
 	refusals       int // logins refused in a row that sync tries again
 	refusal        loginRefusal
 	saidRefusal    loginRefusal
+	offlineSince   time.Time     // zero from a good login until it is lost
+	maxOffline     time.Duration // sync --follow's --max-reconnect, 0 for no limit
+	giveUp         *time.Timer   // fires when maxOffline may have run out
 	changed        chan struct{}
 }
 
@@ -97,11 +100,23 @@ func (s *sessionObservation) prepareConnect(isConnected func() bool) error {
 		return s.terminalErr
 	}
 	if !isConnected() {
-		s.confirmed = false
+		s.loseLogin()
 		s.terminalErr = nil
 		s.persistenceErr = nil
 	}
 	return nil
+}
+
+// loseLogin starts the time that --max-reconnect limits, unless it is running.
+func (s *sessionObservation) loseLogin() {
+	s.confirmed = false
+	if !s.offlineSince.IsZero() {
+		return
+	}
+	s.offlineSince = nowUTC()
+	if s.giveUp != nil {
+		s.giveUp.Reset(s.maxOffline)
+	}
 }
 
 func (s *sessionObservation) confirmLogin() error {
@@ -114,6 +129,7 @@ func (s *sessionObservation) confirmLogin() error {
 	s.terminalErr = nil
 	s.refusedUntil, s.refusals = time.Time{}, 0
 	s.refusal, s.saidRefusal = loginRefusal{}, loginRefusal{}
+	s.offlineSince = time.Time{}
 	s.persistenceErr = ClearSessionRevoked(s.storeDir)
 	s.confirmed = s.persistenceErr == nil
 	return s.persistenceErr
@@ -155,7 +171,7 @@ func (s *sessionObservation) observe(evt any) error {
 		return s.rejectLogin(fmt.Errorf("WhatsApp login requires a reconnect"), "")
 	case *events.Disconnected:
 		s.mu.Lock()
-		s.confirmed = false
+		s.loseLogin()
 		s.mu.Unlock()
 		s.notify()
 		return nil
@@ -189,6 +205,7 @@ const halfTick = 30 * time.Second
 func (s *sessionObservation) refuse(code events.ConnectFailureReason, detail string, wait time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.loseLogin()
 	now := nowUTC()
 	s.refusal = loginRefusal{code: int(code), reason: code.String() + detail, final: wait == math.MaxInt64, wait: wait}
 	if wait > 0 {
@@ -220,21 +237,82 @@ func (a *App) reportRefusedLogin() {
 	}
 	s.saidRefusal = refusal
 	wait, growing := s.refusedUntil.Sub(nowUTC()), s.refusals > 0
+	limited, left := s.maxOffline > 0, s.maxOffline-nowUTC().Sub(s.offlineSince)
 	s.mu.Unlock()
+	// The look that tries again comes up to a minute after the wait.
+	retries := !limited || wait+2*halfTick <= left
 	data := map[string]any{"reason": refusal.reason, "reason_code": refusal.code}
-	next := "Not retrying until restarted."
+	next := " Not retrying until restarted."
 	switch {
 	case refusal.code == int(events.ConnectFailureClientOutdated):
-		next = "Update wacli, then restart sync."
+		next = " Update wacli, then restart sync."
 	case refusal.final:
 	case growing:
 		data["retry_in"] = max((wait + halfTick).Round(time.Minute), time.Minute).String()
-		next = fmt.Sprintf("Next attempt in about %s, then less often, down to once an hour.", data["retry_in"])
+		next = ""
+		if retries {
+			next = fmt.Sprintf(" Next attempt in about %s, then less often", data["retry_in"])
+			if !limited {
+				next += ", down to once an hour"
+			}
+			next += "."
+		}
 	default:
 		data["retry_in"] = wait.Round(time.Second).String()
-		next = fmt.Sprintf("Next attempt when the ban ends, in %s.", data["retry_in"])
+		next = fmt.Sprintf(" The ban ends in %s.", data["retry_in"])
+		if retries {
+			next = fmt.Sprintf(" Next attempt when the ban ends, in %s.", data["retry_in"])
+		}
 	}
-	a.emitOrPrint("login_refused", data, "\nWhatsApp refused the login (%s). %s\n", refusal.reason, next)
+	if limited {
+		data["stops_in"] = max(left, 0).Round(time.Second).String()
+		next += fmt.Sprintf(" Without a login, sync stops in %s.", data["stops_in"])
+	}
+	a.emitOrPrint("login_refused", data, "\nWhatsApp refused the login (%s).%s\n", refusal.reason, next)
+}
+
+// limitReconnect applies --max-reconnect to the time without a confirmed login.
+// The channel can also receive after a good one, so reconnectLeft decides.
+func (a *App) limitReconnect(limit time.Duration) <-chan time.Time {
+	s := a.sessionState
+	if s == nil || limit <= 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.confirmed && s.persistenceErr == nil {
+		s.loseLogin() // The first login has no answer yet, or a refusal.
+	}
+	s.maxOffline, s.giveUp = limit, time.NewTimer(limit)
+	if !s.offlineSince.IsZero() {
+		s.giveUp.Reset(limit - nowUTC().Sub(s.offlineSince))
+	}
+	return s.giveUp.C
+}
+
+// reconnectLeft returns how long sync may still take to log in, 0 for no limit,
+// or an error if that time is over.
+func (a *App) reconnectLeft() (time.Duration, error) {
+	s := a.sessionState
+	if s == nil {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.offlineSince.IsZero() && !a.wa.IsConnected() {
+		s.loseLogin() // It ended without an event.
+	}
+	if s.maxOffline <= 0 || s.offlineSince.IsZero() {
+		return s.maxOffline, nil
+	}
+	if left := s.maxOffline - nowUTC().Sub(s.offlineSince); left > 0 {
+		return left, nil
+	}
+	err := context.DeadlineExceeded
+	if s.refusal.reason != "" {
+		err = fmt.Errorf("WhatsApp refused the login (%s)", s.refusal.reason)
+	}
+	return 0, fmt.Errorf("could not reconnect after %s: %w", s.maxOffline, err)
 }
 
 // canReconnect reports whether sync may connect on its own: no other Connect is

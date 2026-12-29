@@ -2,11 +2,15 @@ package app
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/openclaw/wacli/internal/out"
 	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/whatsmeow/types/events"
 )
@@ -258,4 +262,214 @@ func TestRefusedLoginWaits(t *testing.T) {
 		}
 		a.Close()
 	})
+}
+
+// followWithLimit runs sync's loop with --max-reconnect 5m until act returns.
+func followWithLimit(t *testing.T, a *App, act func(signals *testSyncSignals, done <-chan error)) {
+	t.Helper()
+	signals := newTestSyncSignals()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_, err := a.runSyncFollow(ctx, 5*time.Minute, SyncPresenceModeNormal, &signals.stored, &signals.lastEvent, signals.disconnected, signals.loggedOut, signals.stale)
+		done <- err
+	}()
+	time.Sleep(time.Second)
+	act(signals, done)
+	cancel()
+	<-ended
+}
+
+// hangingWA never gets to connect by itself.
+type hangingWA struct{ *fakeWA }
+
+func (f hangingWA) ReconnectWithBackoff(ctx context.Context, _, _ time.Duration, _ wa.ConnectOptions) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestMaxReconnectCountsEachOutage(t *testing.T) {
+	type client struct {
+		*App
+		*fakeWA
+		signals *testSyncSignals
+	}
+	lose := func(c client) {
+		c.fakeWA.Disconnect()
+		c.emit(&events.Disconnected{})
+		c.signals.disconnected <- struct{}{}
+	}
+	// Another command logs in while sync's own attempt hangs.
+	login := func(t *testing.T, c client) {
+		time.Sleep(3 * time.Minute)
+		if err := c.App.Connect(t.Context(), false, nil); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
+	}
+	for _, tc := range []struct {
+		name  string
+		act   func(*testing.T, client)
+		stops time.Duration // 0 if it never does
+	}{
+		{"good login", func(t *testing.T, c client) { lose(c); login(t, c) }, 0},
+		{"lost again", func(t *testing.T, c client) { lose(c); login(t, c); lose(c) }, 9 * time.Minute},
+		// Sync notices at its next look, 59 seconds later.
+		{"lost without an event", func(_ *testing.T, c client) { c.fakeWA.Disconnect() }, 5*time.Minute + 59*time.Second},
+		{"a command can't reconnect", func(t *testing.T, c client) {
+			c.fakeWA.Disconnect()
+			c.connectErrs = []error{context.DeadlineExceeded}
+			if err := c.App.Connect(t.Context(), false, nil); err == nil {
+				t.Fatal("connected")
+			}
+		}, 5 * time.Minute},
+		{"first login without an answer", nil, 5*time.Minute - time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, f := newFakeSyncApp(t)
+			a.wa = hangingWA{f}
+			synctest.Test(t, func(t *testing.T) {
+				if err := a.OpenWA(); err != nil {
+					t.Fatal(err)
+				}
+				f.connected = true
+				if tc.act != nil {
+					f.emit(&events.Connected{})
+				}
+				followWithLimit(t, a, func(signals *testSyncSignals, done <-chan error) {
+					start := time.Now()
+					if tc.act != nil {
+						tc.act(t, client{a, f, signals})
+					}
+					select {
+					case err := <-done:
+						if took := time.Since(start); took != tc.stops || err == nil {
+							t.Errorf("stopped after %s with %v, want %s", took, err, tc.stops)
+						}
+					case <-time.After(time.Hour):
+						if tc.stops != 0 {
+							t.Error("never stopped")
+						}
+					}
+				})
+				a.Close()
+			})
+		})
+	}
+}
+
+// A good login whose revocation marker can't be cleared isn't an outage.
+func TestMaxReconnectIgnoresOtherErrors(t *testing.T) {
+	a, f := newFakeSyncApp(t)
+	if err := os.MkdirAll(filepath.Join(a.opts.StoreDir, sessionRevokedFilename, "busy"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	captureStderr(t, func() {
+		synctest.Test(t, func(t *testing.T) {
+			if err := a.OpenWA(); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Connect(t.Context(), wa.ConnectOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			followWithLimit(t, a, func(signals *testSyncSignals, done <-chan error) {
+				// Nor does an error on a connection that stays open.
+				f.emit(&events.StreamError{Code: "synthetic"})
+				time.Sleep(10 * time.Minute)
+				f.Disconnect()
+				f.emit(&events.Disconnected{})
+				signals.disconnected <- struct{}{}
+				time.Sleep(time.Hour)
+				if len(done) != 0 {
+					t.Errorf("a good login was closed: %v", <-done)
+				}
+			})
+		})
+	})
+}
+
+// The login is confirmed just as the time runs out: whichever is first counts,
+// and a login that counted stays open.
+func TestMaxReconnectAndLoginAtOnce(t *testing.T) {
+	a := newTestApp(t)
+	kept := 0
+	for range 300 {
+		synctest.Test(t, func(t *testing.T) {
+			f := newFakeWA()
+			a := &App{wa: f, opts: a.opts}
+			if err := a.OpenWA(); err != nil {
+				t.Fatal(err)
+			}
+			f.connected = true
+			followWithLimit(t, a, func(_ *testSyncSignals, done <-chan error) {
+				s := a.sessionState
+				time.Sleep(5*time.Minute - time.Second - time.Nanosecond)
+				s.mu.Lock() // The loop will have the timer's value but no verdict.
+				time.Sleep(time.Nanosecond)
+				go f.emit(&events.Connected{})
+				for range 200 {
+					runtime.Gosched()
+				}
+				s.mu.Unlock()
+				time.Sleep(time.Hour)
+				s.mu.Lock()
+				confirmed, offline := s.confirmed, !s.offlineSince.IsZero()
+				s.mu.Unlock()
+				if !confirmed || offline {
+					t.Errorf("confirmed = %v, offline = %v after a good login", confirmed, offline)
+				}
+				if len(done) == 0 {
+					kept++
+				}
+			})
+		})
+	}
+	if kept == 0 {
+		t.Error("sync always stopped, also when the login came first")
+	}
+}
+
+func TestMaxReconnectLogoutWins(t *testing.T) {
+	a := newTestApp(t)
+	// Exercise both orders of select.
+	for range 50 {
+		synctest.Test(t, func(t *testing.T) {
+			f := newFakeWA()
+			a := &App{wa: f, opts: a.opts}
+			if err := a.OpenWA(); err != nil {
+				t.Fatal(err)
+			}
+			f.connected = true
+			f.emit(&events.ConnectFailure{Reason: events.ConnectFailureGeneric})
+			time.Sleep(5 * time.Minute)
+			signals := newTestSyncSignals()
+			signals.loggedOut <- struct{}{}
+			if _, err := a.runSyncFollow(t.Context(), 5*time.Minute, SyncPresenceModeNormal, &signals.stored, &signals.lastEvent, signals.disconnected, signals.loggedOut, signals.stale); err != nil {
+				t.Fatalf("a logout ended with %v", err)
+			}
+		})
+	}
+}
+
+func TestRefusedLoginEventSaysWhenSyncStops(t *testing.T) {
+	a, f := newFakeSyncApp(t)
+	raw := captureStderr(t, func() {
+		a.opts.Events = out.NewEventWriter(os.Stderr, true)
+		synctest.Test(t, func(t *testing.T) {
+			if err := a.OpenWA(); err != nil {
+				t.Fatal(err)
+			}
+			f.connected = true
+			f.emit(&events.Connected{})
+			followWithLimit(t, a, func(*testSyncSignals, <-chan error) {
+				f.emit(&events.TemporaryBan{Expire: time.Hour})
+			})
+		})
+	})
+	data, _ := findEventByName(t, raw, "login_refused")["data"].(map[string]any)
+	if data["retry_in"] != "1h0m0s" || data["stops_in"] != "5m0s" {
+		t.Errorf("login_refused = %v", data)
+	}
 }
