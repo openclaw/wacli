@@ -4,7 +4,7 @@
 
 - Use less memory when ranking many matching recipients for `--to`, while keeping the same `--pick` order.
 - Skip redundant profile lookups that triggered `429: rate-overlimit` warnings when sending to a known phone/LID pair. Phone registration and device discovery still run. Restart `sync --follow` after updating. Thanks @nicolasbiondic (#713).
-- `sync --follow` comes back online within about a minute when a reconnect fails unnoticed. Before, it could stay offline until you restarted it. If WhatsApp refuses the login, it retries less and less often, up to once an hour, and prints the code once, or again if it changes or a ban gets longer. It waits for a restart when the client is outdated (405) or rejected (409), or when a ban has no end.
+- `sync --follow` comes back online within about a minute when a reconnect fails unnoticed. Before, it could stay offline until you restarted it. If WhatsApp refuses the login, it retries less and less often, up to once an hour, and waits for a restart when retrying can't help (405, 409 or a ban with no end). Thanks @nicolasbiondic (#718).
 
 ## 0.31.0 - 2026-12-23
 
