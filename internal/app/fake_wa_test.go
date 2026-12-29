@@ -737,7 +737,7 @@ func (f *fakeWA) SendReaction(ctx context.Context, chat, sender types.JID, targe
 	return types.MessageID("reactionid"), nil
 }
 
-func (f *fakeWA) SendPoll(ctx context.Context, to types.JID, name string, options []string, selectable int, ephemeral bool) (types.MessageID, error) {
+func (f *fakeWA) SendPoll(ctx context.Context, to types.JID, name string, options []string, selectable int, ephemeral bool) (types.MessageID, types.JID, error) {
 	f.mu.Lock()
 	f.sendPollCalls = append(f.sendPollCalls, fakeSendPollCall{
 		to:         to,
@@ -747,7 +747,7 @@ func (f *fakeWA) SendPoll(ctx context.Context, to types.JID, name string, option
 		ephemeral:  ephemeral,
 	})
 	f.mu.Unlock()
-	return types.MessageID("pollid"), nil
+	return types.MessageID("pollid"), types.EmptyJID, nil
 }
 
 func (f *fakeWA) SendPollVote(ctx context.Context, pollInfo *types.MessageInfo, options []string) (types.MessageID, error) {

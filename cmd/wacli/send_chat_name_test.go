@@ -68,7 +68,7 @@ func TestDepartedCallerKeepsChatName(t *testing.T) {
 			return persistOutboundContactWith(ctx, a.DB(), a.WA(), group, id, contactOptions{}, now)
 		},
 		"poll": func(ctx context.Context, a *slowNameApp) error {
-			return persistOutboundPoll(ctx, a, group, id, "", "Q?", []string{"a", "b"}, 1, now)
+			return persistOutboundPoll(ctx, a, group, id, types.EmptyJID, "Q?", []string{"a", "b"}, 1, now)
 		},
 		"poll vote": func(ctx context.Context, a *slowNameApp) error {
 			return persistOutboundVote(ctx, a, group, "", "target", id, []string{"a"}, now)
@@ -150,7 +150,7 @@ func TestSentToNumberStoredWithoutLIDLookup(t *testing.T) {
 	a := &noLIDLookupApp{App: base, client: &noLIDLookupWA{t: t}}
 	chat, now := types.NewJID("15550000001", types.DefaultUserServer), time.Now()
 	for id, err := range map[string]error{
-		"poll":      persistOutboundPoll(t.Context(), a, chat, "poll", "", "Q?", []string{"a", "b"}, 1, now),
+		"poll":      persistOutboundPoll(t.Context(), a, chat, "poll", types.EmptyJID, "Q?", []string{"a", "b"}, 1, now),
 		"vote":      persistOutboundVote(t.Context(), a, chat, "", "poll", "vote", []string{"a"}, now),
 		"selection": persistOutboundSelection(t.Context(), a, chat, "", "selection", selectOption{DisplayText: "a"}, now),
 	} {
