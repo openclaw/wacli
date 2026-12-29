@@ -290,6 +290,44 @@ func (f hangingWA) ReconnectWithBackoff(ctx context.Context, _, _ time.Duration,
 	return ctx.Err()
 }
 
+// closingWA connects every time, and WhatsApp closes it a second later without
+// another event, as it does with a 503.
+type closingWA struct {
+	*fakeWA
+	disconnected chan struct{}
+}
+
+func (f closingWA) ReconnectWithBackoff(context.Context, time.Duration, time.Duration, wa.ConnectOptions) error {
+	time.AfterFunc(time.Second, func() {
+		f.emit(&events.Disconnected{})
+		select {
+		case f.disconnected <- struct{}{}:
+		default:
+		}
+	})
+	return nil
+}
+
+func TestMaxReconnectCoversClosedLogins(t *testing.T) {
+	a := newTestApp(t)
+	synctest.Test(t, func(t *testing.T) {
+		signals := newTestSyncSignals()
+		f := closingWA{newFakeWA(), signals.disconnected}
+		a := &App{wa: f, opts: a.opts}
+		if err := a.OpenWA(); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		f.emit(&events.Disconnected{})
+		signals.disconnected <- struct{}{}
+		_, err := a.runSyncFollow(t.Context(), 5*time.Minute, SyncPresenceModeNormal, &signals.stored, &signals.lastEvent, signals.disconnected, signals.loggedOut, signals.stale)
+		if took := time.Since(start); took != 5*time.Minute || err == nil {
+			t.Errorf("stopped after %s with %v", took, err)
+		}
+		time.Sleep(time.Minute)
+	})
+}
+
 func TestMaxReconnectCountsEachOutage(t *testing.T) {
 	type client struct {
 		*App

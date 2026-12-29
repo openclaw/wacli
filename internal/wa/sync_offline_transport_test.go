@@ -274,7 +274,7 @@ func TestMaxReconnectCoversRefusedLogins(t *testing.T) {
 		name   string
 		node   *waBinary.Node
 		limit  time.Duration
-		logins int32 // after the first refusal, 0 when not counted
+		logins int32 // after the first refusal
 		reason string
 		said   string
 	}{
@@ -284,7 +284,6 @@ func TestMaxReconnectCoversRefusedLogins(t *testing.T) {
 		{"409", failure("409", ""), 5 * time.Minute, 0, "409: client user agent was rejected", "Not retrying until restarted. Without a login, sync stops in 5m0s."},
 		{"ban of 2 minutes", failure("402", "120"), 5 * time.Minute, 2, ban, "Next attempt when the ban ends, in 2m0s. Without a login, sync stops in 5m0s."},
 		{"ban of a day", failure("402", "86400"), 5 * time.Minute, 0, ban, "The ban ends in 24h0m0s. Without a login, sync stops in 5m0s."},
-		{"503", failure("503", ""), 5 * time.Minute, -1, "", ""},
 	} {
 		for _, start := range []string{"at the first login", "later"} {
 			t.Run(tc.name+"/"+start, func(t *testing.T) {
@@ -307,32 +306,25 @@ func TestMaxReconnectCoversRefusedLogins(t *testing.T) {
 					before := s.dials.Load()
 					select {
 					case err := <-done:
-						// A lost connection is noticed when the server closes it, a second later.
-						if took := time.Since(began); took < tc.limit || took > tc.limit+2*time.Second {
+						if took := time.Since(began); took < tc.limit || took > tc.limit+time.Second {
 							t.Errorf("stopped after %s, want %s", took, tc.limit)
 						}
-						want := "could not reconnect after " + tc.limit.String() + ": context deadline exceeded"
-						if tc.reason != "" {
-							want = "could not reconnect after " + tc.limit.String() + ": WhatsApp refused the login (" + tc.reason + ")"
-						}
+						want := "could not reconnect after " + tc.limit.String() + ": WhatsApp refused the login (" + tc.reason + ")"
 						if err == nil || err.Error() != want {
 							t.Errorf("err = %v, want %s", err, want)
 						}
 					case <-time.After(time.Hour):
 						t.Error("still trying an hour later")
 					}
-					if n := s.dials.Load() - before; tc.logins >= 0 && n != tc.logins {
+					if n := s.dials.Load() - before; n != tc.logins {
 						t.Errorf("%d logins after the first refusal, want %d", n, tc.logins)
 					}
-					// After a 503 whatsmeow keeps dialing until the client closes.
-					s.refuse.Store(nil)
-					time.Sleep(time.Minute)
 				})
 				said := "WhatsApp refused the login (" + tc.reason + "). " + tc.said + "\n"
 				if start == "at the first login" { // Said 11 seconds later, when sync has started.
 					said = fmt.Sprintf("Without a login, sync stops in %s.\n", tc.limit-11*time.Second)
 				}
-				if tc.said != "" && strings.Count(stderr(), said) != 1 {
+				if strings.Count(stderr(), said) != 1 {
 					t.Errorf("want once %q:\n%s", said, stderr())
 				}
 			})
