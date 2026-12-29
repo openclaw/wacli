@@ -283,6 +283,7 @@ func TestMaxReconnectCoversRefusedLogins(t *testing.T) {
 		{"405", failure("405", ""), 5 * time.Minute, 0, "405: client is out of date", "Update wacli, then restart sync. Without a login, sync stops in 5m0s."},
 		{"409", failure("409", ""), 5 * time.Minute, 0, "409: client user agent was rejected", "Not retrying until restarted. Without a login, sync stops in 5m0s."},
 		{"ban of 2 minutes", failure("402", "120"), 5 * time.Minute, 2, ban, "Next attempt when the ban ends, in 2m0s. Without a login, sync stops in 5m0s."},
+		{"ban without an end", failure("402", "0"), 5 * time.Minute, 0, ban, "Not retrying until restarted. Without a login, sync stops in 5m0s."},
 		{"ban of a day", failure("402", "86400"), 5 * time.Minute, 0, ban, "The ban ends in 24h0m0s. Without a login, sync stops in 5m0s."},
 	} {
 		for _, start := range []string{"at the first login", "later"} {
@@ -355,6 +356,7 @@ func TestMaxReconnectLeavesGoodLoginAlone(t *testing.T) {
 		},
 		"another command reconnects first": func(t *testing.T, _ *outageServer, a *app.App) {
 			a.WA().Disconnect()
+			time.Sleep(time.Second) // The server sees the close before the next connection.
 			if err := a.Connect(t.Context(), false, nil); err != nil {
 				t.Fatal(err)
 			}
@@ -365,10 +367,6 @@ func TestMaxReconnectLeavesGoodLoginAlone(t *testing.T) {
 			time.Sleep(4 * time.Minute)
 			s.down.Store(false)
 			time.Sleep(50 * time.Second)
-		},
-		"code 515": func(_ *testing.T, s *outageServer, _ *app.App) {
-			s.push <- waBinary.Node{Tag: "stream:error", Attrs: waBinary.Attrs{"code": "515"}}
-			time.Sleep(5 * time.Second)
 		},
 		"reconnect after code 515 fails": func(_ *testing.T, s *outageServer, _ *app.App) {
 			s.down.Store(true)

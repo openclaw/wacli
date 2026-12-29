@@ -317,10 +317,12 @@ func TestMaxReconnectCoversClosedLogins(t *testing.T) {
 		if err := a.OpenWA(); err != nil {
 			t.Fatal(err)
 		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
 		start := time.Now()
 		f.emit(&events.Disconnected{})
 		signals.disconnected <- struct{}{}
-		_, err := a.runSyncFollow(t.Context(), 5*time.Minute, SyncPresenceModeNormal, &signals.stored, &signals.lastEvent, signals.disconnected, signals.loggedOut, signals.stale)
+		_, err := a.runSyncFollow(ctx, 5*time.Minute, SyncPresenceModeNormal, &signals.stored, &signals.lastEvent, signals.disconnected, signals.loggedOut, signals.stale)
 		if took := time.Since(start); took != 5*time.Minute || err == nil {
 			t.Errorf("stopped after %s with %v", took, err)
 		}
