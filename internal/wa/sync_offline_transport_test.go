@@ -216,11 +216,9 @@ func TestRefusedLogins(t *testing.T) {
 	}
 	const ban = "WhatsApp refused the login (402: account temporarily banned, 101: you sent too many messages to people who don't have you in their address books). "
 	cases = append(cases, refusal{name: "402 for 20 minutes", node: failure("402", "code", "101", "expire", "1200"), minutes: []int{20, 41}, said: ban + "Next attempt when the ban ends, in 20m0s."})
-	for _, expire := range []string{"0", "-1", "9300000000"} { // The last one overflows in whatsmeow.
+	for _, expire := range []string{"0", "-1", "9300000000", "20000000000"} { // The last two overflow in whatsmeow, into less than zero and into 49 years.
 		cases = append(cases, refusal{name: "402 expire " + expire, node: failure("402", "code", "101", "expire", expire), minutes: []int{1, 3, 7, 15, 31}, said: ban + later})
 	}
-	// An end that overflows into 90 seconds doesn't bring more logins either.
-	cases = append(cases, refusal{name: "402 expire 36028797018964058", node: failure("402", "code", "101", "expire", "36028797018964058"), minutes: []int{2, 4, 8, 16, 32}, said: ban + "Next attempt when the ban ends, in 1m30s."})
 	for _, code := range []string{"400", "411", "415", "418", "428", "429", "440", "463", "501"} {
 		cases = append(cases, refusal{name: code, node: failure(code), minutes: []int{1, 3, 7, 15, 31}, said: fmt.Sprintf("WhatsApp refused the login (%s: unknown error). ", code) + later})
 	}
@@ -437,5 +435,43 @@ func TestSyncFollowComesBackOnline(t *testing.T) {
 				})
 			})
 		}
+	}
+}
+
+// --max-reconnect ends sync after a disconnect that WhatsApp or the network
+// reports. One that only the minute check finds never ended it.
+func TestSyncFollowOutageLongerThanMaxReconnect(t *testing.T) {
+	for _, silent := range []bool{true, false} {
+		t.Run(fmt.Sprintf("silent=%v", silent), func(t *testing.T) {
+			s := &outageServer{}
+			opts := supervisedOptions()
+			opts.MaxReconnect = 5 * time.Minute
+			var ended atomic.Bool
+			run := func(t *testing.T, a *app.App, done <-chan error) {
+				s.down.Store(true)
+				if silent {
+					a.WA().Disconnect()
+				} else {
+					s.push <- waBinary.Node{Tag: "stream:error", Attrs: waBinary.Attrs{"code": "503"}}
+				}
+				time.Sleep(12 * time.Minute)
+				ended.Store(len(done) == 1)
+				if !silent {
+					if err := <-done; err == nil || !strings.Contains(err.Error(), "could not reconnect after 5m0s") {
+						t.Errorf("ended with %v", err)
+					}
+					return
+				}
+				s.down.Store(false)
+				time.Sleep(90 * time.Second)
+				if s.live.Load() != 1 || !a.WA().IsConnected() {
+					t.Error("offline after the outage ended")
+				}
+			}
+			followServer(t, s, opts, run)
+			if ended.Load() == silent {
+				t.Errorf("sync ended = %v", ended.Load())
+			}
+		})
 	}
 }

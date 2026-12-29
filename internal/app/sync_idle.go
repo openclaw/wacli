@@ -28,7 +28,7 @@ func (a *App) stopLoggedOut(messagesStored *atomic.Int64) (SyncResult, error) {
 	return SyncResult{MessagesStored: messagesStored.Load()}, nil
 }
 
-func (a *App) runSyncFollow(ctx context.Context, maxReconnect time.Duration, presenceMode SyncPresenceMode, messagesStored, connectionEpoch *atomic.Int64, disconnected chan struct{}, loggedOut <-chan struct{}, staleReconnect <-chan staleReconnectRequest) (SyncResult, error) {
+func (a *App) runSyncFollow(ctx context.Context, maxReconnect time.Duration, presenceMode SyncPresenceMode, messagesStored, connectionEpoch *atomic.Int64, disconnected <-chan struct{}, loggedOut <-chan struct{}, staleReconnect <-chan staleReconnectRequest) (SyncResult, error) {
 	// The SDK can learn a sender mapping without a new message event.
 	scheduled := time.NewTicker(time.Minute)
 	defer scheduled.Stop()
@@ -36,18 +36,26 @@ func (a *App) runSyncFollow(ctx context.Context, maxReconnect time.Duration, pre
 	defer a.following.Store(false)
 	a.reportRefusedLogin()
 	for {
+		reported := true
 		select {
 		case <-scheduled.C:
 			if a.wa.IsConnected() {
 				a.dispatchSessionEvent(scheduledRecheck{})
-			} else if a.canReconnect() {
-				// A connection can end or fail to open without a Disconnected event.
-				select {
-				case disconnected <- struct{}{}:
-				default:
-				}
+				continue
 			}
-			continue
+			if !a.canReconnect() {
+				continue
+			}
+			// A connection can end or fail to open without a Disconnected event.
+			select {
+			case <-disconnected:
+			default:
+				reported = false
+			}
+			if loggedOutPending(loggedOut) {
+				return a.stopLoggedOut(messagesStored)
+			}
+			a.emitOrPrint("reconnecting", nil, "Reconnecting...\n")
 		case <-ctx.Done():
 			a.emitOrPrint("stopping", map[string]any{"messages_synced": messagesStored.Load()}, "\nStopping sync.\n")
 			return SyncResult{MessagesStored: messagesStored.Load()}, nil
@@ -80,7 +88,9 @@ func (a *App) runSyncFollow(ctx context.Context, maxReconnect time.Duration, pre
 		if loggedOutDuringReconnect {
 			return a.stopLoggedOut(messagesStored)
 		}
-		if err != nil && ctx.Err() == nil {
+		// maxReconnect ends sync only after a reported disconnect. Otherwise the
+		// next look tries again.
+		if err != nil && reported && ctx.Err() == nil {
 			return SyncResult{MessagesStored: messagesStored.Load()}, err
 		}
 	}

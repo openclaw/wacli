@@ -136,7 +136,7 @@ func (s *sessionObservation) observe(evt any) error {
 		s.refuse(loginRefusal{code: int(events.ConnectFailureClientOutdated), reason: events.ConnectFailureClientOutdated.String(), final: true})
 		return s.rejectLogin(fmt.Errorf("WhatsApp client is outdated; update wacli and try again"), "")
 	case *events.TemporaryBan:
-		s.refuse(loginRefusal{code: int(events.ConnectFailureTempBanned), reason: events.ConnectFailureTempBanned.String() + ", " + v.Code.String(), ban: v.Expire})
+		s.refuse(loginRefusal{code: int(events.ConnectFailureTempBanned), reason: events.ConnectFailureTempBanned.String() + ", " + v.Code.String(), ban: banLength(v.Expire)})
 		return s.rejectLogin(fmt.Errorf("WhatsApp account is temporarily banned: %s", v), "")
 	case *events.StreamReplaced:
 		return s.rejectLogin(fmt.Errorf("WhatsApp stream was replaced by another client"), "")
@@ -176,10 +176,21 @@ func (s *sessionObservation) rejectLogin(err error, revokedReason string) error 
 // look nearest to its end.
 const halfTick = 30 * time.Second
 
+// banLength is how long a ban lasts, zero if WhatsApp gives no usable end.
+// whatsmeow multiplies its seconds without checking for overflow, which leaves a
+// negative duration or one that isn't in whole seconds. Only from 1<<55 seconds,
+// a billion years, can it leave another valid one.
+func banLength(expire time.Duration) time.Duration {
+	if expire < 0 || expire%time.Second != 0 {
+		return 0
+	}
+	return expire
+}
+
 // refuse keeps sync from reconnecting on its own for longer after each refusal
-// in a row, and never before a ban ends. A ban can have no end, or one that
-// overflowed in whatsmeow: then it only waits as any other refusal. terminalErr
-// isn't enough: it keeps only the first error, and the next Connect clears it.
+// in a row, and never before a ban ends. Without a usable end, a ban waits as any
+// other refusal. terminalErr isn't enough: it keeps only the first error, and the
+// next Connect clears it.
 func (s *sessionObservation) refuse(refusal loginRefusal) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

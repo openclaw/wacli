@@ -45,9 +45,9 @@ wacli sync [--once] [--follow] [--idle-exit 30s] [--max-reconnect 5m] [--stale-t
 - Default behavior follows continuously.
 - `--once` exits after sync becomes idle.
 - `--idle-exit` controls idle exit timing in once mode.
-- `--max-reconnect 0` keeps reconnecting indefinitely.
+- `--max-reconnect 0` keeps reconnecting indefinitely. Any other value ends sync if it can't reconnect in that time after a disconnect is reported. If only the check below finds sync offline, it keeps trying.
 - Every minute, `sync --follow` reconnects if it is offline and nothing else is connecting. If WhatsApp refuses the login:
-  - It retries after about 1, 2, 4… minutes, up to an hour, and never before a temporary ban (402) ends. A good login starts the count again.
+  - It retries after about 1, 2, 4… minutes, up to an hour, and never before a temporary ban (402) ends. A good login starts the count again. These waits are only for sync's own retries: a command that needs the connection, such as `presence typing`, can still make sync connect during them.
   - It does not retry until restarted when WhatsApp says the client is outdated (405, update wacli first) or rejects its user agent (409).
   - 401, 403 and 406 sign this device out instead, and 500, 503, 413 and 414 still reconnect at once.
   - `--max-reconnect` limits only opening the connection. Refused logins do not end sync.
