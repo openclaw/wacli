@@ -207,7 +207,8 @@ func TestRefusedLogins(t *testing.T) {
 	}
 	const ban = "WhatsApp refused the login (402: account temporarily banned, 101: you sent too many messages to people who don't have you in their address books). "
 	cases = append(cases, refusal{name: "402 for 20 minutes", node: failure("402", "code", "101", "expire", "1200"), minutes: []int{20, 40}, said: ban + "Next attempt when the ban ends, in 20m0s."})
-	for _, expire := range []string{"0", "-1", "9300000000"} {
+	// whatsmeow turns the last two into -292 years and 0.29 seconds.
+	for _, expire := range []string{"0", "-1", "9300000000", "18446744074"} {
 		cases = append(cases, refusal{name: "402 expire " + expire, node: failure("402", "code", "101", "expire", expire), said: ban + "Not retrying until restarted."})
 	}
 	for _, code := range []string{"400", "411", "415", "418", "428", "429", "440", "463", "501"} {

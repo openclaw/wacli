@@ -140,7 +140,7 @@ func (s *sessionObservation) observe(evt any) error {
 		return s.rejectLogin(fmt.Errorf("WhatsApp client is outdated; update wacli and try again"), "")
 	case *events.TemporaryBan:
 		wait := v.Expire
-		if wait <= 0 { // No end, or one too far away for a Duration.
+		if wait <= 0 || wait%time.Second != 0 { // No end, or whatsmeow overflowed: it multiplies whole seconds.
 			wait = math.MaxInt64
 		}
 		s.refuse(events.ConnectFailureTempBanned, ", "+v.Code.String(), wait)
