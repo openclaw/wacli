@@ -202,7 +202,7 @@ func TestRefusedLogins(t *testing.T) {
 		{name: "401", node: failure("401"), ends: true},
 		{name: "403", node: failure("403"), ends: true},
 		{name: "406", node: failure("406"), ends: true},
-		{name: "405", node: failure("405"), said: "WhatsApp refused the login (405: client is out of date). Not retrying until restarted."},
+		{name: "405", node: failure("405"), said: "WhatsApp refused the login (405: client is out of date). Update wacli, then restart sync."},
 		{name: "409", node: failure("409"), said: "WhatsApp refused the login (409: client user agent was rejected). Not retrying until restarted."},
 	}
 	const ban = "WhatsApp refused the login (402: account temporarily banned, 101: you sent too many messages to people who don't have you in their address books). "

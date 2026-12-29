@@ -47,7 +47,7 @@ wacli sync [--once] [--follow] [--idle-exit 30s] [--max-reconnect 5m] [--stale-t
 - `--idle-exit` controls idle exit timing in once mode.
 - `--max-reconnect 0` keeps reconnecting indefinitely.
 - Every minute, `sync --follow` reconnects if it is offline and nothing else is connecting. If WhatsApp refuses the login:
-  - It does not retry until restarted when WhatsApp says the client is outdated (405) or rejects its user agent (409).
+  - It does not retry until restarted when WhatsApp says the client is outdated (405, update wacli first) or rejects its user agent (409).
   - It waits for a temporary ban (402) to end. A ban without a valid end also waits for a restart.
   - Any other refusal is retried after about 1, 2, 4… minutes, up to an hour. A good login starts the count again. 401, 403 and 406 sign this device out instead, and 500, 503, 413 and 414 still reconnect at once.
   - The code is printed at the first refusal, when it changes and when a new ban is longer than the last one printed, with what happens next: `WhatsApp refused the login (400: unknown error). Next attempt in about 1m0s, then less often, down to once an hour.` With `--events` it is `login_refused`, with `reason`, `reason_code` and, if it will retry, `retry_in`.

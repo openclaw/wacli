@@ -224,6 +224,8 @@ func (a *App) reportRefusedLogin() {
 	data := map[string]any{"reason": refusal.reason, "reason_code": refusal.code}
 	next := "Not retrying until restarted."
 	switch {
+	case refusal.code == int(events.ConnectFailureClientOutdated):
+		next = "Update wacli, then restart sync."
 	case refusal.final:
 	case growing:
 		data["retry_in"] = max((wait + halfTick).Round(time.Minute), time.Minute).String()
