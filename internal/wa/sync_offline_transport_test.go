@@ -34,6 +34,7 @@ type outageServer struct {
 	down       atomic.Bool
 	dials      atomic.Int32
 	live, peak atomic.Int32
+	last       atomic.Pointer[chan struct{}] // closed when the last handler ends
 }
 
 func (s *outageServer) Accept() (net.Conn, error) {
@@ -62,6 +63,14 @@ func (s *outageServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.CloseNow()
+	ended := make(chan struct{})
+	defer close(ended)
+	if last := s.last.Swap(&ended); last != nil {
+		select { // The handler of a connection that is already closed may not have ended yet.
+		case <-*last:
+		case <-time.After(time.Millisecond):
+		}
+	}
 	s.peak.Store(max(s.peak.Load(), s.live.Add(1)))
 	defer s.live.Add(-1)
 	ctx, cancel := context.WithCancel(context.Background())
