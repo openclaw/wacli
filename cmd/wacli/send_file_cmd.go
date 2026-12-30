@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/openclaw/wacli/internal/out"
@@ -47,6 +48,17 @@ func newAttachmentCmd(flags *rootFlags, kind, short, pathHelp string) *cobra.Com
 				}
 				request.As = mediaAs
 				request.MaxSizeBytes = maxSize
+				mentions, err := parseMentionedJIDs(req.Mentions)
+				if err != nil {
+					return err
+				}
+				if len(mentions) > 0 && (req.PTT || mediaAs == "audio") {
+					return fmt.Errorf("--mention needs an image, video or document; audio has no caption")
+				}
+				if len(mentions) > 0 && strings.TrimSpace(req.Caption) == "" {
+					return fmt.Errorf("--mention needs --caption")
+				}
+				request.Mentions = mentions
 			}
 			if kind != "sticker" {
 				request.Seconds, request.Waveform = voice.given(cmd)
@@ -63,6 +75,7 @@ func newAttachmentCmd(flags *rootFlags, kind, short, pathHelp string) *cobra.Com
 	if kind == "file" {
 		f.StringVar(&req.Filename, "filename", "", "display name for the file (defaults to basename of --file)")
 		f.StringVar(&req.Caption, "caption", "", "caption (images/videos/documents)")
+		f.StringArrayVar(&req.Mentions, "mention", nil, "phone number or user JID to mention in the caption (repeatable)")
 		f.StringVar(&req.As, "as", sendMediaTypeAuto, "force WhatsApp media type (auto|document|audio|image|video)")
 		f.BoolVar(&req.PTT, "ptt", false, "send OGG/Opus audio as a WhatsApp voice note")
 		f.Int64Var(&maxSizeMB, "max-size-mb", maxSizeMB, "largest file to send, in MiB; the file is read into memory (max 2048, WhatsApp's document limit)")
@@ -91,7 +104,7 @@ func sendAttachment(flags *rootFlags, req sendDelegateRequest, postSendWait time
 	defer cancel()
 	a, lk, err := newAppOrDelegate(ctx, flags, func(ctx context.Context, err error) error {
 		req.PostSendWaitMS = durationMillis(postSendWait)
-		return delegateSendAndPrint(ctx, flags, err, req)
+		return explainFileMentionsDelegateError(delegateSendAndPrint(ctx, flags, err, req))
 	})
 	if a == nil {
 		return err
@@ -111,7 +124,7 @@ func sendAttachment(flags *rootFlags, req sendDelegateRequest, postSendWait time
 		res, err = runFileSendOperation(ctx, reconnectForSend(a), req.File, func(ctx context.Context) (sendFileOutcome, error) {
 			return sendFile(ctx, a, to, req.File, sendFileOptions{
 				filename: req.Filename, caption: req.Caption, mimeOverride: req.MIME, mediaAs: req.As,
-				replyTo: req.ReplyTo, replyToSender: req.ReplyToSender,
+				replyTo: req.ReplyTo, replyToSender: req.ReplyToSender, mentions: req.Mentions,
 				ptt: ptt, maxSize: req.MaxSizeBytes, voice: voice,
 			})
 		})
@@ -162,3 +175,12 @@ func (f *voiceNoteFlags) given(cmd *cobra.Command) (*int64, []int) {
 }
 
 const voiceMetadataKind = "voice_metadata"
+
+const fileMentionsKind = "file_mentions"
+
+func explainFileMentionsDelegateError(err error) error {
+	if err == nil || !strings.Contains(err.Error(), "unsupported send kind") || !strings.Contains(err.Error(), fileMentionsKind) {
+		return err
+	}
+	return fmt.Errorf("the running sync process does not support send file --mention and sent nothing; restart `wacli sync` after upgrading, then run this again: %w", err)
+}

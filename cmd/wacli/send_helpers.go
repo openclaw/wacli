@@ -35,6 +35,9 @@ func delegateSendAndPrint(ctx context.Context, flags *rootFlags, openErr error, 
 	if req.Seconds != nil || req.Waveform != nil {
 		req.Kind = voiceMetadataKind
 	}
+	if req.Kind == "file" && len(req.Mentions) > 0 {
+		req.Kind = fileMentionsKind
+	}
 	resp, delegated, err := tryDelegateSend(ctx, flags, openErr, req)
 	if !delegated {
 		return openErr

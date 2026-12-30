@@ -476,7 +476,7 @@ func executeDelegatedSend(parent context.Context, a *app.App, req sendDelegateRe
 		return sendDelegateResponse{OK: err == nil, Media: result}, err
 	case "text", privateReplyTextKind:
 		return executeDelegatedText(ctx, a, req)
-	case "file", "voice", voiceMetadataKind:
+	case "file", "voice", voiceMetadataKind, fileMentionsKind:
 		return executeDelegatedFile(ctx, a, req)
 	case "sticker":
 		return executeDelegatedSticker(ctx, a, req)
@@ -748,6 +748,13 @@ func delegatedSendFileOptions(req sendDelegateRequest) (sendFileOptions, error) 
 	if (req.Seconds != nil || req.Waveform != nil) && req.Kind != voiceMetadataKind {
 		return sendFileOptions{}, fmt.Errorf("voice metadata requires the %q request kind; restart sync after upgrading", voiceMetadataKind)
 	}
+	mentions, err := parseMentionedJIDs(req.Mentions)
+	if err != nil {
+		return sendFileOptions{}, err
+	}
+	if len(mentions) > 0 && req.Kind != fileMentionsKind {
+		return sendFileOptions{}, fmt.Errorf("caption mentions require the %q request kind; restart sync after upgrading", fileMentionsKind)
+	}
 	return sendFileOptions{
 		filename:      req.Filename,
 		caption:       req.Caption,
@@ -755,6 +762,7 @@ func delegatedSendFileOptions(req sendDelegateRequest) (sendFileOptions, error) 
 		mediaAs:       mediaAs,
 		replyTo:       req.ReplyTo,
 		replyToSender: req.ReplyToSender,
+		mentions:      mentions,
 		ptt:           ptt,
 		maxSize:       maxSize,
 		voice:         voice,
