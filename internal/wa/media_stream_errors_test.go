@@ -159,14 +159,6 @@ func TestDownloadMediaDirectToFileHonorsSizeCap(t *testing.T) {
 		{name: "cap one byte short", length: size, contentLength: true, maxSize: size - 1, want: "media too large (105906176 bytes); maximum download size is 105906175 bytes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			if tc.headerOnly {
-				// Without the Content-Length check the download would wait on the
-				// held body; end that failure quickly.
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, 2*time.Second)
-				defer cancel()
-			}
 			m := newStreamedMedia(size)
 			var requests atomic.Int32
 			encSum, fileSum := serveStreamedMedia(t, m, func(w http.ResponseWriter, r *http.Request) {
@@ -183,6 +175,14 @@ func TestDownloadMediaDirectToFileHonorsSizeCap(t *testing.T) {
 				_, _, _ = m.writeTo(w)
 			})
 			dir := t.TempDir()
+			ctx := context.Background()
+			if tc.headerOnly {
+				// Without the Content-Length check the download would wait on the
+				// held body; end that failure quickly.
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, 2*time.Second)
+				defer cancel()
+			}
 			start := time.Now()
 			n, err := DownloadMediaDirectToFile(ctx, "/doc", encSum, fileSum, m.key, tc.length, "video", filepath.Join(dir, "doc.pdf"), tc.maxSize)
 			elapsed := time.Since(start)
