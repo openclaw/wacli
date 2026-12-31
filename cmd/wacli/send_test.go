@@ -462,6 +462,81 @@ func TestBuildTextReplyContextInfo(t *testing.T) {
 	}
 }
 
+func TestBuildTextReplyContextInfoPreservesQuotedMentions(t *testing.T) {
+	db := openSendTestDB(t)
+	group := types.JID{User: "12345", Server: types.GroupServer}
+	author := "15551234567@s.whatsapp.net"
+	mentions := []string{"20001@lid", "15550000002@s.whatsapp.net", "20001@lid"}
+	now := time.Date(2026, 12, 22, 11, 57, 0, 0, time.UTC)
+
+	if err := db.UpsertChat(group.String(), "group", "Group", now); err != nil {
+		t.Fatalf("UpsertChat: %v", err)
+	}
+	if err := db.UpsertMessage(store.UpsertMessageParams{
+		ChatJID:       group.String(),
+		MsgID:         "quoted-text-mentions",
+		SenderJID:     author,
+		Timestamp:     now,
+		Text:          "@20001 @15550000002 check with @20001",
+		MentionedJIDs: mentions,
+	}); err != nil {
+		t.Fatalf("UpsertMessage text: %v", err)
+	}
+	if err := db.UpsertMessage(store.UpsertMessageParams{
+		ChatJID:       group.String(),
+		MsgID:         "quoted-image-mentions",
+		SenderJID:     author,
+		Timestamp:     now.Add(time.Second),
+		MediaType:     "image",
+		MediaCaption:  "@20001 look at this",
+		MimeType:      "image/jpeg",
+		DirectPath:    "/v/t62/test-image",
+		MediaKey:      []byte("media-key"),
+		FileSHA256:    []byte("plain-hash"),
+		FileEncSHA256: []byte("encrypted-hash"),
+		FileLength:    2048,
+		MentionedJIDs: mentions[:1],
+	}); err != nil {
+		t.Fatalf("UpsertMessage image: %v", err)
+	}
+
+	t.Run("text", func(t *testing.T) {
+		got, err := buildTextReplyContextInfo(db, group, types.EmptyJID, "quoted-text-mentions", "", "")
+		if err != nil {
+			t.Fatalf("buildTextReplyContextInfo: %v", err)
+		}
+		if got.GetQuotedMessage().GetConversation() != "" {
+			t.Fatalf("quoted Conversation = %q, want ExtendedTextMessage", got.GetQuotedMessage().GetConversation())
+		}
+		ext := got.GetQuotedMessage().GetExtendedTextMessage()
+		if ext == nil || ext.GetText() != "@20001 @15550000002 check with @20001" {
+			t.Fatalf("quoted ExtendedTextMessage = %+v", ext)
+		}
+		gotMentions := ext.GetContextInfo().GetMentionedJID()
+		if strings.Join(gotMentions, ",") != strings.Join(mentions, ",") {
+			t.Fatalf("quoted MentionedJID = %v, want %v", gotMentions, mentions)
+		}
+	})
+
+	t.Run("media caption", func(t *testing.T) {
+		got, err := buildTextReplyContextInfo(db, group, types.EmptyJID, "quoted-image-mentions", "", "")
+		if err != nil {
+			t.Fatalf("buildTextReplyContextInfo: %v", err)
+		}
+		img := got.GetQuotedMessage().GetImageMessage()
+		if img == nil || img.GetCaption() != "@20001 look at this" {
+			t.Fatalf("quoted ImageMessage = %+v", img)
+		}
+		if img.GetContextInfo().GetIsForwarded() {
+			t.Fatal("quoted ImageMessage marked forwarded")
+		}
+		gotMentions := img.GetContextInfo().GetMentionedJID()
+		if len(gotMentions) != 1 || gotMentions[0] != mentions[0] {
+			t.Fatalf("quoted ImageMessage MentionedJID = %v, want %v", gotMentions, mentions[:1])
+		}
+	})
+}
+
 func TestSendTextMessageRejectsUnconstructableQuotesBeforeSending(t *testing.T) {
 	tests := []struct {
 		name      string

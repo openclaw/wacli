@@ -723,6 +723,12 @@ func storedQuotedMessage(db *store.DB, msg store.Message) (*waProto.Message, err
 	if msg.ReactionToID != "" || len(msg.Buttons) > 0 {
 		return nil, fmt.Errorf("stored message content is not supported for quoted replies")
 	}
+	var mentionCtx *waProto.ContextInfo
+	if len(msg.MentionedJIDs) > 0 {
+		mentionCtx = &waProto.ContextInfo{
+			MentionedJID: append([]string(nil), msg.MentionedJIDs...),
+		}
+	}
 	if mediaType := strings.ToLower(strings.TrimSpace(msg.MediaType)); mediaType != "" {
 		if !isStoredMediaType(mediaType) {
 			return nil, fmt.Errorf("unsupported stored media type %q", mediaType)
@@ -734,10 +740,18 @@ func storedQuotedMessage(db *store.DB, msg store.Message) (*waProto.Message, err
 		if err := validateStoredMediaInfo(mediaInfo); err != nil {
 			return nil, err
 		}
-		return buildStoredMediaMessage(mediaType, msg.MediaCaption, mediaInfo, nil)
+		return buildStoredMediaMessage(mediaType, msg.MediaCaption, mediaInfo, mentionCtx)
 	}
 	if strings.TrimSpace(msg.Text) == "" {
 		return nil, fmt.Errorf("stored message has no supported text content")
+	}
+	if mentionCtx != nil {
+		return &waProto.Message{
+			ExtendedTextMessage: &waProto.ExtendedTextMessage{
+				Text:        proto.String(msg.Text),
+				ContextInfo: mentionCtx,
+			},
+		}, nil
 	}
 	return &waProto.Message{Conversation: proto.String(msg.Text)}, nil
 }
