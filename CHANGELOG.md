@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Message JSON (`sent_by_ai`) and webhooks (`SentByAI`) show when WhatsApp marks a message as written by a business's AI. It is a hint, not proof, and a missing field means unknown. Restart `sync --follow` after updating. Thanks @nicolasbiondic.
+- Messages: show when WhatsApp marks a message as written by a business's AI (`sent_by_ai` in JSON, `SentByAI` in webhooks). Restart `sync --follow` after updating. Thanks @nicolasbiondic.
 - Use less memory when ranking many matching recipients for `--to`, while keeping the same `--pick` order.
 - Skip redundant profile lookups that triggered `429: rate-overlimit` warnings when sending to a known phone/LID pair. Phone registration and device discovery still run. Restart `sync --follow` after updating. Thanks @nicolasbiondic (#713).
 
