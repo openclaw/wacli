@@ -14,7 +14,7 @@ Generic connection errors do not automatically start a fresh send: a disconnect 
 
 ```bash
 wacli send text --to RECIPIENT --message TEXT [--message-escapes] [--pick N] [--mention USER] [--no-preview] [--allow-self] [--ephemeral] [--ephemeral-duration DURATION] [--reply-to MSG_ID] [--reply-to-sender JID] [--reply-to-chat GROUP_JID] [--post-send-wait 2s]
-wacli send file --to RECIPIENT --file PATH [--pick N] [--caption TEXT] [--filename NAME] [--mime TYPE] [--as auto|document|audio|image|video] [--ptt [--seconds N] [--waveform L1,...,L64]] [--reply-to MSG_ID] [--reply-to-sender JID] [--post-send-wait 2s]
+wacli send file --to RECIPIENT --file PATH [--pick N] [--caption TEXT [--mention USER]] [--filename NAME] [--mime TYPE] [--as auto|document|audio|image|video] [--ptt [--seconds N] [--waveform L1,...,L64]] [--reply-to MSG_ID] [--reply-to-sender JID] [--post-send-wait 2s]
 wacli send sticker --to RECIPIENT --file PATH [--pick N] [--reply-to MSG_ID] [--reply-to-sender JID] [--post-send-wait 2s]
 wacli send voice --to RECIPIENT --file PATH [--pick N] [--mime TYPE] [--seconds N] [--waveform L1,...,L64] [--reply-to MSG_ID] [--reply-to-sender JID] [--post-send-wait 2s]
 wacli send location --to RECIPIENT --latitude LAT --longitude LNG [--name TEXT] [--pick N] [--post-send-wait 2s]
@@ -51,6 +51,7 @@ wacli polls list [--chat RECIPIENT] [--limit N] [--json]
 - `--ephemeral` sends text with `ContextInfo.Expiration`, matching the disappearing-send path. For groups, wacli uses the live group timer when available; otherwise it falls back to a 7-day default. Set `--ephemeral-duration` to choose an explicit expiration.
 - `--message` is literal by default. Pass `--message-escapes` to interpret `\n`, `\r`, `\t`, `\\`, and `\"` before sending.
 - Use repeatable `--mention USER` with a phone number or user JID to add WhatsApp mentions to `send text`.
+- `send file` takes the same repeatable `--mention USER` to tag people in an image, video or document caption. It needs `--caption`; audio and voice notes have no caption, so they refuse it. Delegated sends use the `file_mentions` request kind. Restart `sync --follow` after upgrading: an older daemon rejects this kind rather than sending the caption without its tags.
 - `send text`, `send file`, `send voice`, and `send sticker` build the same quote for `--reply-to`: they reconstruct the stored text or supported media quote content (image, video/GIF, audio, document, or sticker), looking the message up under the chat's phone or LID identity; stored media must have complete sync metadata. Local history retains the quoted ID and sender for sticker replies too.
 - A `--reply-to` message that is not in the local store, was deleted, or has content that cannot be quoted is refused before any upload or send. Run `wacli sync` first.
 - For unsynced group replies, pass `--reply-to-sender`; the reply then quotes the message ID and sender without its content.
@@ -152,6 +153,7 @@ wacli send text --to "Family" --message "auto delete this" --ephemeral
 wacli send text --to mom --message "line1\nline2" --message-escapes
 wacli send text --to "Family" --pick 2 --message "on my way"
 wacli send text --to "Family" --message "hey @15551234567" --mention +15551234567
+wacli send file --to "Family" --file ./photo.jpg --caption "well done @15551234567" --mention +15551234567
 wacli send text --to 1234567890 --message "replying" --reply-to ABC123
 wacli send text --to 1234567890 --message "replying privately" --reply-to ABC123 --reply-to-chat 123456789@g.us
 wacli send file --to 1234567890 --file ./pic.jpg --caption "hi"

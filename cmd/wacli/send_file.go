@@ -51,6 +51,7 @@ type sendFileOptions struct {
 	mediaAs       string
 	replyTo       string
 	replyToSender string
+	mentions      []string
 	ptt           bool
 	// maxSize is the upload cap in bytes; 0 means maxSendFileSize.
 	maxSize int64
@@ -149,6 +150,9 @@ func sendFile(ctx context.Context, a sendApp, to types.JID, filePath string, opt
 	if err != nil {
 		return sendFileOutcome{}, err
 	}
+	if err := validateSendFileMentions(opts.mentions, opts.caption, mediaType); err != nil {
+		return sendFileOutcome{}, err
+	}
 
 	isNewsletter := to.Server == types.NewsletterServer
 	if isNewsletter && opts.ptt {
@@ -219,7 +223,7 @@ func sendFile(ctx context.Context, a sendApp, to types.JID, filePath string, opt
 			Title:         proto.String(name),
 		}
 	}
-	attachSendFileReplyContext(msg, replyContext)
+	attachSendFileReplyContext(msg, withMentionedJIDs(replyContext, opts.mentions))
 
 	var id types.MessageID
 	if isNewsletter {
@@ -515,6 +519,30 @@ func sendFileMaxSizeFromMB(mb int64) (int64, error) {
 		return 0, fmt.Errorf("--max-size-mb must not exceed 2048")
 	}
 	return mb * 1024 * 1024, nil
+}
+
+func validateSendFileMentions(mentions []string, caption, mediaType string) error {
+	if len(mentions) == 0 {
+		return nil
+	}
+	if mediaType == "audio" {
+		return fmt.Errorf("--mention needs an image, video or document; audio has no caption")
+	}
+	if strings.TrimSpace(caption) == "" {
+		return fmt.Errorf("--mention needs --caption")
+	}
+	return nil
+}
+
+func withMentionedJIDs(info *waProto.ContextInfo, mentions []string) *waProto.ContextInfo {
+	if len(mentions) == 0 {
+		return info
+	}
+	if info == nil {
+		info = &waProto.ContextInfo{}
+	}
+	info.MentionedJID = append([]string(nil), mentions...)
+	return info
 }
 
 func attachSendFileReplyContext(msg *waProto.Message, info *waProto.ContextInfo) {
