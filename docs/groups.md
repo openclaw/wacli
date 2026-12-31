@@ -1,6 +1,6 @@
 # groups
 
-Read when: listing, refreshing, inspecting, renaming, setting the picture or permissions of, joining, leaving, inviting, pruning stale local group rows, or managing group participants.
+Read when: listing, refreshing, inspecting, renaming, setting the picture or permissions of, joining, leaving, inviting, pruning stale local group rows, managing group participants, or reviewing who joined, left, or changed admin role.
 
 `wacli groups` combines local group rows with live WhatsApp operations. Commands that mutate WhatsApp require writable mode.
 
@@ -12,6 +12,7 @@ wacli groups refresh
 wacli groups create --name NAME [--user PHONE_OR_JID ...] [--announce-only] [--locked] [--join-approval] [--community|--linked-parent GROUP_JID]
 wacli groups info --jid GROUP_JID
 wacli groups participants list --jid GROUP_JID
+wacli groups events --jid GROUP_JID [--since TIME] [--limit N]
 wacli groups rename --jid GROUP_JID --name NAME
 wacli groups topic --jid GROUP_JID --text TEXT
 wacli groups description --jid GROUP_JID --text TEXT
@@ -87,6 +88,7 @@ wacli groups requests approve --jid 123456789@g.us --user "+1 (234) 567-8900"
 wacli groups invite link get --jid 123456789@g.us
 wacli groups join --code AbCdEfGhIjK
 wacli groups prune --dry-run
+wacli --read-only groups events --jid 123456789@g.us --since 2026-12-01 --json
 ```
 
 ## Member labels
@@ -106,3 +108,61 @@ rejoin; deleting the local group/chat removes its cache. LID-to-phone identity
 reconciliation retains the newest label. Reads stay offline, and older stores
 report unknown labels until synced by a version that records them. This does not
 change labels remotely or add them to message text.
+
+## Participant events
+
+`groups events` lists the participant changes that wacli observed for one
+group, newest first: `join`, `leave`, `promote` (to admin) and `demote`. It
+reads `wacli.db` only, never connects to WhatsApp, and works with
+`--read-only`. `--since` filters on the event time and accepts RFC3339 or
+`YYYY-MM-DD`; `--limit` defaults to 100 and `0` lists everything.
+
+Each event has:
+
+- `participant_jid` and, when WhatsApp names one, `actor_jid`: the admin who
+  added, removed, promoted or demoted the participant. A `leave` whose actor
+  differs from the participant is a removal. Identities use the participant
+  list's phone-number form; hidden-user (`@lid`) identities are rewritten when
+  they are reconciled to a phone number.
+- `reason`: WhatsApp's join reason, `invite` for invite-link joins.
+- `event_at`: WhatsApp's time for the change, from the group notification.
+- `observed_at`: when this store first recorded the change. A change replayed
+  after a reconnect has an `event_at` from while wacli was offline and a later
+  `observed_at`. WhatsApp does not mark which notifications were replayed.
+
+The journal is history only. Recording or replaying an event never adds,
+removes or changes a row in `groups participants list`; that list still comes
+from the last `groups refresh`, `groups info` or sync group-info lookup.
+
+### Coverage
+
+Events come from WhatsApp group notifications received by a connected wacli
+process: `sync`, or a one-shot command such as `send` or `groups info` while
+`sync` is not running. A change made while connected arrives live. A change
+made while wacli was disconnected arrives in the offline backlog that WhatsApp
+sends on the next connection. wacli acknowledges a notification only after its
+changes are stored, so a failed write, or a notification that arrives while
+sync or another command is stopping, is left for WhatsApp to send again. A
+notification delivered twice is stored once: the key is the group,
+participant, action and event time.
+
+wacli does not record:
+
+- changes made before this version first connected, before the device was
+  linked, or after the account left the group;
+- changes whose notification WhatsApp no longer delivers after a long
+  disconnect. WhatsApp does not document how long it keeps the offline backlog;
+- older changes in history sync, which arrive only as system messages that
+  wacli does not store;
+- the account itself being added to a group, pending join requests (see
+  `groups requests`), and participant phone-number changes;
+- a second identical change for the same participant within the same second.
+
+### Retention
+
+The journal has no age or size limit. It survives snapshot refreshes, group
+renames, leaving the group, and `@lid` reconciliation. Deleting the group's
+local rows deletes its events: `groups prune`, `chats cleanup` (including
+`--days`), and `store cleanup` when it removes the group's chat. wacli can
+record events for a group before it stores a group or chat row. Bulk cleanup
+does not select such a group; `chats cleanup --jid GROUP_JID` deletes its events.

@@ -62,6 +62,7 @@ var schemaMigrations = []migration{
 	{version: buttonSearchVersion, name: "search message button labels and URLs", up: migrateButtonSearch},
 	{version: 51, name: "incoming scheduled messages", up: migrateScheduledMessages},
 	{version: 52, name: "group message author identity", up: migrateGroupAuthorLID},
+	{version: 53, name: "group participant event journal", up: migrateGroupParticipantEvents},
 }
 
 func migrateGroupAuthorLID(d *DB) error {

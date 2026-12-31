@@ -14,6 +14,7 @@ func newGroupsCmd(flags *rootFlags) *cobra.Command {
 	cmd.AddCommand(newGroupsListCmd(flags))
 	cmd.AddCommand(newGroupsRefreshCmd(flags))
 	cmd.AddCommand(newGroupsInfoCmd(flags))
+	cmd.AddCommand(newGroupsEventsCmd(flags))
 	cmd.AddCommand(newGroupsRenameCmd(flags))
 	cmd.AddCommand(newGroupsTopicCmd(flags, "topic"))
 	cmd.AddCommand(newGroupsTopicCmd(flags, "description"))

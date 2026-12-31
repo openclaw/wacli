@@ -60,9 +60,12 @@ func (a *App) dispatchSessionEvent(evt any) bool {
 		// The session can still dispatch cursor-advanced mutations while
 		// disconnecting, after the command has stopped accepting messages.
 		a.handleArchiveSnapshot(evt, nil)
-		switch evt.(type) {
+		switch v := evt.(type) {
 		case *events.Message, *events.ScheduledMessageReveal, *events.UndecryptableMessage:
 			return false
+		case *events.GroupInfo:
+			// Unjournaled participant changes come back on the next connection.
+			return !hasGroupParticipantChanges(v)
 		default:
 			return true
 		}

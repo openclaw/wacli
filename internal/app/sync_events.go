@@ -69,11 +69,14 @@ func (a *App) newSyncEventHandler(ctx context.Context, opts SyncOptions, message
 		_, isReveal := evt.(*events.ScheduledMessageReveal)
 		isMessage = isMessage || isReveal
 		_, isHistory := evt.(*events.HistorySync)
+		info, _ := evt.(*events.GroupInfo)
+		// These come back on the next connection if they were not stored.
+		needsStore := isMessage || hasGroupParticipantChanges(info)
 		// whatsmeow treats a handler panic as success. Catch it here so a
 		// failed message stays pending in the decrypted event buffer.
 		defer func() {
 			if r := recover(); r != nil {
-				if isMessage {
+				if needsStore {
 					ok = false
 				}
 				if limits != nil {
@@ -139,14 +142,15 @@ func (a *App) newSyncEventHandler(ctx context.Context, opts SyncOptions, message
 			if receipt, ok := evt.(*events.Receipt); ok && ctx.Err() == nil {
 				a.handleReceiptPersistenceEvent(ctx, receipt)
 			}
-			return true
+			// One-shot commands receive the same offline backlog as sync.
+			return a.journalGroupInfo(ctx, info)
 		}
 		if isMessage && ctx.Err() != nil {
 			return false
 		}
 		if mediaQ != nil {
 			if !mediaQ.beginProducer() {
-				return !isMessage // shutting down: a message that is not stored is not acked
+				return !needsStore // shutting down: what is not stored is not acked
 			}
 			defer mediaQ.endProducer()
 		}
@@ -251,6 +255,9 @@ func (a *App) newSyncEventHandler(ctx context.Context, opts SyncOptions, message
 		case *events.GroupInfo:
 			// The group changed: its next message asks for its info again.
 			a.forgetGroupInfo(v.JID)
+			if !a.journalGroupInfo(ctx, v) {
+				return false
+			}
 		case *events.JoinedGroup:
 			a.forgetGroupInfo(v.JID)
 		case *events.UndecryptableMessage:

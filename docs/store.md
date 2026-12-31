@@ -26,6 +26,7 @@ wacli groups prune [--days N] [--left-only=false|--include-active] [--dry-run] [
 - Location pins are persisted in `message_locations`. Coordinates follow the same lifecycle as the rest of a message's local payload: `messages purge` removes them with the retained payload, `store cleanup` and `chats cleanup` remove them with their chat, and a LID-to-phone identity migration moves them with the message rather than leaving them under the old identity.
 - `store cleanup` removes chats whose known local activity is older than `--days` and deletes their messages through the SQLite chat/message cascade.
 - `chats cleanup --jid JID` removes one local chat row and its local messages. Omit `--jid` only for bulk cleanup. Blank `--jid`, `--account` or `--store` values stop the command before it opens a store.
+- Participant events shown by `groups events` are persisted in `group_participant_events` and have no age limit. `groups prune`, `store cleanup` and `chats cleanup` remove them with their group or chat; `chats cleanup --jid GROUP_JID` also works when only events are stored.
 - `groups prune` removes local group metadata plus the matching local chat/messages for pruned group JIDs.
 - `groups prune` defaults to groups you have left. `--days N` limits that to groups left more than `N` days ago.
 - `groups prune --include-active --days N` also prunes active groups whose last known local message is older than `N` days. Groups with no known local activity timestamp are skipped.

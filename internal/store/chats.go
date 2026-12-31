@@ -344,6 +344,10 @@ func (d *DB) DeleteChat(jid string) error {
 	if err := q.DeleteStarredForChat(ctx, jid); err != nil {
 		return err
 	}
+	// The journal can outlive, or never have had, a chat row to trigger this.
+	if _, err := tx.Exec(`DELETE FROM group_participant_events WHERE group_jid=?`, jid); err != nil {
+		return err
+	}
 	if err := q.DeleteChat(ctx, jid); err != nil {
 		return err
 	}

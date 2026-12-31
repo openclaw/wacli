@@ -10,6 +10,7 @@ import (
 
 	"github.com/openclaw/wacli/internal/app"
 	"github.com/openclaw/wacli/internal/out"
+	"github.com/openclaw/wacli/internal/store"
 	"github.com/spf13/cobra"
 )
 
@@ -126,7 +127,12 @@ Use --days to adjust the threshold. Use --dry-run to preview what would be delet
 func cleanupSingleChat(ctx context.Context, a *app.App, jid string, dryRun, confirm, asJSON bool) error {
 	chat, err := a.DB().GetChat(jid)
 	if err != nil {
-		return fmt.Errorf("chat not found: %s", jid)
+		// Sync can journal participant events for a group it has no chat for.
+		events, eventsErr := a.DB().ListGroupParticipantEvents(store.GroupParticipantEventFilter{GroupJID: jid, Limit: 1})
+		if eventsErr != nil || len(events) == 0 {
+			return fmt.Errorf("chat not found: %s", jid)
+		}
+		chat = store.Chat{JID: jid, Kind: "group"}
 	}
 
 	msgCount, _ := a.DB().CountChatMessages(jid)
