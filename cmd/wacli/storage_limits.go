@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -71,8 +72,12 @@ func parseByteSize(raw string) (int64, error) {
 		}
 	}
 	value, err := strconv.ParseFloat(s, 64)
-	if err != nil || value < 0 {
+	if err != nil || value < 0 || math.IsNaN(value) || math.IsInf(value, 0) {
 		return 0, fmt.Errorf("invalid byte size %q", raw)
 	}
-	return int64(value * float64(multiplier)), nil
+	bytes := value * float64(multiplier)
+	if math.IsNaN(bytes) || math.IsInf(bytes, 0) || bytes >= float64(math.MaxInt64) {
+		return 0, fmt.Errorf("invalid byte size %q", raw)
+	}
+	return int64(bytes), nil
 }
