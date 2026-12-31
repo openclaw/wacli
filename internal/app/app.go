@@ -41,6 +41,7 @@ type WAClient interface {
 	ResolveLIDToPN(ctx context.Context, jid types.JID) types.JID
 	ResolvePNToLID(ctx context.Context, jid types.JID) types.JID
 	CachedPNToLID(ctx context.Context, jid types.JID) types.JID
+	LocalChatAlias(ctx context.Context, jid types.JID) (types.JID, error)
 	GetUserInfo(ctx context.Context, jids []types.JID) (map[types.JID]types.UserInfo, error)
 	IsOnWhatsApp(ctx context.Context, phones []string) ([]types.IsOnWhatsAppResponse, error)
 	GetContact(ctx context.Context, jid types.JID) (types.ContactInfo, error)
@@ -86,6 +87,7 @@ type WAClient interface {
 	RevokeMessage(ctx context.Context, chat, sender types.JID, targetID types.MessageID) (types.MessageID, error)
 	DeleteMessageForMe(ctx context.Context, info types.MessageInfo, deleteMedia bool) error
 	DeleteMessageForMeOnce(ctx context.Context, info types.MessageInfo) error
+	DeleteChatOnce(ctx context.Context, target types.JID, lastMsgTS time.Time, lastMsgKey *waCommon.MessageKey) error
 	EditMessage(ctx context.Context, chat types.JID, targetID types.MessageID, text string, mentionedJIDs []string) (types.MessageID, error)
 	ArchiveChat(ctx context.Context, target types.JID, archive bool, lastMsgTS time.Time, lastMsgKey *waCommon.MessageKey, beforeApply func()) ([]any, error)
 	PinChat(ctx context.Context, target types.JID, pin bool, beforeApply func()) ([]any, error)

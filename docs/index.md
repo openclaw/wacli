@@ -11,7 +11,7 @@ description: "Pair wacli as a linked device, keep a searchable copy of your mess
 - **Trying it.** Read [Install](install.md), then [Quickstart](quickstart.md).
 - **Using multiple WhatsApp accounts.** Read [Accounts](accounts.md) for named account stores and `--account`.
 - **Searching old chats.** Read [Sync](sync.md) for the sync model and [History](history.md) for coverage planning and on-demand backfill.
-- **Managing chat state.** Read [Chats](chats.md) for archive, pin, mute, and read/unread commands.
+- **Managing chat state.** Read [Chats](chats.md) for archive, pin, mute, delete, and read/unread commands.
 - **Managing local storage.** Read [Store](store.md) for stats, dry-run cleanup, and local-only pruning.
 - **Sending from scripts.** Read [Send](send.md) for recipient resolution, channels, status broadcasts, replies, mentions, files, and reactions.
 - **Saving contacts.** [Contacts](contacts.md) covers local aliases, account-wide saves and optional phonebook writes.

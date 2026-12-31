@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/openclaw/wacli/internal/store"
+	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/types"
 )
@@ -28,7 +29,7 @@ func (w *deleteForMeWA) DeleteMessageForMeOnce(_ context.Context, info types.Mes
 }
 
 func TestDeleteForMeAppStateQueue(t *testing.T) {
-	for _, scenario := range []string{"accepted", "replacement", "failed patch", "canceled in queue", "preflight failed", "refresh failed", "already deleted", "two callers"} {
+	for _, scenario := range []string{"accepted", "replacement", "failed patch", "not sent", "canceled in queue", "preflight failed", "refresh failed", "already deleted", "two callers"} {
 		t.Run(scenario, func(t *testing.T) {
 			a := newTestApp(t)
 			w := &deleteForMeWA{fakeWA: newFakeWA()}
@@ -66,6 +67,8 @@ func TestDeleteForMeAppStateQueue(t *testing.T) {
 				switch scenario {
 				case "failed patch":
 					return context.DeadlineExceeded
+				case "not sent":
+					return wa.ErrNotSubmitted
 				case "replacement":
 					if err := a.db.DeleteChat(row.ChatJID); err != nil {
 						return err
@@ -136,6 +139,10 @@ func TestDeleteForMeAppStateQueue(t *testing.T) {
 			case "failed patch":
 				if err == nil || !strings.Contains(err.Error(), "outcome unknown") || w.calls.Load() != 1 || msg.DeletedForMe {
 					t.Fatalf("failure err=%v calls=%d deleted=%v", err, w.calls.Load(), msg.DeletedForMe)
+				}
+			case "not sent":
+				if err == nil || !strings.Contains(err.Error(), "nothing was deleted") || strings.Contains(err.Error(), "outcome unknown") || msg.DeletedForMe {
+					t.Fatalf("not sent err=%v deleted=%v", err, msg.DeletedForMe)
 				}
 			default:
 				if err == nil || w.calls.Load() != 0 || msg.DeletedForMe != (scenario == "already deleted") {

@@ -78,7 +78,7 @@ func readSocketReply(conn net.Conn) (sendDelegateResponse, error) {
 }
 
 func TestHalfClosedCallerGetsReply(t *testing.T) {
-	for _, kind := range []string{profilePictureInfoKind, groupInfoKind, chatStateKind, deleteForMeKind, deleteKind, mediaDownloadKind, "text"} {
+	for _, kind := range []string{profilePictureInfoKind, groupInfoKind, chatStateKind, deleteForMeKind, deleteChatKind, deleteKind, mediaDownloadKind, "text"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			dir := shortPresenceDelegateStoreDir(t)
@@ -134,7 +134,7 @@ func TestDisconnectedCallerNeverStartsQueuedSend(t *testing.T) {
 }
 
 func TestDisconnectedCallerAtDispatch(t *testing.T) {
-	for _, kind := range []string{"text", deleteKind, mediaDownloadKind, deleteForMeKind} {
+	for _, kind := range []string{"text", deleteKind, mediaDownloadKind, deleteForMeKind, deleteChatKind} {
 		t.Run(kind, func(t *testing.T) {
 			dir := shortPresenceDelegateStoreDir(t)
 			ln, err := delegate.Listen(dir)
@@ -167,6 +167,40 @@ func TestDisconnectedCallerAtDispatch(t *testing.T) {
 				t.Fatalf("dispatched %d operations after disconnect", calls)
 			}
 		})
+	}
+}
+
+// The app-state coordinator can hold a chat delete back for minutes. It must
+// not go ahead once nobody is left to read what became of it.
+func TestDisconnectedCallerCancelsWaitingChatDelete(t *testing.T) {
+	dir := shortPresenceDelegateStoreDir(t)
+	waiting, stopped := make(chan struct{}), make(chan struct{})
+	stop, err := startSendDelegateServerForStore(t.Context(), dir, sendSpacing{}, func(ctx context.Context, _ sendDelegateRequest) (sendDelegateResponse, error) {
+		close(waiting)
+		<-ctx.Done()
+		close(stopped)
+		return sendDelegateResponse{}, ctx.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	conn := writeSocketRequest(t, dir, deleteChatKind, 30*time.Second, true)
+	select {
+	case <-waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the delete did not start")
+	}
+	select {
+	case <-stopped:
+		t.Fatal("closing only the write side cancelled the delete")
+	case <-time.After(200 * time.Millisecond):
+	}
+	_ = conn.Close()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the waiting delete survived its caller")
 	}
 }
 

@@ -236,9 +236,16 @@ func deleteOutcomeUnknown(err error) error {
 	return fmt.Errorf("delete outcome unknown: the message may already be deleted for everyone, so check the chat before retrying: %w", err)
 }
 
+func (req sendDelegateRequest) isDelete() bool {
+	return req.Kind == deleteKind || req.Kind == deleteForMeKind || req.Kind == deleteChatKind
+}
+
 func (req sendDelegateRequest) deleteOutcomeUnknown(err error) error {
-	if req.Kind == deleteForMeKind {
+	switch req.Kind {
+	case deleteForMeKind:
 		return fmt.Errorf("delete outcome unknown: the message may already be deleted for your account, so check the chat before retrying: %w", err)
+	case deleteChatKind:
+		return app.ChatDeleteOutcomeUnknown(err)
 	}
 	return deleteOutcomeUnknown(err)
 }
