@@ -226,6 +226,35 @@ func TestOverlappingLiveGroupLookupsKeepLatestSuccess(t *testing.T) {
 	}
 }
 
+// Storing a group clears its left marker, so a lookup that was in flight when
+// the account left must not be stored over it.
+func TestMarkGroupLeftOutlivesAnEarlierLookup(t *testing.T) {
+	a := newTestApp(t)
+	f := &delayedGroupAnswerWA{fakeWA: newFakeWA(), ready: make(chan struct{}), release: make(chan struct{})}
+	a.wa = f
+	f.groups[testGroupJID] = testGroup("Group")
+	if err := a.db.UpsertGroup(testGroupJID.String(), "Group", "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		result, err := a.LookupGroupInfoLive(t.Context(), testGroupJID)
+		done <- errors.Join(err, result.StoreErr)
+	}()
+	<-f.ready
+	held, err := a.MarkGroupLeft(testGroupJID, time.Now())
+	close(f.release)
+	if err != nil || !held {
+		t.Fatalf("MarkGroupLeft: held=%t, %v", held, err)
+	}
+	if err := <-done; !errors.Is(err, ErrGroupInfoSuperseded) {
+		t.Errorf("lookup from before the leave: %v, want ErrGroupInfoSuperseded", err)
+	}
+	if n, err := a.db.CountLeftGroups(); err != nil || n != 1 {
+		t.Fatalf("groups marked left = %d, %v, want the marker kept", n, err)
+	}
+}
+
 func (f *delayedGroupAnswerWA) GroupInfoSnapshot(ctx context.Context, jid types.JID) (*types.GroupInfo, error) {
 	return f.GetGroupInfo(ctx, jid)
 }

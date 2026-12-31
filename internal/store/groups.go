@@ -35,15 +35,18 @@ func (d *DB) UpsertGroupWithHierarchy(jid, name, ownerJID string, created time.T
 	})
 }
 
-func (d *DB) MarkGroupLeft(jid string, leftAt time.Time) error {
+// MarkGroupLeft marks a stored group left. held is false when the store has no
+// such group, so nothing was recorded.
+func (d *DB) MarkGroupLeft(jid string, leftAt time.Time) (held bool, err error) {
 	if leftAt.IsZero() {
 		leftAt = nowUTC()
 	}
-	return d.q.MarkGroupLeft(storeCtx(), storedb.MarkGroupLeftParams{
+	rows, err := d.q.MarkGroupLeft(storeCtx(), storedb.MarkGroupLeftParams{
 		LeftAt:    sqlNullInt64(unix(leftAt)),
 		UpdatedAt: nowUTC().Unix(),
 		Jid:       jid,
 	})
+	return rows > 0, err
 }
 
 func (d *DB) MarkGroupsMissingFrom(joined map[string]bool, leftAt time.Time) error {
@@ -61,7 +64,7 @@ func (d *DB) MarkGroupsMissingFrom(joined map[string]bool, leftAt time.Time) err
 		}
 	}
 	for _, jid := range missing {
-		if err := d.MarkGroupLeft(jid, leftAt); err != nil {
+		if _, err := d.MarkGroupLeft(jid, leftAt); err != nil {
 			return err
 		}
 	}

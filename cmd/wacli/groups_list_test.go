@@ -27,7 +27,7 @@ func TestGroupsListWarnsOnlyWhenMatchingResultsAreTruncated(t *testing.T) {
 	if err := db.UpsertGroup("left@g.us", "Matching group", "", time.Unix(100, 0)); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.MarkGroupLeft("left@g.us", time.Now()); err != nil {
+	if _, err := db.MarkGroupLeft("left@g.us", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {

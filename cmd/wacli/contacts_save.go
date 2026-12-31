@@ -202,8 +202,13 @@ func parseContactSaveTarget(raw string) (types.JID, error) {
 	}
 	// A full JID skips the bare-number normalization, so check its user part
 	// here rather than after connecting.
-	if target.User == "" || strings.Trim(target.User, "0123456789") != "" {
+	if !hasNumericUser(target) {
 		return types.JID{}, fmt.Errorf("--jid must be a phone number JID with a numeric user part, got %q", raw)
 	}
 	return target.ToNonAD(), nil
+}
+
+// hasNumericUser says whether a JID's user part can be a phone number or a LID.
+func hasNumericUser(jid types.JID) bool {
+	return jid.User != "" && strings.Trim(jid.User, "0123456789") == ""
 }

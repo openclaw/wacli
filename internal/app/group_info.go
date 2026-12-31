@@ -236,15 +236,31 @@ func (a *App) LookupGroupInfoLive(ctx context.Context, jid types.JID) (LiveGroup
 	return LiveGroupInfo{Info: info, StoreErr: storeErr}, nil
 }
 
+// MarkGroupLeft marks a stored group left; held is false when the store has no
+// such group. Storing a group's info clears the marker, so answers asked for
+// before the leave are dropped under the same lock and cannot be stored after it.
+func (a *App) MarkGroupLeft(jid types.JID, leftAt time.Time) (held bool, err error) {
+	c := &a.groupInfo
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.forget(jid)
+	return a.db.MarkGroupLeft(jid.String(), leftAt)
+}
+
 func (a *App) forgetGroupInfo(jid types.JID) {
 	c := &a.groupInfo
 	c.mu.Lock()
+	c.forget(jid)
+	c.mu.Unlock()
+}
+
+// forget drops one group's answers; the caller holds the cache mutex.
+func (c *groupInfoCache) forget(jid types.JID) {
 	delete(c.live, jid)
 	if ans := c.answers[jid]; ans != nil {
 		ans.finish()
 		delete(c.answers, jid)
 	}
-	c.mu.Unlock()
 }
 
 func (a *App) forgetAllGroupInfo() {

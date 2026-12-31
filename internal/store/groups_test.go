@@ -99,8 +99,12 @@ func TestGroupsLeftStateHiddenUntilRefreshed(t *testing.T) {
 	if err := db.UpsertGroup(gid, "Group", "owner@s.whatsapp.net", created); err != nil {
 		t.Fatalf("UpsertGroup: %v", err)
 	}
-	if err := db.MarkGroupLeft(gid, time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)); err != nil {
-		t.Fatalf("MarkGroupLeft: %v", err)
+	leftAt := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
+	if held, err := db.MarkGroupLeft(gid, leftAt); err != nil || !held {
+		t.Fatalf("MarkGroupLeft: held=%t, %v", held, err)
+	}
+	if held, err := db.MarkGroupLeft("456@g.us", leftAt); err != nil || held {
+		t.Fatalf("MarkGroupLeft of a group the store does not hold: held=%t, %v", held, err)
 	}
 
 	gs, err := db.ListGroups("", 10)

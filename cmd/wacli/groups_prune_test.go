@@ -99,7 +99,7 @@ func seedPruneStore(t *testing.T) string {
 			t.Fatalf("UpsertChat %s: %v", tc.jid, err)
 		}
 		if !tc.leftAt.IsZero() {
-			if err := db.MarkGroupLeft(tc.jid, tc.leftAt); err != nil {
+			if _, err := db.MarkGroupLeft(tc.jid, tc.leftAt); err != nil {
 				t.Fatalf("MarkGroupLeft %s: %v", tc.jid, err)
 			}
 		}
