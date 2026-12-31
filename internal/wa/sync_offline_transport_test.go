@@ -1,0 +1,477 @@
+package wa_test
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/openclaw/wacli/internal/app"
+	"github.com/openclaw/wacli/internal/wa"
+	"go.mau.fi/whatsmeow"
+	waBinary "go.mau.fi/whatsmeow/binary"
+	"go.mau.fi/whatsmeow/types"
+)
+
+// outageServer runs over in-memory connections, so minutes pass at once under
+// synctest.
+type outageServer struct {
+	fixture    transportFixture
+	conns      chan net.Conn
+	push       chan waBinary.Node
+	refuse     atomic.Pointer[waBinary.Node] // the answer to every login, nil lets it in
+	down       atomic.Bool
+	dials      atomic.Int32
+	live, peak atomic.Int32
+	last       atomic.Pointer[chan struct{}] // closed when the last handler ends
+}
+
+func (s *outageServer) Accept() (net.Conn, error) {
+	if conn, ok := <-s.conns; ok {
+		return conn, nil
+	}
+	return nil, net.ErrClosed
+}
+func (s *outageServer) Close() error   { close(s.conns); return nil }
+func (s *outageServer) Addr() net.Addr { return &net.TCPAddr{} }
+
+func (s *outageServer) dial(context.Context, string, string) (net.Conn, error) {
+	client, server := net.Pipe()
+	s.conns <- server
+	return client, nil
+}
+
+func (s *outageServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.dials.Add(1)
+	if s.down.Load() {
+		http.Error(w, "synthetic outage", http.StatusServiceUnavailable)
+		return
+	}
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	if err != nil {
+		return
+	}
+	defer conn.CloseNow()
+	ended := make(chan struct{})
+	defer close(ended)
+	if last := s.last.Swap(&ended); last != nil {
+		select { // The handler of a connection that is already closed may not have ended yet.
+		case <-*last:
+		case <-time.After(time.Millisecond):
+		}
+	}
+	s.peak.Store(max(s.peak.Load(), s.live.Add(1)))
+	defer s.live.Add(-1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	peer, err := ownTransportHandshake(ctx, conn, s.fixture.static, s.fixture.cert)
+	if err != nil {
+		return
+	}
+	if refusal := s.refuse.Load(); refusal != nil {
+		_ = peer.write(ctx, *refusal)
+		time.Sleep(time.Second)
+		return
+	}
+	if peer.write(ctx, waBinary.Node{Tag: "success", Attrs: waBinary.Attrs{"t": time.Now().Unix(), "lid": types.NewJID("555444", types.HiddenUserServer)}}) != nil {
+		return
+	}
+	go func() {
+		select {
+		case n := <-s.push:
+			_ = peer.write(ctx, n)
+			// Let whatsmeow act on the node before it sees the close.
+			time.Sleep(time.Second)
+			_ = conn.CloseNow()
+		case <-ctx.Done():
+		}
+	}()
+	for {
+		n, err := peer.read(ctx)
+		if err != nil {
+			return
+		}
+		if n.Tag != "iq" {
+			continue
+		}
+		reply := waBinary.Node{Tag: "iq", Attrs: waBinary.Attrs{"id": n.Attrs["id"], "type": "result", "from": types.ServerJID}}
+		if collection, ok := n.GetOptionalChildByTag("sync", "collection"); ok {
+			result := waBinary.Node{Tag: "collection", Attrs: waBinary.Attrs{"name": collection.Attrs["name"], "has_more_patches": "false"}}
+			reply.Content = []waBinary.Node{{Tag: "sync", Content: []waBinary.Node{result}}}
+		}
+		if peer.write(ctx, reply) != nil {
+			return
+		}
+	}
+}
+
+// supervisedOptions are those of a long-running sync that something else watches.
+// --stale-threshold turns whatsmeow's own reconnect off.
+func supervisedOptions() app.SyncOptions {
+	return app.SyncOptions{
+		Mode: app.SyncModeFollow, StaleThreshold: 2 * time.Minute, MaxReconnect: 0, DownloadMedia: true,
+		RefreshContacts: true, RefreshGroups: true, WarnNoLimits: true,
+		WebhookURL: "http://127.0.0.1:1/events", WebhookSecret: "secret", WebhookAllowPrivate: true, WebhookEvents: app.SyncWebhookEventSet{app.SyncWebhookEventMessage: true, app.SyncWebhookEventReceipt: true},
+	}
+}
+
+// followServer runs sync against s, as wacli does, until act returns.
+func followServer(t *testing.T, s *outageServer, opts app.SyncOptions, act func(t *testing.T, a *app.App, done <-chan error)) {
+	t.Helper()
+	s.fixture = newTransportFixture(t)
+	dir := t.TempDir()
+	wa.PairedSessionStoreAt(t, filepath.Join(dir, "session.db"))
+	synctest.Test(t, func(t *testing.T) {
+		s.conns, s.push = make(chan net.Conn), make(chan waBinary.Node)
+		server := &http.Server{Handler: s, ErrorLog: log.New(io.Discard, "", 0)}
+		go func() { _ = server.Serve(s) }()
+		a, err := app.New(app.Options{StoreDir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.OpenWA(); err != nil {
+			t.Fatal(err)
+		}
+		cli := wa.RawClient(a.WA().(*wa.Client))
+		cli.MessengerConfig = &whatsmeow.MessengerConfig{WebsocketURL: "ws://localhost", BaseURL: "http://localhost"}
+		cli.SetWebsocketHTTPClient(&http.Client{Transport: &http.Transport{DialContext: s.dial, DisableKeepAlives: true}})
+		ctx, cancel := context.WithCancel(t.Context())
+		done, ended := make(chan error, 1), make(chan struct{})
+		go func() {
+			_, err := a.Sync(ctx, opts)
+			done <- err
+			close(ended)
+		}()
+		time.Sleep(time.Second)
+		act(t, a, done)
+		if peak := s.peak.Load(); peak != 1 {
+			t.Errorf("%d connections at once", peak)
+		}
+		cancel()
+		<-ended
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		default:
+		}
+		a.Close()
+		_ = server.Close()
+	})
+}
+
+// stderrFile is what the process prints: a pipe would stop synctest's clock.
+func stderrFile(t *testing.T) func() string {
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr := os.Stderr
+	os.Stderr = f
+	t.Cleanup(func() { os.Stderr = stderr; _ = f.Close() })
+	return func() string {
+		text, err := os.ReadFile(f.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(text)
+	}
+}
+
+func TestRefusedLogins(t *testing.T) {
+	const later = "Next attempt in about 1m0s, then less often, down to once an hour."
+	failure := func(code string, attrs ...string) waBinary.Node {
+		n := waBinary.Node{Tag: "failure", Attrs: waBinary.Attrs{"reason": code}}
+		for i := 0; i < len(attrs); i += 2 {
+			n.Attrs[attrs[i]] = attrs[i+1]
+		}
+		return n
+	}
+	type refusal struct {
+		name    string
+		node    waBinary.Node
+		minutes []int // when each login of the first hour goes out, about
+		said    string
+		ends    bool
+	}
+	cases := []refusal{
+		{name: "401", node: failure("401"), ends: true},
+		{name: "403", node: failure("403"), ends: true},
+		{name: "406", node: failure("406"), ends: true},
+		{name: "405", node: failure("405"), said: "WhatsApp refused the login (405: client is out of date). Update wacli, then restart sync."},
+		{name: "409", node: failure("409"), said: "WhatsApp refused the login (409: client user agent was rejected). Not retrying until restarted."},
+	}
+	const ban = "WhatsApp refused the login (402: account temporarily banned, 101: you sent too many messages to people who don't have you in their address books). "
+	cases = append(cases, refusal{name: "402 for 20 minutes", node: failure("402", "code", "101", "expire", "1200"), minutes: []int{20, 41}, said: ban + "Next attempt when the ban ends, in 20m0s."})
+	for _, expire := range []string{"0", "-1", "9300000000", "20000000000"} { // The last two overflow in whatsmeow, into less than zero and into 49 years.
+		cases = append(cases, refusal{name: "402 expire " + expire, node: failure("402", "code", "101", "expire", expire), minutes: []int{1, 3, 7, 15, 31}, said: ban + later})
+	}
+	for _, code := range []string{"400", "411", "415", "418", "428", "429", "440", "463", "501"} {
+		cases = append(cases, refusal{name: code, node: failure(code), minutes: []int{1, 3, 7, 15, 31}, said: fmt.Sprintf("WhatsApp refused the login (%s: unknown error). ", code) + later})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stderr := stderrFile(t)
+			s := &outageServer{}
+			opts := supervisedOptions()
+			opts.MaxReconnect = 5 * time.Minute // Refused logins don't count, so sync keeps running.
+			followServer(t, s, opts, func(t *testing.T, a *app.App, done <-chan error) {
+				start := time.Now()
+				s.refuse.Store(&tc.node)
+				s.push <- tc.node
+				var minutes []int
+				for before := s.dials.Load(); time.Since(start) < time.Hour; {
+					time.Sleep(time.Second)
+					if n := s.dials.Load(); n != before {
+						before = n
+						minutes = append(minutes, int(time.Since(start).Round(time.Minute).Minutes()))
+					}
+				}
+				near := func(got, want int) bool { return got == want || got == want+1 }
+				if !slices.EqualFunc(minutes, tc.minutes, near) {
+					t.Errorf("logins at minutes %v, want about %v", minutes, tc.minutes)
+				}
+				if (len(done) == 1) != tc.ends || s.live.Load() != 0 {
+					t.Errorf("ended = %v, %d live connections", len(done) == 1, s.live.Load())
+				}
+				if n := strings.Count(stderr(), "WhatsApp refused the login"); tc.said == "" && n != 0 || tc.said != "" && (n != 1 || !strings.Contains(stderr(), "\n"+tc.said+"\n")) {
+					t.Errorf("said %d times, want %q once:\n%s", n, tc.said, stderr())
+				}
+				if tc.minutes == nil {
+					return
+				}
+				// WhatsApp lets it in again, and the next refusal starts over.
+				s.refuse.Store(nil)
+				time.Sleep(time.Hour)
+				if s.live.Load() != 1 || !a.WA().IsConnected() {
+					t.Fatal("offline an hour after WhatsApp accepts the login")
+				}
+				before := s.dials.Load()
+				s.refuse.Store(new(failure("400")))
+				s.push <- failure("400")
+				time.Sleep(4*time.Minute + 30*time.Second)
+				if n := s.dials.Load() - before; n != 2 {
+					t.Errorf("%d logins in the 4 minutes after a good one, want 2", n)
+				}
+				if n := strings.Count(stderr(), "WhatsApp refused the login"); n != 2 {
+					t.Errorf("said %d times, want again after a good login:\n%s", n, stderr())
+				}
+			})
+		})
+	}
+}
+
+func TestFirstLoginRefused(t *testing.T) {
+	for mode, want := range map[app.SyncMode]int{app.SyncModeFollow: 1, app.SyncModeOnce: 0} {
+		t.Run(string(mode), func(t *testing.T) {
+			stderr := stderrFile(t)
+			s := &outageServer{}
+			s.refuse.Store(&waBinary.Node{Tag: "failure", Attrs: waBinary.Attrs{"reason": "429"}})
+			opts := supervisedOptions()
+			opts.Mode = mode
+			// Refused while sync still prepares: it is said when it can try again.
+			opts.AfterConnect = func(context.Context) error { time.Sleep(40 * time.Second); return nil }
+			followServer(t, s, opts, func(t *testing.T, _ *app.App, _ <-chan error) {
+				time.Sleep(50 * time.Second)
+				if n := strings.Count(stderr(), "WhatsApp refused the login"); n != want {
+					t.Errorf("said %d times before the next attempt, want %d", n, want)
+				}
+				time.Sleep(10 * time.Minute)
+			})
+			if n := strings.Count(stderr(), "WhatsApp refused the login (429: unknown error). Next attempt in about 1m0s"); n != want {
+				t.Errorf("said %d times, want %d:\n%s", n, want, stderr())
+			}
+			if n := s.dials.Load(); n != int32(1+3*want) {
+				t.Errorf("%d logins in 10 minutes, want %d", n, 1+3*want)
+			}
+		})
+	}
+}
+
+func TestRefusedLoginIsSaidAgainWhenItsCodeChanges(t *testing.T) {
+	stderr := stderrFile(t)
+	s := &outageServer{}
+	followServer(t, s, supervisedOptions(), func(t *testing.T, a *app.App, _ <-chan error) {
+		refusal := func(code string) *waBinary.Node {
+			return &waBinary.Node{Tag: "failure", Attrs: waBinary.Attrs{"reason": code, "message": "for 15551234567"}}
+		}
+		s.refuse.Store(refusal("400"))
+		s.push <- *refusal("400")
+		time.Sleep(5 * time.Minute)
+		// Commands that log in by themselves don't move sync's own attempts.
+		s.refuse.Store(refusal("429"))
+		before := s.dials.Load()
+		for range 5 {
+			_ = a.Connect(t.Context(), false, nil)
+			time.Sleep(2 * time.Second) // until the server closes
+		}
+		s.refuse.Store(refusal("409"))
+		time.Sleep(55 * time.Minute)
+		if n := s.dials.Load() - before; n != 6 {
+			t.Errorf("%d logins, want the 5 commands and one of sync's", n)
+		}
+	})
+	var said []string
+	for line := range strings.Lines(stderr()) {
+		if strings.HasPrefix(line, "WhatsApp refused") {
+			said = append(said, line[len("WhatsApp refused the login "):len(line)-1])
+		}
+	}
+	want := []string{
+		"(400: unknown error). Next attempt in about 1m0s, then less often, down to once an hour.",
+		"(429: unknown error). Next attempt in about 2m0s, then less often, down to once an hour.",
+		"(409: client user agent was rejected). Not retrying until restarted.",
+	}
+	if !slices.Equal(said, want) || strings.Contains(stderr(), "15551234567") {
+		t.Errorf("said %q\nwant %q\n%s", said, want, stderr())
+	}
+}
+
+func TestLongerBanIsSaidAgain(t *testing.T) {
+	stderr := stderrFile(t)
+	s := &outageServer{}
+	followServer(t, s, supervisedOptions(), func(t *testing.T, _ *app.App, _ <-chan error) {
+		ban := func(seconds string) *waBinary.Node {
+			return &waBinary.Node{Tag: "failure", Attrs: waBinary.Attrs{"reason": "402", "code": "101", "expire": seconds}}
+		}
+		s.refuse.Store(ban("90"))
+		s.push <- *ban("90")
+		time.Sleep(3 * time.Minute)
+		s.refuse.Store(ban("86400"))
+		time.Sleep(23 * time.Hour)
+		if n := s.dials.Load(); n != 3 {
+			t.Errorf("%d logins, want the first one and one after each short ban", n)
+		}
+	})
+	var said []string
+	for line := range strings.Lines(stderr()) {
+		if strings.HasPrefix(line, "WhatsApp refused") {
+			said = append(said, line[strings.LastIndex(line, " in ")+1:len(line)-1])
+		}
+	}
+	if want := []string{"in 1m30s.", "in 24h0m0s."}; !slices.Equal(said, want) {
+		t.Errorf("said %q, want %q\n%s", said, want, stderr())
+	}
+}
+
+func TestSyncFollowComesBackOnline(t *testing.T) {
+	failure := func(attrs waBinary.Attrs) waBinary.Node { return waBinary.Node{Tag: "failure", Attrs: attrs} }
+	for _, tc := range []struct {
+		name         string
+		outage       func(*testing.T, *outageServer, *app.App)
+		offline      time.Duration // still disconnected after this long
+		online       time.Duration // connected again after this long, 0 for never
+		dials        int32         // 0 when backoff decides
+		dialsOffline int32
+	}{
+		{name: "reconnect for a send fails", outage: func(t *testing.T, s *outageServer, a *app.App) {
+			s.down.Store(true)
+			a.WA().Disconnect()
+			if err := a.Connect(t.Context(), false, nil); err == nil {
+				t.Fatal("connected during the outage")
+			}
+			s.down.Store(false)
+		}, offline: 50 * time.Second, online: time.Minute, dialsOffline: 2, dials: 3},
+		{name: "reconnect after code 515 fails", outage: func(_ *testing.T, s *outageServer, _ *app.App) {
+			s.down.Store(true)
+			s.push <- waBinary.Node{Tag: "stream:error", Attrs: waBinary.Attrs{"code": "515"}}
+			time.Sleep(time.Second)
+			s.down.Store(false)
+		}, offline: 50 * time.Second, online: time.Minute, dialsOffline: 2, dials: 3},
+		{name: "temporary ban", outage: func(_ *testing.T, s *outageServer, _ *app.App) {
+			s.push <- failure(waBinary.Attrs{"reason": "402", "code": "101", "expire": "600"})
+		}, offline: 10 * time.Minute, online: 11 * time.Minute, dialsOffline: 1, dials: 2},
+		{name: "outdated client", outage: func(_ *testing.T, s *outageServer, _ *app.App) {
+			s.push <- failure(waBinary.Attrs{"reason": "405"})
+		}, offline: time.Hour, dialsOffline: 1},
+		{name: "whatsmeow is reconnecting too", outage: func(_ *testing.T, s *outageServer, _ *app.App) {
+			s.down.Store(true)
+			s.push <- waBinary.Node{Tag: "stream:error", Attrs: waBinary.Attrs{"code": "503"}}
+			time.Sleep(5 * time.Minute)
+			s.down.Store(false)
+		}, online: 6 * time.Minute},
+		{name: "session opened elsewhere", outage: func(t *testing.T, s *outageServer, _ *app.App) {
+			s.push <- waBinary.Node{Tag: "stream:error", Content: []waBinary.Node{{Tag: "conflict", Attrs: waBinary.Attrs{"type": "replaced"}}}}
+			time.Sleep(5 * time.Second)
+			if dials := s.dials.Load(); dials != 2 {
+				t.Errorf("%d dials soon after, want 2", dials)
+			}
+		}, online: 10 * time.Minute, dials: 2},
+		{name: "healthy connection", online: 10 * time.Minute, dials: 1},
+	} {
+		for name, opts := range map[string]app.SyncOptions{"defaults": {Mode: app.SyncModeFollow}, "supervised": supervisedOptions()} {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				s := &outageServer{}
+				followServer(t, s, opts, func(t *testing.T, a *app.App, _ <-chan error) {
+					start := time.Now()
+					if tc.outage != nil {
+						tc.outage(t, s, a)
+					}
+					if tc.offline > 0 {
+						time.Sleep(tc.offline - time.Since(start))
+						if s.live.Load() != 0 || s.dials.Load() != tc.dialsOffline {
+							t.Errorf("after %s: %d live connections, %d dials, want 0 and %d", tc.offline, s.live.Load(), s.dials.Load(), tc.dialsOffline)
+						}
+					}
+					if tc.online > 0 {
+						time.Sleep(tc.online - time.Since(start))
+						if s.live.Load() != 1 || !a.WA().IsConnected() || tc.dials != 0 && s.dials.Load() != tc.dials {
+							t.Errorf("after %s: %d live connections, %d dials, want 1 and %d", tc.online, s.live.Load(), s.dials.Load(), tc.dials)
+						}
+					}
+				})
+			})
+		}
+	}
+}
+
+// --max-reconnect ends sync after a disconnect that WhatsApp or the network
+// reports. One that only the minute check finds never ended it.
+func TestSyncFollowOutageLongerThanMaxReconnect(t *testing.T) {
+	for _, silent := range []bool{true, false} {
+		t.Run(fmt.Sprintf("silent=%v", silent), func(t *testing.T) {
+			s := &outageServer{}
+			opts := supervisedOptions()
+			opts.MaxReconnect = 5 * time.Minute
+			var ended atomic.Bool
+			run := func(t *testing.T, a *app.App, done <-chan error) {
+				s.down.Store(true)
+				if silent {
+					a.WA().Disconnect()
+				} else {
+					s.push <- waBinary.Node{Tag: "stream:error", Attrs: waBinary.Attrs{"code": "503"}}
+				}
+				time.Sleep(12 * time.Minute)
+				ended.Store(len(done) == 1)
+				if !silent {
+					if err := <-done; err == nil || !strings.Contains(err.Error(), "could not reconnect after 5m0s") {
+						t.Errorf("ended with %v", err)
+					}
+					return
+				}
+				s.down.Store(false)
+				time.Sleep(90 * time.Second)
+				if s.live.Load() != 1 || !a.WA().IsConnected() {
+					t.Error("offline after the outage ended")
+				}
+			}
+			followServer(t, s, opts, run)
+			if ended.Load() == silent {
+				t.Errorf("sync ended = %v", ended.Load())
+			}
+		})
+	}
+}

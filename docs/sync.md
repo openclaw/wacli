@@ -45,7 +45,13 @@ wacli sync [--once] [--follow] [--idle-exit 30s] [--max-reconnect 5m] [--stale-t
 - Default behavior follows continuously.
 - `--once` exits after sync becomes idle.
 - `--idle-exit` controls idle exit timing in once mode.
-- `--max-reconnect 0` keeps reconnecting indefinitely.
+- `--max-reconnect 0` keeps reconnecting indefinitely. Any other value ends sync if it can't reconnect in that time after a disconnect is reported. If only the check below finds sync offline, it keeps trying.
+- Every minute, `sync --follow` reconnects if it is offline and nothing else is connecting. If WhatsApp refuses the login:
+  - It retries after about 1, 2, 4… minutes, up to an hour, and never before a temporary ban (402) ends. A good login starts the count again. These waits are only for sync's own retries: a command that needs the connection, such as `presence typing`, can still make sync connect during them.
+  - It does not retry until restarted when WhatsApp says the client is outdated (405, update wacli first) or rejects its user agent (409).
+  - 401, 403 and 406 sign this device out instead, and 500, 503, 413 and 414 still reconnect at once.
+  - `--max-reconnect` limits only opening the connection. Refused logins do not end sync.
+  - The code is printed at the first refusal, when it changes and when a new ban is longer than the last one printed, with what happens next: `WhatsApp refused the login (400: unknown error). Next attempt in about 1m0s, then less often, down to once an hour.` With `--events` it is `login_refused`, with `reason`, `reason_code` and, if it will retry, `retry_in`.
 - If WhatsApp revokes the linked session, sync emits a terminal `logged_out` event, cancels any reconnect already in progress, and exits cleanly. Re-pair with `wacli auth logout` followed by `wacli auth --phone`.
 - `--max-messages N` stops before storing more than `N` total messages locally.
 - `--max-db-size SIZE` stops when `wacli.db` plus SQLite sidecars reaches `SIZE` (`500MB`, `2GB`, etc.).

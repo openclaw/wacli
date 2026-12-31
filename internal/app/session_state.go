@@ -63,7 +63,19 @@ type sessionObservation struct {
 	confirmed      bool
 	terminalErr    error
 	persistenceErr error
+	refusedUntil   time.Time
+	refusals       int // in a row
+	refusal        loginRefusal
+	saidRefusal    loginRefusal
 	changed        chan struct{}
+}
+
+// loginRefusal is the login WhatsApp refused last, zero after a good one.
+type loginRefusal struct {
+	code   int
+	reason string
+	final  bool          // not tried again until a restart
+	ban    time.Duration // how long it lasts, if WhatsApp says so
 }
 
 func newSessionObservation(storeDir string) *sessionObservation {
@@ -99,6 +111,8 @@ func (s *sessionObservation) confirmLogin() error {
 		return nil
 	}
 	s.terminalErr = nil
+	s.refusedUntil, s.refusals = time.Time{}, 0
+	s.refusal, s.saidRefusal = loginRefusal{}, loginRefusal{}
 	s.persistenceErr = ClearSessionRevoked(s.storeDir)
 	s.confirmed = s.persistenceErr == nil
 	return s.persistenceErr
@@ -114,11 +128,15 @@ func (s *sessionObservation) observe(evt any) error {
 		var revokedReason string
 		if v.Reason.IsLoggedOut() {
 			revokedReason = v.Reason.String()
+		} else {
+			s.refuse(loginRefusal{code: int(v.Reason), reason: v.Reason.String(), final: v.Reason == events.ConnectFailureBadUserAgent})
 		}
 		return s.rejectLogin(fmt.Errorf("WhatsApp login failed: %s", v.Reason), revokedReason)
 	case *events.ClientOutdated:
+		s.refuse(loginRefusal{code: int(events.ConnectFailureClientOutdated), reason: events.ConnectFailureClientOutdated.String(), final: true})
 		return s.rejectLogin(fmt.Errorf("WhatsApp client is outdated; update wacli and try again"), "")
 	case *events.TemporaryBan:
+		s.refuse(loginRefusal{code: int(events.ConnectFailureTempBanned), reason: events.ConnectFailureTempBanned.String() + ", " + v.Code.String(), ban: banLength(v.Expire)})
 		return s.rejectLogin(fmt.Errorf("WhatsApp account is temporarily banned: %s", v), "")
 	case *events.StreamReplaced:
 		return s.rejectLogin(fmt.Errorf("WhatsApp stream was replaced by another client"), "")
@@ -154,6 +172,86 @@ func (s *sessionObservation) rejectLogin(err error, revokedReason string) error 
 	return s.persistenceErr
 }
 
+// Sync looks once a minute. A growing wait ends half a minute early, to take the
+// look nearest to its end.
+const halfTick = 30 * time.Second
+
+// banLength is how long a ban lasts, zero if WhatsApp gives no usable end.
+// whatsmeow multiplies its seconds without checking for overflow, which leaves a
+// negative duration or one that isn't in whole seconds. Only from 1<<55 seconds,
+// a billion years, can it leave another valid one.
+func banLength(expire time.Duration) time.Duration {
+	if expire < 0 || expire%time.Second != 0 {
+		return 0
+	}
+	return expire
+}
+
+// refuse keeps sync from reconnecting on its own for longer after each refusal
+// in a row, and never before a ban ends. Without a usable end, a ban waits as any
+// other refusal. terminalErr isn't enough: it keeps only the first error, and the
+// next Connect clears it.
+func (s *sessionObservation) refuse(refusal loginRefusal) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	s.refusal = refusal
+	// If a command tried in between, sync still tries when it was going to.
+	if !now.Before(s.refusedUntil) {
+		s.refusedUntil = now.Add(min(time.Minute<<min(s.refusals, 6), time.Hour) - halfTick)
+		s.refusals++
+	}
+	if end := now.Add(refusal.ban); end.After(s.refusedUntil) {
+		s.refusedUntil = end
+	}
+}
+
+// reportRefusedLogin says once why sync is offline and when it tries again. It
+// says so again for another code, or for a longer ban than the one it said.
+func (a *App) reportRefusedLogin() {
+	s := a.sessionState
+	if s == nil || !a.following.Load() {
+		return
+	}
+	s.mu.Lock()
+	refusal, said := s.refusal, s.saidRefusal
+	longer := refusal.ban > said.ban
+	said.ban = refusal.ban
+	if refusal == (loginRefusal{}) || refusal == said && !longer {
+		s.mu.Unlock()
+		return
+	}
+	s.saidRefusal = refusal
+	wait := max(time.Until(s.refusedUntil), 0)
+	s.mu.Unlock()
+	data := map[string]any{"reason": refusal.reason, "reason_code": refusal.code}
+	next := "Not retrying until restarted."
+	switch {
+	case refusal.code == int(events.ConnectFailureClientOutdated):
+		next = "Update wacli, then restart sync."
+	case refusal.final:
+	case refusal.ban > 0 && refusal.ban >= wait:
+		data["retry_in"] = wait.Round(time.Second).String()
+		next = fmt.Sprintf("Next attempt when the ban ends, in %s.", data["retry_in"])
+	default:
+		data["retry_in"] = max((wait + halfTick).Round(time.Minute), time.Minute).String()
+		next = fmt.Sprintf("Next attempt in about %s, then less often, down to once an hour.", data["retry_in"])
+	}
+	a.emitOrPrint("login_refused", data, "\nWhatsApp refused the login (%s). %s\n", refusal.reason, next)
+}
+
+// canReconnect reports whether sync may connect on its own: no other Connect is
+// running, and WhatsApp isn't refusing this client.
+func (a *App) canReconnect() bool {
+	if len(a.connectGate) == 0 {
+		return false
+	}
+	s := a.sessionState
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.refusal.final && !time.Now().Before(s.refusedUntil)
+}
+
 func (s *sessionObservation) waitForLogin(ctx context.Context) error {
 	for {
 		s.mu.Lock()
@@ -182,4 +280,5 @@ func (a *App) observeSessionState(state *sessionObservation, evt any) {
 			fmt.Sprintf("warning: failed to persist session state: %v", err),
 			map[string]any{"error": err.Error()})
 	}
+	a.reportRefusedLogin()
 }
