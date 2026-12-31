@@ -23,7 +23,7 @@ func TestParseByteSize(t *testing.T) {
 }
 
 func TestParseByteSizeRejectsInvalid(t *testing.T) {
-	for _, raw := range []string{"abc", "-1", "1XB"} {
+	for _, raw := range []string{"abc", "-1", "1XB", "NaN", "Inf", "+Inf", "-Inf", "1e20", "10000000000GB"} {
 		if _, err := parseByteSize(raw); err == nil {
 			t.Fatalf("parseByteSize(%q) expected error", raw)
 		}
