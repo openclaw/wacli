@@ -1,6 +1,7 @@
 package resolve
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -155,6 +156,89 @@ func TestResolveKeepsHiddenFieldHits(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].Score == 0 {
 		t.Fatalf("expected hidden-field hit to survive, got %+v", got)
+	}
+}
+
+func TestResolveSortsAfterReplacementBeforeLimit(t *testing.T) {
+	src := &fakeSource{
+		contacts: []store.Contact{
+			{JID: "b", Name: "Team ς"},
+			{JID: "a", Name: "team Σ"},
+			{JID: "c", Name: "Team Alpha"},
+			{JID: "d", Name: "Team Zulu"},
+		},
+		groups: []store.Group{{JID: "d", Name: "Team"}},
+		chats:  []store.Chat{{JID: "e", Name: "Team Aardvark"}},
+	}
+	got, err := Resolve(src, " tEaM ", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Final sigma and capital sigma fold together but have different lowercase
+	// forms. Their JIDs decide which one occupies the last available slot.
+	want := []string{"d", "c", "a"}
+	if len(got) != len(want) {
+		t.Fatalf("got %d candidates, want %d", len(got), len(want))
+	}
+	for i, jid := range want {
+		if got[i].JID != jid {
+			t.Fatalf("candidate %d = %+v, want JID %q", i, got[i], jid)
+		}
+	}
+	if got[0].Kind != KindGroup || got[0].Score != ScoreExact {
+		t.Fatalf("expected the higher-scoring group, got %+v", got[0])
+	}
+}
+
+func TestResolveKeepsOnlyRealMatchesFromJIDSearch(t *testing.T) {
+	src := &fakeSource{contacts: []store.Contact{
+		{JID: "team-1", Name: "Uno"},
+		{JID: "team-2", Name: "Team Two"},
+		{JID: "team-3", Name: "Tres"},
+	}}
+	got, err := Resolve(src, "team", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].JID != "team-2" {
+		t.Fatalf("unexpected candidates: %+v", got)
+	}
+}
+
+func BenchmarkResolve(b *testing.B) {
+	for _, n := range []int{1, 10, 1000, 10000} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			src := &forcingSource{forced: make([]store.Contact, n)}
+			for i := range src.forced {
+				src.forced[i] = store.Contact{
+					JID:  fmt.Sprintf("id-%d", i),
+					Name: fmt.Sprintf("Team %05d", i*7919%n),
+				}
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				got, err := Resolve(src, "Team", 10)
+				if err != nil || len(got) != min(n, 10) {
+					b.Fatalf("got %d candidates, err %v", len(got), err)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkResolveSparse(b *testing.B) {
+	src := &forcingSource{forced: make([]store.Contact, 3000)}
+	for i := range src.forced {
+		src.forced[i] = store.Contact{JID: fmt.Sprintf("team-%d", i), Name: "Other"}
+	}
+	src.forced[0].Name = "Team One"
+	src.forced[1].Name = "Team Two"
+	b.ReportAllocs()
+	for b.Loop() {
+		got, err := Resolve(src, "team", 10)
+		if err != nil || len(got) != 2 {
+			b.Fatalf("got %d candidates, err %v", len(got), err)
+		}
 	}
 }
 
