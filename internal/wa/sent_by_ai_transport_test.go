@@ -68,7 +68,6 @@ func TestSentByAIRealTransport(t *testing.T) {
 			if want != "" {
 				wantRow = want
 			}
-			// An edit's webhook never carries a mark, its own or the target's.
 			if id == target {
 				wantHook = wantRow
 			}
@@ -93,7 +92,7 @@ func TestSentByAIRealTransport(t *testing.T) {
 		check("contact's linked device", chat, "linked", "linked", "meta", fromLinked("linked", chat, at, "", text("six")), meta)
 
 		broken := incoming("retry", chat, at, "", text("seven"))
-		broken.Content.([]waBinary.Node)[0].Attrs["type"] = "msg" // It is a prekey message.
+		broken.Content.([]waBinary.Node)[0].Attrs["type"] = "msg"
 		broken.Content = append(broken.Content.([]waBinary.Node), waBinary.Node{Tag: "bot", Attrs: meta})
 		if err := s.peer.write(ctx, broken); err != nil {
 			t.Fatal(err)

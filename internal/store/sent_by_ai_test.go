@@ -106,7 +106,6 @@ func TestSentByAIOnUpgradedStore(t *testing.T) {
 	expect(db, pn, "both", "")
 }
 
-// openBeforeSentByAI creates a store with the schema and migrations of version 52.
 func openBeforeSentByAI(t *testing.T, path string) *DB {
 	t.Helper()
 	schema, migrations := coreSchemaSQL, schemaMigrations

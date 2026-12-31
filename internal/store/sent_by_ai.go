@@ -24,7 +24,6 @@ func attachSentByAI(db queryRows, messages []Message) error {
 	if len(messages) == 0 {
 		return nil
 	}
-	// A read-only open cannot add the column to an older store.
 	var exists bool
 	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name='sent_by_ai')`).Scan(&exists); err != nil || !exists {
 		return err
@@ -33,7 +32,6 @@ func attachSentByAI(db queryRows, messages []Message) error {
 	for i := range messages {
 		ids[i] = messages[i].rowID
 	}
-	// One parameter keeps large pages under SQLite's statement length limit.
 	list, err := json.Marshal(ids)
 	if err != nil {
 		return err

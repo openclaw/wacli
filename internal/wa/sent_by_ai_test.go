@@ -22,7 +22,6 @@ func TestAIMarksKeepTheLatest(t *testing.T) {
 		c.aiMarks.observe(c.client, &waBinary.Node{Tag: "message", Attrs: waBinary.Attrs{"id": fmt.Sprint(n), "from": device},
 			Content: []waBinary.Node{{Tag: "bot", Attrs: waBinary.Attrs{"biz_bot": "1"}}}})
 	}
-	// The phone resends from device 0 what a linked device sent.
 	expect := func(n int, want string) {
 		t.Helper()
 		info := types.MessageInfo{MessageSource: types.MessageSource{Chat: chat, Sender: chat}, ID: fmt.Sprint(n)}
@@ -34,7 +33,7 @@ func TestAIMarksKeepTheLatest(t *testing.T) {
 		observe(n)
 	}
 	expect(0, "meta")
-	expect(0, "meta") // Reading keeps the mark.
+	expect(0, "meta")
 	observe(maxAIMarks)
 	expect(0, "")
 	expect(maxAIMarks, "meta")

@@ -63,8 +63,6 @@ func migrateChanges(d *DB) error {
 	return tx.Commit()
 }
 
-// createMessageChangeTriggers replaces the message triggers. A migration that
-// adds a durable column to messages calls it again so the journal watches it.
 func createMessageChangeTriggers(tx *sql.Tx) error {
 	// All durable message columns are meaningful except internal ordering, delivery
 	// bookkeeping and repeat tombstone recording times. Compare actual stored
