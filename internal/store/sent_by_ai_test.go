@@ -30,12 +30,6 @@ func TestSentByAIOnUpgradedStore(t *testing.T) {
 		}
 		return sql
 	}
-	fresh, err := Open(filepath.Join(t.TempDir(), "wacli.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer fresh.Close()
-
 	db := openBeforeSentByAI(t, path)
 	for _, chat := range []string{lid, pn} {
 		if err := db.UpsertChat(chat, "dm", "Shop", at); err != nil {
@@ -45,9 +39,7 @@ func TestSentByAIOnUpgradedStore(t *testing.T) {
 	if _, err := db.sql.Exec(`INSERT INTO messages(chat_jid,msg_id,sender_jid,ts,from_me,text) VALUES(?,'old',?,?,0,'hello')`, pn, pn, at.Unix()); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(trigger(db), "sent_by_ai") {
-		t.Fatal("the older store already watches sent_by_ai")
-	}
+	older := trigger(db)
 	_ = db.Close()
 
 	ro, err := OpenReadOnly(path)
@@ -61,8 +53,9 @@ func TestSentByAIOnUpgradedStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if got, want := trigger(db), trigger(fresh); got != want {
-		t.Fatalf("upgraded trigger:\n%s\nnew store:\n%s", got, want)
+	upgraded := trigger(db)
+	if got := strings.Replace(upgraded, "old.sent_by_ai IS NOT new.sent_by_ai OR ", "", 1); got == upgraded || got != older {
+		t.Fatalf("the upgrade changed more than sent_by_ai in the trigger:\n%s\nolder store:\n%s", upgraded, older)
 	}
 	journal := func(id string) (n int) {
 		t.Helper()
@@ -77,6 +70,13 @@ func TestSentByAIOnUpgradedStore(t *testing.T) {
 	}
 	if got := journal("old") - before; got != 1 {
 		t.Fatalf("text and mark together added %d journal entries, want 1", got)
+	}
+	before = journal("old")
+	if _, err := db.sql.Exec(`UPDATE messages SET counted_live=1-counted_live, poll_retries=poll_retries+1 WHERE msg_id='old'`); err != nil {
+		t.Fatal(err)
+	}
+	if got := journal("old") - before; got != 0 {
+		t.Fatalf("internal counters added %d journal entries, want 0", got)
 	}
 	put(db, pn, "old", "")
 	expect(db, pn, "old", "meta")
@@ -104,6 +104,10 @@ func TestSentByAIOnUpgradedStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect(db, pn, "both", "")
+	if _, err := db.sql.Exec(`UPDATE messages SET payload_purged_at=1 WHERE msg_id='old'`); err != nil {
+		t.Fatal(err)
+	}
+	expect(db, pn, "old", "")
 }
 
 func openBeforeSentByAI(t *testing.T, path string) *DB {
@@ -113,9 +117,10 @@ func openBeforeSentByAI(t *testing.T, path string) *DB {
 	coreSchemaSQL = strings.Replace(schema, "    sent_by_ai TEXT,\n", "", 1)
 	schemaMigrations = nil
 	for _, m := range migrations {
-		if m.version < 53 {
-			schemaMigrations = append(schemaMigrations, m)
+		if m.name == "messages written by a business AI" {
+			break
 		}
+		schemaMigrations = append(schemaMigrations, m)
 	}
 	db, err := Open(path)
 	if err != nil {

@@ -37,7 +37,7 @@ func attachSentByAI(db queryRows, messages []Message) error {
 		return err
 	}
 	rows, err := db.Query(`SELECT rowid,sent_by_ai FROM messages
-		WHERE sent_by_ai IS NOT NULL AND rowid IN (SELECT value FROM json_each(?))`, string(list))
+		WHERE sent_by_ai IS NOT NULL AND payload_purged_at IS NULL AND rowid IN (SELECT value FROM json_each(?))`, string(list))
 	if err != nil {
 		return err
 	}
