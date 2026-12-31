@@ -310,7 +310,7 @@ func persistOutboundVote(ctx context.Context, a pollVoteApp, chat types.JID, cha
 	if strings.TrimSpace(chatJID) == "" {
 		chatJID = primaryPollChatJID(ctx, a, chat)
 	}
-	chatName := a.WA().ResolveChatName(ctx, chat, "")
+	chatName := outboundChatName(ctx, a.DB(), a.WA(), chat, chatJID)
 	var storeErr error
 	if err := a.DB().UpsertChat(chatJID, chatKindFromJID(chat), chatName, now); err != nil {
 		storeErr = fmt.Errorf("chat update: %w", err)

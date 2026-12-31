@@ -439,11 +439,11 @@ func resolveSelectSender(chat types.JID, target store.Message, override string) 
 	return types.JID{}, nil
 }
 
-func persistOutboundSelection(ctx context.Context, a *app.App, chat types.JID, chatJID, msgID string, selected selectOption, now time.Time) error {
+func persistOutboundSelection(ctx context.Context, a pollVoteApp, chat types.JID, chatJID, msgID string, selected selectOption, now time.Time) error {
 	if strings.TrimSpace(chatJID) == "" {
 		chatJID = primaryPollChatJID(ctx, a, chat)
 	}
-	chatName := a.WA().ResolveChatName(ctx, chat, "")
+	chatName := outboundChatName(ctx, a.DB(), a.WA(), chat, chatJID)
 	var storeErr error
 	if err := a.DB().UpsertChat(chatJID, chatKindFromJID(chat), chatName, now); err != nil {
 		storeErr = fmt.Errorf("chat update: %w", err)

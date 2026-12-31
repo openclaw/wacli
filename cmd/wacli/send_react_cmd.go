@@ -166,7 +166,7 @@ func upsertSentReaction(ctx context.Context, db *store.DB, resolver outboundText
 		return nil
 	}
 	chat = canonicalOutboundChat(ctx, resolver, chat)
-	chatName := resolver.ResolveChatName(ctx, chat, "")
+	chatName := outboundChatName(ctx, db, resolver, chat, chat.String())
 	var storeErr error
 	if err := db.UpsertChat(chat.String(), chatKindFromJID(chat), chatName, now); err != nil {
 		storeErr = fmt.Errorf("chat update: %w", err)

@@ -20,12 +20,6 @@ const (
 	pollMaxOptions = 12
 )
 
-type outboundPollIdentityResolver interface {
-	LinkedJID() string
-	ResolvePNToLID(ctx context.Context, jid types.JID) types.JID
-	GetGroupInfo(ctx context.Context, jid types.JID) (*types.GroupInfo, error)
-}
-
 func newSendPollCmd(flags *rootFlags) *cobra.Command {
 	var to string
 	var pick int
@@ -75,14 +69,16 @@ func newSendPollCmd(flags *rootFlags) *cobra.Command {
 				return err
 			}
 
-			msgID, err := runSendOperation(ctx, reconnectForSend(a), func(ctx context.Context) (types.MessageID, error) {
-				return a.WA().SendPoll(ctx, toJID, question, cleaned, multi, ephemeral)
+			var sender types.JID
+			msgID, err := runSendOperation(ctx, reconnectForSend(a), func(ctx context.Context) (id types.MessageID, err error) {
+				id, sender, err = a.WA().SendPoll(ctx, toJID, question, cleaned, multi, ephemeral)
+				return id, err
 			})
 			if err != nil {
 				return err
 			}
 
-			storeErr := persistOutboundPoll(ctx, a, toJID, string(msgID), question, cleaned, uint32(multi), time.Now().UTC())
+			storeErr := persistOutboundPoll(ctx, a, toJID, string(msgID), sender, question, cleaned, uint32(multi), time.Now().UTC())
 			warnSendStoreFailure(os.Stderr, string(msgID), storeErr)
 			waitForPostSendRetryReceipts(ctx, postSendWait)
 
@@ -143,9 +139,9 @@ func validatePollOptions(question string, options []string, multi int) ([]string
 	return cleaned, nil
 }
 
-func persistOutboundPoll(ctx context.Context, a *app.App, chat types.JID, msgID, question string, options []string, selectable uint32, now time.Time) error {
+func persistOutboundPoll(ctx context.Context, a pollVoteApp, chat types.JID, msgID string, sender types.JID, question string, options []string, selectable uint32, now time.Time) error {
 	chatJID := primaryPollChatJID(ctx, a, chat)
-	chatName := a.WA().ResolveChatName(ctx, chat, "")
+	chatName := outboundChatName(ctx, a.DB(), a.WA(), chat, chatJID)
 	var storeErr error
 	if err := a.DB().UpsertChat(chatJID, chatKindFromJID(chat), chatName, now); err != nil {
 		storeErr = fmt.Errorf("chat update: %w", err)
@@ -161,10 +157,16 @@ func persistOutboundPoll(ctx context.Context, a *app.App, chat types.JID, msgID,
 	}); err != nil {
 		storeErr = errors.Join(storeErr, fmt.Errorf("message update: %w", err))
 	}
+	// Votes name the poll's author as the group knows it. Direct chats keep the
+	// phone number, even if the poll went out under the LID.
+	senderJID := sender.String()
+	if chat.Server != types.GroupServer {
+		senderJID = a.WA().LinkedJID()
+	}
 	if err := a.DB().UpsertPoll(store.Poll{
 		ChatJID:         chatJID,
 		MsgID:           msgID,
-		SenderJID:       outboundPollSenderJID(ctx, a.WA(), chat),
+		SenderJID:       senderJID,
 		Question:        question,
 		Options:         options,
 		SelectableCount: selectable,
@@ -173,29 +175,6 @@ func persistOutboundPoll(ctx context.Context, a *app.App, chat types.JID, msgID,
 		storeErr = errors.Join(storeErr, fmt.Errorf("poll update: %w", err))
 	}
 	return storeErr
-}
-
-func outboundPollSenderJID(ctx context.Context, wa outboundPollIdentityResolver, chat types.JID) string {
-	if wa == nil {
-		return ""
-	}
-	linked := strings.TrimSpace(wa.LinkedJID())
-	if chat.Server != types.GroupServer {
-		return linked
-	}
-	info, _ := wa.GetGroupInfo(ctx, chat)
-	if info == nil || info.AddressingMode != types.AddressingModeLID {
-		return linked
-	}
-	linkedJID, err := types.ParseJID(linked)
-	if err != nil {
-		return ""
-	}
-	lid := wa.ResolvePNToLID(ctx, linkedJID)
-	if lid.IsEmpty() || lid.Server != types.HiddenUserServer {
-		return ""
-	}
-	return lid.String()
 }
 
 func executeDelegatedPoll(ctx context.Context, a *app.App, req sendDelegateRequest) (sendDelegateResponse, error) {
@@ -207,13 +186,15 @@ func executeDelegatedPoll(ctx context.Context, a *app.App, req sendDelegateReque
 	if err != nil {
 		return sendDelegateResponse{}, err
 	}
-	msgID, err := runSendOperation(ctx, reconnectForSend(a), func(ctx context.Context) (types.MessageID, error) {
-		return a.WA().SendPoll(ctx, toJID, req.Question, cleaned, req.Selectable, req.Ephemeral)
+	var sender types.JID
+	msgID, err := runSendOperation(ctx, reconnectForSend(a), func(ctx context.Context) (id types.MessageID, err error) {
+		id, sender, err = a.WA().SendPoll(ctx, toJID, req.Question, cleaned, req.Selectable, req.Ephemeral)
+		return id, err
 	})
 	if err != nil {
 		return sendDelegateResponse{}, err
 	}
-	storeErr := persistOutboundPoll(ctx, a, toJID, string(msgID), req.Question, cleaned, uint32(req.Selectable), time.Now().UTC())
+	storeErr := persistOutboundPoll(ctx, a, toJID, string(msgID), sender, req.Question, cleaned, uint32(req.Selectable), time.Now().UTC())
 	waitForPostSendRetryReceipts(ctx, millisDuration(req.PostSendWaitMS, 0))
 	resp := sendDelegateResponse{
 		OK:       true,

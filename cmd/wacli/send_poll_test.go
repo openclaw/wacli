@@ -13,24 +13,6 @@ import (
 	"go.mau.fi/whatsmeow/types"
 )
 
-type fakeOutboundPollIdentity struct {
-	linked string
-	group  *types.GroupInfo
-	lid    types.JID
-}
-
-func (f fakeOutboundPollIdentity) LinkedJID() string {
-	return f.linked
-}
-
-func (f fakeOutboundPollIdentity) ResolvePNToLID(_ context.Context, _ types.JID) types.JID {
-	return f.lid
-}
-
-func (f fakeOutboundPollIdentity) GetGroupInfo(_ context.Context, _ types.JID) (*types.GroupInfo, error) {
-	return f.group, nil
-}
-
 func TestValidatePollOptionsRequiresQuestion(t *testing.T) {
 	if _, err := validatePollOptions("", []string{"a", "b"}, 1); err == nil {
 		t.Fatal("expected error for empty question")
@@ -99,35 +81,43 @@ func TestSendPollDelegatesValidatedOptions(t *testing.T) {
 	}
 }
 
-func TestOutboundPollSenderJIDUsesGroupLIDAddressing(t *testing.T) {
-	group := types.NewJID("120363001234567890", types.GroupServer)
-	pn := types.NewJID("15551234567", types.DefaultUserServer)
-	lid := types.NewJID("999123456789", types.HiddenUserServer)
-	wa := fakeOutboundPollIdentity{
-		linked: pn.String(),
-		group:  &types.GroupInfo{AddressingMode: types.AddressingModeLID},
-		lid:    lid,
-	}
+type linkedPollWA struct{ fakeSendFileWA }
 
-	got := outboundPollSenderJID(context.Background(), wa, group)
-	if got != lid.String() {
-		t.Fatalf("sender = %q, want %q", got, lid.String())
-	}
+func (*linkedPollWA) LinkedJID() string { return "15551234567@s.whatsapp.net" }
+
+type linkedPollApp struct {
+	*app.App
+	client linkedPollWA
 }
 
-func TestOutboundPollSenderJIDKeepsPNForPNAddressedGroup(t *testing.T) {
-	group := types.NewJID("120363001234567890", types.GroupServer)
-	pn := types.NewJID("15551234567", types.DefaultUserServer)
-	lid := types.NewJID("999123456789", types.HiddenUserServer)
-	wa := fakeOutboundPollIdentity{
-		linked: pn.String(),
-		group:  &types.GroupInfo{AddressingMode: types.AddressingModePN},
-		lid:    lid,
-	}
+func (a *linkedPollApp) WA() app.WAClient { return &a.client }
 
-	got := outboundPollSenderJID(context.Background(), wa, group)
-	if got != pn.String() {
-		t.Fatalf("sender = %q, want %q", got, pn.String())
+func TestPersistOutboundPollAuthor(t *testing.T) {
+	pn, lid := types.NewJID("15551234567", types.DefaultUserServer), types.NewJID("999123456789", types.HiddenUserServer)
+	group := types.NewJID("120363001234567890", types.GroupServer)
+	for _, tc := range []struct {
+		name               string
+		chat, sender, want types.JID
+	}{
+		{"group sent as LID", group, lid, lid},
+		{"group sent as phone number", group, pn, pn},
+		{"direct chat keeps the phone number", types.NewJID("15550000001", types.DefaultUserServer), lid, pn},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, err := app.New(app.Options{StoreDir: t.TempDir(), AllowUnauthed: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(base.Close)
+			a := &linkedPollApp{App: base}
+			if err := persistOutboundPoll(t.Context(), a, tc.chat, "poll", tc.sender, "Q?", []string{"a", "b"}, 1, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			poll, err := base.DB().GetPoll(tc.chat.String(), "poll")
+			if err != nil || poll.SenderJID != tc.want.String() {
+				t.Fatalf("author=%q err=%v, want %q", poll.SenderJID, err, tc.want)
+			}
+		})
 	}
 }
 

@@ -68,7 +68,7 @@ func sendSticker(ctx context.Context, a sendApp, to types.JID, filePath string, 
 
 	now := time.Now().UTC()
 	name := filepath.Base(filePath)
-	chatName := a.WA().ResolveChatName(ctx, to, "")
+	chatName := outboundChatName(ctx, a.DB(), a.WA(), to, to.String())
 	var storeErr error
 	if err := a.DB().UpsertChat(to.String(), chatKindFromJID(to), chatName, now); err != nil {
 		storeErr = fmt.Errorf("chat update: %w", err)

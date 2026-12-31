@@ -20,6 +20,7 @@ import (
 	"github.com/openclaw/wacli/internal/lock"
 	"github.com/openclaw/wacli/internal/out"
 	"github.com/openclaw/wacli/internal/store"
+	"github.com/openclaw/wacli/internal/wa"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
 )
@@ -1243,5 +1244,64 @@ func TestDelegatedDeleteDisconnectCancelsQueuedRequest(t *testing.T) {
 	slot <- struct{}{}
 	if sent.Load() {
 		t.Fatal("dispatched after caller disconnected")
+	}
+}
+
+// WhatsApp has the delete, so sync records it even if its caller is gone. The
+// optional receipt wait then ends at once.
+func TestDelegatedDeleteRecordedAfterCallerLeaves(t *testing.T) {
+	skipPresenceDelegateSocketTestOnUnsupportedOS(t)
+	storeDir := shortPresenceDelegateStoreDir(t)
+	db := openDeleteStore(t, storeDir)
+	putDeleteRow(t, db, delPN, delID, nil)
+	d := testDelegatedDelete(storeDir, db, deleteNoAlias, &revokeRecorder{})
+	sent, done := make(chan struct{}), make(chan error, 1)
+	d.revoke = func(ctx context.Context, _, _ types.JID, _ types.MessageID) (types.MessageID, error) {
+		close(sent)
+		select {
+		case <-wa.CallerLeft(ctx):
+			return "REVOKE-1", nil
+		case <-time.After(5 * time.Second):
+			return "", errors.New("the delete never learned that its caller left")
+		}
+	}
+	stop, err := startSendDelegateServerForStore(t.Context(), storeDir, sendSpacing{}, func(ctx context.Context, req sendDelegateRequest) (sendDelegateResponse, error) {
+		// The delete went out, so the context no longer ends with the caller.
+		resp, err := executeDelegatedDelete(context.WithoutCancel(ctx), d, req)
+		done <- err
+		return resp, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	conn, err := delegate.Dial(t.Context(), storeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	req := boundDelete(delPN, delPN, delID)
+	req.TimeoutMS, req.PostSendWaitMS = 60_000, 30_000
+	if err := json.NewEncoder(conn).Encode(req); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-sent:
+	case err := <-done:
+		t.Fatalf("the delete ended before it was sent: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the delete was never sent")
+	}
+	_ = conn.Close()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the delete kept waiting after its caller left")
+	}
+	if !revokedState(t, db, delPN, delID) {
+		t.Fatal("the delete was not recorded")
 	}
 }

@@ -259,7 +259,7 @@ func sendFile(ctx context.Context, a sendApp, to types.JID, filePath string, opt
 		if to.Server == types.HiddenUserServer {
 			storedChat = canonicalOutboundChat(ctx, a.WA(), to)
 		}
-		chatName := a.WA().ResolveChatName(ctx, storedChat, "")
+		chatName := outboundChatName(ctx, a.DB(), a.WA(), storedChat, storedChat.String())
 		kind := chatKindFromJID(storedChat)
 		if err := a.DB().UpsertChat(storedChat.String(), kind, chatName, now); err != nil {
 			storeErr = fmt.Errorf("chat update: %w", err)

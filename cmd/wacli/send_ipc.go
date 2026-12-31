@@ -315,20 +315,22 @@ func handleSendDelegateConn(ctx context.Context, conn net.Conn, execute sendDele
 	requestCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	deadline, _ = requestCtx.Deadline()
+	requestCtx, callerLeft := wa.WithSendCaller(requestCtx)
 	// The fixed initial deadline only protects request decoding. A queued or
 	// paced request may intentionally run longer than five minutes, so keep the
 	// transport alive through its budget and the final response write.
 	_ = conn.SetDeadline(deadline.Add(sendDelegateResponseGrace))
 
 	if req.Kind != syncHealthKind {
-		// A disconnected caller cancels queued work. Drain any trailing
+		// A disconnected caller cancels its request, unless its message is
+		// already going out and sync still has to store it. Drain any trailing
 		// framing bytes first. End of input alone is no disconnect: the caller
 		// may have closed only its writing side and still wait for the reply.
 		go func() {
 			if _, err := io.Copy(io.Discard, conn); err == nil {
 				delegate.WaitPeerClosed(conn)
 			}
-			cancel()
+			callerLeft()
 		}()
 	}
 	// The queue can release a slot before the disconnect watcher runs.

@@ -15,6 +15,9 @@ func (c *Client) sendTrackedMessage(ctx context.Context, cli *whatsmeow.Client, 
 	if extra.ID == "" {
 		extra.ID = cli.GenerateMessageID()
 	}
+	if caller, ok := ctx.Value(sendCallerKey{}).(*sendCaller); ok {
+		ctx = sendContext{ctx, caller}
+	}
 	return sendWithIntent(ctx, to, extra, c.opts.RecordSendIntent, func(extra whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
 		return cli.SendMessage(ctx, to, msg, extra)
 	})

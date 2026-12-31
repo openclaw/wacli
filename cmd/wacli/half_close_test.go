@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -167,6 +168,75 @@ func TestDisconnectedCallerAtDispatch(t *testing.T) {
 				t.Fatalf("dispatched %d operations after disconnect", calls)
 			}
 		})
+	}
+}
+
+// Only a message that is going out outlives its caller. Any other request stops
+// when its caller disconnects, and so does a send that is still being prepared.
+func TestDisconnectedCallerCancelsRequest(t *testing.T) {
+	for _, kind := range []string{
+		"text", deleteKind, deleteForMeKind, chatStateKind, markReadKind, markReadReceiptsKind, contactsSaveKind, contactsCheckKind,
+		groupCreateKind, groupInviteLinkKind, groupInfoKind, mediaDownloadKind, "presence",
+	} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			dir := shortPresenceDelegateStoreDir(t)
+			started, result := make(chan struct{}), make(chan error, 1)
+			stop, err := startSendDelegateServerForStore(t.Context(), dir, sendSpacing{}, func(ctx context.Context, _ sendDelegateRequest) (sendDelegateResponse, error) {
+				close(started)
+				select {
+				case <-ctx.Done():
+				case <-time.After(5 * time.Second):
+				}
+				result <- ctx.Err()
+				return sendDelegateResponse{}, ctx.Err()
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stop()
+			conn := writeSocketRequest(t, dir, kind, time.Minute, false)
+			select {
+			case <-started:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the request never started")
+			}
+			_ = conn.Close()
+			if err := <-result; !errors.Is(err, context.Canceled) {
+				t.Fatalf("after the caller disconnected: %v, want it canceled", err)
+			}
+		})
+	}
+}
+
+// The optional receipt wait runs after the message is stored, so it must not
+// hold up the next send once its caller is gone.
+func TestDisconnectedCallerEndsPostSendWait(t *testing.T) {
+	dir := shortPresenceDelegateStoreDir(t)
+	stored := make(chan struct{})
+	var sends atomic.Int32
+	stop, err := startSendDelegateServerForStore(t.Context(), dir, sendSpacing{}, func(ctx context.Context, _ sendDelegateRequest) (sendDelegateResponse, error) {
+		if sends.Add(1) == 1 {
+			close(stored)
+			// Its message went out, so the context no longer ends with the caller.
+			waitForPostSendRetryReceipts(context.WithoutCancel(ctx), 30*time.Second)
+		}
+		return sendDelegateResponse{OK: true}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	conn := writeSocketRequest(t, dir, "text", time.Minute, false)
+	select {
+	case <-stored:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first send never started")
+	}
+	_ = conn.Close()
+	resp, err := readSocketReply(writeSocketRequest(t, dir, "text", 5*time.Second, false))
+	if err != nil || !resp.OK || sends.Load() != 2 {
+		t.Fatalf("err=%v reply=%+v sends=%d, want the next send to go out", err, resp, sends.Load())
 	}
 }
 

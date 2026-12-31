@@ -15,10 +15,11 @@ import (
 // SendPoll builds a PollCreationMessage and sends it. selectable is the
 // maximum number of options a voter may pick (1 = single-select). The poll
 // can optionally be wrapped in an EphemeralMessage for disappearing chats.
-func (c *Client) SendPoll(ctx context.Context, to types.JID, name string, options []string, selectable int, ephemeral bool) (types.MessageID, error) {
+// It also returns the identity of this account that the poll was sent as.
+func (c *Client) SendPoll(ctx context.Context, to types.JID, name string, options []string, selectable int, ephemeral bool) (types.MessageID, types.JID, error) {
 	cli := c.connectedClient()
 	if cli == nil {
-		return "", fmt.Errorf("not connected")
+		return "", types.EmptyJID, fmt.Errorf("not connected")
 	}
 	var groupInfo *types.GroupInfo
 	if to.Server == types.GroupServer {
@@ -30,9 +31,9 @@ func (c *Client) SendPoll(ctx context.Context, to types.JID, name string, option
 	}
 	resp, err := c.sendTrackedMessage(ctx, cli, to, msg)
 	if err != nil {
-		return "", err
+		return "", types.EmptyJID, err
 	}
-	return resp.ID, nil
+	return resp.ID, resp.Sender.ToNonAD(), nil
 }
 
 func buildPollCreationMessage(name string, optionNames []string, selectableOptionCount int, toAnnouncementGroup bool) *waE2E.Message {
