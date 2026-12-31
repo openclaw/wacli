@@ -4,6 +4,7 @@
 
 - Use less memory when ranking many matching recipients for `--to`, while keeping the same `--pick` order.
 - Skip redundant profile lookups that triggered `429: rate-overlimit` warnings when sending to a known phone/LID pair. Phone registration and device discovery still run. Restart `sync --follow` after updating. Thanks @nicolasbiondic (#713).
+- Chats: warn on stderr when `chats list` leaves out matching chats, including JSON output, and keep `--events` warnings machine-readable.
 
 ## 0.31.0 - 2026-12-23
 

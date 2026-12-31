@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -70,6 +71,9 @@ func newChatsListCmd(flags *rootFlags) *cobra.Command {
 			}
 			defer closeApp(a, lk)
 
+			if limit <= 0 {
+				limit = 50
+			}
 			filter := store.ChatListFilter{
 				Query:    query,
 				Limit:    limit,
@@ -78,11 +82,15 @@ func newChatsListCmd(flags *rootFlags) *cobra.Command {
 				Muted:    boolFilter(muted, noMuted),
 				Unread:   boolFilter(unread, noUnread),
 			}
-			chats, err := a.DB().ListChatsFiltered(filter)
+			chats, truncated, err := listStoredChats(filter, a.DB().ListChatsFiltered, func(rows []store.Chat) []store.Chat {
+				return resolveStoredChats(ctx, a, a.ReadOnlyResolver, rows)
+			})
 			if err != nil {
 				return err
 			}
-			chats = resolveStoredChats(ctx, a, chats)
+			if truncated {
+				warnListTruncated(flags, "chats", len(chats), limit)
+			}
 			if flags.asJSON {
 				return out.WriteJSON(os.Stdout, chats)
 			}
@@ -102,7 +110,7 @@ func newChatsListCmd(flags *rootFlags) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&query, "query", "", "search query")
-	cmd.Flags().IntVar(&limit, "limit", 50, "limit")
+	cmd.Flags().IntVar(&limit, "limit", 50, "maximum chats to return (non-positive values use 50)")
 	cmd.Flags().BoolVar(&archived, "archived", false, "show only archived chats")
 	cmd.Flags().BoolVar(&noArchived, "no-archived", false, "exclude archived chats")
 	cmd.Flags().BoolVar(&pinned, "pinned", false, "show only pinned chats")
@@ -154,14 +162,41 @@ type chatDisplayResolver interface {
 	ResolvePNToLID(context.Context, types.JID) types.JID
 }
 
-func resolveStoredChats(ctx context.Context, a *app.App, chats []store.Chat) []store.Chat {
+// listStoredChats returns the resolved chats within filter.Limit and whether the
+// limit hid another one. A phone-number row and its linked-ID row are one chat, so
+// a row past the limit counts only when it resolves to a chat that is not shown.
+func listStoredChats(filter store.ChatListFilter, list func(store.ChatListFilter) ([]store.Chat, error), resolve func([]store.Chat) []store.Chat) ([]store.Chat, bool, error) {
+	limit := filter.Limit
+	for extra := 1; ; extra *= 2 {
+		if extra <= 0 || extra > math.MaxInt-limit {
+			extra = math.MaxInt - limit
+		}
+		filter.Limit = limit + extra
+		rows, err := list(filter)
+		if err != nil {
+			return nil, false, err
+		}
+		if len(rows) <= limit {
+			return resolve(rows), false, nil
+		}
+		shown := resolve(append([]store.Chat(nil), rows[:limit]...))
+		if len(resolve(append([]store.Chat(nil), rows...))) > len(shown) {
+			return shown, true, nil
+		}
+		if len(rows) < filter.Limit {
+			return shown, false, nil
+		}
+	}
+}
+
+func resolveStoredChats(ctx context.Context, a *app.App, open func() (app.LocalResolver, error), chats []store.Chat) []store.Chat {
 	if len(chats) == 0 || !chatsNeedLIDResolution(chats) {
 		return chats
 	}
 	if _, err := os.Stat(filepath.Join(a.StoreDir(), "session.db")); err != nil {
 		return chats
 	}
-	resolver, err := a.LocalResolver()
+	resolver, err := open()
 	if err != nil {
 		return chats
 	}
@@ -278,7 +313,7 @@ func getChatForDisplay(ctx context.Context, a *app.App, rawJID string) (store.Ch
 }
 
 func resolveStoredChatForDisplay(ctx context.Context, a *app.App, chat store.Chat) store.Chat {
-	return resolveStoredChats(ctx, a, []store.Chat{chat})[0]
+	return resolveStoredChats(ctx, a, a.LocalResolver, []store.Chat{chat})[0]
 }
 
 func mappedChatJIDs(ctx context.Context, a *app.App, rawJID string) []string {
