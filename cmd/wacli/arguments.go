@@ -167,6 +167,11 @@ func validateArguments(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("%s needs a nonblank argument. See %s --help", cmd.CommandPath(), cmd.CommandPath())
 		}
 	}
+	// Without an Args rule Cobra drops extra words, so `messages list JID` reads
+	// every chat and `chats cleanup JID` covers more than that chat.
+	if cmd.Args == nil && cmd.Runnable() && cmd.Name() != "help" && flags.NArg() > 0 {
+		return fmt.Errorf("%s takes no arguments, got %q. See %s --help", cmd.CommandPath(), flags.Arg(0), cmd.CommandPath())
+	}
 	return nil
 }
 
