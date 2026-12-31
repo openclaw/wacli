@@ -79,6 +79,8 @@ type ParsedMessage struct {
 	ParentMsgID      string              `json:",omitempty"`
 	AssociationType  string              `json:",omitempty"`
 	MemberLabel      *waE2E.MemberLabel  `json:"-"`
+	StatusBackground string              `json:"-"` // #AARRGGBB
+	StatusFont       int32               `json:"-"`
 	MentionedJIDs    []string
 	Chat             types.JID
 	ID               string
@@ -523,7 +525,12 @@ func extractPlainText(m *waProto.Message, pm *ParsedMessage) {
 	case m.GetConversation() != "":
 		pm.Text = m.GetConversation()
 	case m.GetExtendedTextMessage() != nil:
-		pm.Text = m.GetExtendedTextMessage().GetText()
+		text := m.GetExtendedTextMessage()
+		pm.Text = text.GetText()
+		if text.BackgroundArgb != nil {
+			pm.StatusBackground = fmt.Sprintf("#%08X", text.GetBackgroundArgb())
+		}
+		pm.StatusFont = int32(text.GetFont())
 	case m.GetRichResponseMessage() != nil:
 		pm.Text = richResponseText(m.GetRichResponseMessage())
 	case m.GetEventMessage() != nil || m.GetEventInviteMessage() != nil:

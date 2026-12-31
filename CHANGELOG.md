@@ -4,6 +4,7 @@
 
 - Use less memory when ranking many matching recipients for `--to`, while keeping the same `--pick` order.
 - Skip redundant profile lookups that triggered `429: rate-overlimit` warnings when sending to a known phone/LID pair. Phone registration and device discovery still run. Restart `sync --follow` after updating. Thanks @nicolasbiondic (#713).
+- Sync: text statuses you receive keep their background color and font in `status_messages`. Thanks @nicolasbiondic (#711).
 
 ## 0.31.0 - 2026-12-23
 

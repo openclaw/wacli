@@ -136,7 +136,8 @@ LIMIT 100;
 Recent WhatsApp status broadcasts:
 
 ```sql
-SELECT msg_id, sender_jid, sender_name, ts, text, media_type, media_caption
+SELECT msg_id, sender_jid, sender_name, ts, text, background_color, font,
+       media_type, media_caption
 FROM status_messages
 ORDER BY ts DESC
 LIMIT 100;
