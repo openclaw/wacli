@@ -50,6 +50,16 @@ func (d *DB) CountChats() (int64, error) {
 	return d.q.CountChats(storeCtx())
 }
 
+// Make ties explicit so an indexed alias lookup and the full list agree.
+const chatListOrder = " ORDER BY pinned DESC, last_message_ts DESC, rowid ASC"
+
+// FirstChatAlias returns the row that supplies the displayed chat's flags.
+func (d *DB) FirstChatAlias(phone, lid string) (string, error) {
+	var jid string
+	err := d.sql.QueryRow("SELECT jid FROM chats WHERE jid IN (?, ?)"+chatListOrder+" LIMIT 1", phone, lid).Scan(&jid)
+	return jid, err
+}
+
 func (d *DB) ListChatsFiltered(f ChatListFilter) ([]Chat, error) {
 	if f.Limit <= 0 {
 		f.Limit = 50
@@ -85,7 +95,7 @@ func (d *DB) ListChatsFiltered(f ChatListFilter) ([]Chat, error) {
 			q += ` AND unread = 0`
 		}
 	}
-	q += ` ORDER BY pinned DESC, last_message_ts DESC LIMIT ?`
+	q += chatListOrder + " LIMIT ?"
 	args = append(args, f.Limit)
 
 	return d.queryChats(q, args...)

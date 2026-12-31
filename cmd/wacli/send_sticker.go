@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -115,12 +114,10 @@ func outboundStickerChat(ctx context.Context, a sendApp, to types.JID) (types.JI
 	phone := canonicalOutboundChat(ctx, a.WA(), to)
 	chat := phone
 	if phone != wire {
-		// The lookup before this send may be the first to map the two. Until
-		// sync merges them, a second chat would hide the first one's state.
-		if _, err := a.DB().GetChat(phone.String()); errors.Is(err, sql.ErrNoRows) {
-			if _, err := a.DB().GetChat(wire.String()); err == nil {
-				chat = wire
-			}
+		// Sync may have learned the mapping after startup. Advance the row
+		// that already supplies the archive flag, even if both rows exist.
+		if first, err := a.DB().FirstChatAlias(phone.String(), wire.String()); err == nil && first == wire.String() {
+			chat = wire
 		}
 	}
 

@@ -72,3 +72,65 @@ func TestSendStickerUsesTheContactNameKeptUnderTheLID(t *testing.T) {
 		t.Fatalf("chats = %+v, err %v", chats, err)
 	}
 }
+
+func TestSendStickerPreservesArchiveWithBothAliases(t *testing.T) {
+	phone := types.NewJID("15550000001", types.DefaultUserServer)
+	lid := types.NewJID("20001", types.HiddenUserServer)
+	for _, tc := range []struct {
+		name          string
+		first, second types.JID
+		pinned, tied  bool
+	}{
+		{"equal timestamps", lid, phone, false, true},
+		{"newer LID", lid, phone, false, false},
+		{"newer phone", phone, lid, false, false},
+		{"older pinned LID", lid, phone, true, false},
+		{"older pinned phone", phone, lid, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, db, _ := newSendFileFixture(t)
+			fake := a.wa.(*fakeSendFileWA)
+			fake.mappedChat = phone
+			now := time.Now()
+			firstTS := now.Add(-time.Hour)
+			if tc.tied {
+				firstTS = now.Add(-2 * time.Hour)
+			}
+			if tc.pinned {
+				firstTS = now.Add(-3 * time.Hour)
+			}
+			if err := db.UpsertChat(tc.first.String(), "dm", "Test Chat", firstTS); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.UpsertChat(tc.second.String(), "dm", "Test Chat", now.Add(-2*time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.SetChatArchived(tc.first.String(), true); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.SetChatPinned(tc.first.String(), tc.pinned); err != nil {
+				t.Fatal(err)
+			}
+			check := func() {
+				t.Helper()
+				rows, err := db.ListChats("", 10)
+				if err != nil {
+					t.Fatal(err)
+				}
+				chats := resolveStoredChatsWith(t.Context(), fake, rows)
+				if len(chats) != 1 || !chats[0].Archived || chats[0].Pinned != tc.pinned {
+					t.Fatalf("displayed chats = %+v", chats)
+				}
+			}
+			check()
+			res, err := sendSticker(t.Context(), a, lid, minimalStickerWebP(t), sendStickerOptions{})
+			if err != nil || res.storeWarning != nil {
+				t.Fatalf("outcome = %+v, err %v", res, err)
+			}
+			check()
+			if _, err := db.GetMessage(tc.first.String(), res.id); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
