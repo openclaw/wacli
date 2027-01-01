@@ -34,6 +34,11 @@ func (d *DB) UpsertChat(jid, kind, name string, lastTS time.Time) error {
 	})
 }
 
+func (d *DB) UpdateExistingChatName(jid, name string) error {
+	_, err := d.sql.Exec("UPDATE chats SET name=? WHERE jid=? AND name IS NOT ?", name, jid, name)
+	return err
+}
+
 func (d *DB) UpsertChatMetadata(jid, kind, name string) error {
 	if strings.TrimSpace(kind) == "" {
 		kind = "unknown"

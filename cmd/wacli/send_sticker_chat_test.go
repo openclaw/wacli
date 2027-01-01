@@ -88,8 +88,11 @@ func TestSendStickerUsesTheContactNameKeptUnderTheLID(t *testing.T) {
 	if err != nil || res.storeWarning != nil {
 		t.Fatalf("outcome = %+v, err %v", res, err)
 	}
+	if err := db.MigrateLIDToPN(lid.String(), phone.String()); err != nil {
+		t.Fatal(err)
+	}
 	chats, err := db.ListChats("Ana", 10)
-	if err != nil || len(chats) != 1 || chats[0].JID != lid.String() {
+	if err != nil || len(chats) != 1 || chats[0].JID != phone.String() {
 		t.Fatalf("chats = %+v, err %v", chats, err)
 	}
 }
