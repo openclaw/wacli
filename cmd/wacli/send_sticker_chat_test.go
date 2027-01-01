@@ -218,8 +218,13 @@ func TestSendStickerDoesNotRewriteArchiveAction(t *testing.T) {
 func TestStickerListReflectsLaterPhoneSettings(t *testing.T) {
 	phone := types.NewJID("15550000001", types.DefaultUserServer)
 	lid := types.NewJID("20001", types.HiddenUserServer)
-	a, db, path := newSendFileFixture(t)
-	dir := filepath.Dir(path)
+	dir := t.TempDir()
+	db, err := store.Open(filepath.Join(dir, "wacli.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	a := &fakeSendFileApp{db: db, wa: &fakeSendFileWA{sentID: "S"}}
 	writeTestSessionLIDMap(t, filepath.Join(dir, "session.db"), lid.User, phone.User)
 	a.wa.(*fakeSendFileWA).mappedChat = phone
 	now := time.Now()
