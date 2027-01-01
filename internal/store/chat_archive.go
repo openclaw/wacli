@@ -274,10 +274,12 @@ func reconcileChatArchive(tx *sql.Tx, jid string) error {
 	return err
 }
 
+const mergedArchiveValue = `CASE WHEN src.archive_action_ms > dst.archive_action_ms THEN src.archived
+   WHEN dst.archive_action_ms=0 THEN MAX(src.archived,dst.archived) ELSE dst.archived END`
+
 func migrateLIDChatArchive(tx *sql.Tx, lid, phone string) error {
 	if _, err := tx.Exec(`UPDATE chats AS dst SET
- archived=CASE WHEN src.archive_action_ms > dst.archive_action_ms THEN src.archived
-   WHEN dst.archive_action_ms=0 THEN MAX(src.archived,dst.archived) ELSE dst.archived END,
+ archived=`+mergedArchiveValue+`,
  archive_action_ms=MAX(src.archive_action_ms,dst.archive_action_ms),
  archive_snapshot_ms=CASE WHEN MAX(src.archive_action_ms,dst.archive_action_ms)=0
    THEN MAX(src.archive_snapshot_ms,dst.archive_snapshot_ms) ELSE 0 END,

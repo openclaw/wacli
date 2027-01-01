@@ -11,12 +11,15 @@ import (
 )
 
 type ChatListFilter struct {
-	Query    string
-	Limit    int
-	Archived *bool
-	Pinned   *bool
-	Muted    *bool
-	Unread   *bool
+	// LinkedPhones maps stored linked IDs to verified phone JIDs.
+	LinkedPhones map[string]string
+	ExactJID     string
+	Query        string
+	Limit        int
+	Archived     *bool
+	Pinned       *bool
+	Muted        *bool
+	Unread       *bool
 }
 
 func (d *DB) UpsertChat(jid, kind, name string, lastTS time.Time) error {
@@ -50,33 +53,80 @@ func (d *DB) CountChats() (int64, error) {
 	return d.q.CountChats(storeCtx())
 }
 
-// Make ties explicit so an indexed alias lookup and the full list agree.
-const chatListOrder = " ORDER BY pinned DESC, last_message_ts DESC, rowid ASC"
-
-// UpsertLinkedChat keeps the delivery JID usable for exact message reads.
-// Advancing that row can put it first in the merged list. Take archive and
-// mute state from the current first row in the same statement. Pins already
-// sort first and unread counts are summed, so neither should be duplicated.
-func (d *DB) UpsertLinkedChat(lid, phone, name string, ts time.Time) error {
-	_, err := d.sql.Exec(`
- WITH current AS MATERIALIZED (
- SELECT archived, muted_until FROM chats WHERE jid IN (?1,?2)`+chatListOrder+` LIMIT 1
- )
- INSERT INTO chats(jid, kind, name, last_message_ts, archived, muted_until)
- VALUES(?1,'dm',?3,?4,COALESCE((SELECT archived FROM current),0),COALESCE((SELECT muted_until FROM current),0))
- ON CONFLICT(jid) DO UPDATE SET
- kind=excluded.kind, name=excluded.name,
- last_message_ts=max(COALESCE(chats.last_message_ts,0),excluded.last_message_ts),
- archived=excluded.archived, muted_until=excluded.muted_until`, lid, phone, name, unix(ts))
-	return err
+// LinkedChatUsers limits session lookups to linked IDs present in the chat index.
+func (d *DB) LinkedChatUsers() ([]string, error) {
+	rows, err := d.sql.Query("SELECT substr(jid,1,length(jid)-4) FROM chats WHERE jid GLOB '*@lid'")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var users []string
+	for rows.Next() {
+		var user string
+		if err := rows.Scan(&user); err != nil {
+			return nil, err
+		}
+		users = append(users, user)
+	}
+	return users, rows.Err()
 }
+
+// Project the archive result of migrateLIDChatArchive without rewriting either
+// row. App-state mute changes go to the phone row. A lone LID retains its own
+// settings. Apply the projection before filtering and limiting search results.
+const linkedChatState = `
+WITH pairs AS (
+ SELECT src.jid AS lid, dst.jid AS phone, dst.muted_until,
+   ` + mergedArchiveValue + ` AS archived,
+   MAX(src.archive_action_ms,dst.archive_action_ms) AS action_ms,
+   MAX(src.archive_snapshot_ms,dst.archive_snapshot_ms) AS snapshot_ms,
+   MAX(src.archive_cleared_ms,dst.archive_cleared_ms) AS cleared_ms,
+   MAX(src.archive_incoming_ms,dst.archive_incoming_ms) AS incoming_ms,
+   MAX(src.archive_setting_min_ms,dst.archive_setting_min_ms) AS setting_min_ms
+ FROM json_each(?) AS mapping
+ JOIN chats AS src ON src.jid=mapping.key
+ JOIN chats AS dst ON dst.jid=mapping.value
+), effective AS (
+ SELECT *, CASE WHEN action_ms>0 THEN action_ms ELSE snapshot_ms END AS boundary_ms FROM pairs
+), flags AS (
+ SELECT lid,phone,muted_until,
+ CASE WHEN action_ms>0 AND cleared_ms>action_ms THEN 0
+      WHEN boundary_ms>0 AND incoming_ms>boundary_ms AND EXISTS(
+        SELECT 1 FROM chat_archive_setting WHERE id=1 AND enabled=1
+        AND timestamp_ms>=setting_min_ms AND incoming_ms>timestamp_ms) THEN 0
+      ELSE archived END AS archived
+ FROM effective
+), settings AS (
+ SELECT lid AS jid,archived,muted_until FROM flags
+ UNION ALL SELECT phone,archived,muted_until FROM flags
+), displayed AS (
+ SELECT c.jid,c.kind,c.name,c.last_message_ts,c.pinned,c.unread,c.unread_count,
+   COALESCE(s.archived,c.archived) AS archived,COALESCE(s.muted_until,c.muted_until) AS muted_until
+ FROM chats c LEFT JOIN settings s ON c.jid=s.jid
+)
+`
 
 func (d *DB) ListChatsFiltered(f ChatListFilter) ([]Chat, error) {
 	if f.Limit <= 0 {
 		f.Limit = 50
 	}
-	q := `SELECT jid, kind, COALESCE(name,''), COALESCE(last_message_ts,0), COALESCE(archived,0), COALESCE(pinned,0), COALESCE(muted_until,0), COALESCE(unread,0), COALESCE(unread_count,0) FROM chats WHERE 1=1`
+	source := "chats"
+	q := `SELECT jid, kind, COALESCE(name,''), COALESCE(last_message_ts,0), COALESCE(archived,0), COALESCE(pinned,0), COALESCE(muted_until,0), COALESCE(unread,0), COALESCE(unread_count,0)`
 	var args []any
+	if len(f.LinkedPhones) > 0 {
+		encoded, err := json.Marshal(f.LinkedPhones)
+		if err != nil {
+			return nil, err
+		}
+		q = linkedChatState + q
+		source = "displayed"
+		args = append(args, string(encoded))
+	}
+	q += " FROM " + source + " WHERE 1=1"
+	if f.ExactJID != "" {
+		q += " AND jid=?"
+		args = append(args, f.ExactJID)
+	}
 	if strings.TrimSpace(f.Query) != "" {
 		q += ` AND (LOWER(name) LIKE LOWER(?) ESCAPE '\' OR LOWER(jid) LIKE LOWER(?) ESCAPE '\')`
 		needle := likeContains(f.Query)
@@ -106,7 +156,7 @@ func (d *DB) ListChatsFiltered(f ChatListFilter) ([]Chat, error) {
 			q += ` AND unread = 0`
 		}
 	}
-	q += chatListOrder + " LIMIT ?"
+	q += ` ORDER BY pinned DESC, last_message_ts DESC LIMIT ?`
 	args = append(args, f.Limit)
 
 	return d.queryChats(q, args...)

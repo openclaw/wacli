@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -136,4 +137,38 @@ func chatNameFallback(chat types.JID, pushName string) string {
 		return name
 	}
 	return chat.String()
+}
+
+// LinkedChatPhones reads the relevant identity pairs in one session query.
+// As with ResolveLIDToPN, a missing session or map leaves chats unmapped.
+func (a *App) LinkedChatPhones(ctx context.Context) (map[string]string, error) {
+	users, err := a.DB().LinkedChatUsers()
+	if err != nil || len(users) == 0 {
+		return nil, err
+	}
+	r, err := a.readOnlySession()
+	if err != nil {
+		return nil, nil
+	}
+	encoded, err := json.Marshal(users)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT lid,pn FROM whatsmeow_lid_map
+ WHERE lid IN (SELECT value FROM json_each(?))`, string(encoded))
+	if err != nil {
+		return nil, ctx.Err()
+	}
+	defer rows.Close()
+	phones := make(map[string]string)
+	for rows.Next() {
+		var lid, pn string
+		if err := rows.Scan(&lid, &pn); err != nil {
+			return nil, err
+		}
+		if lid != "" && pn != "" {
+			phones[types.NewJID(lid, types.HiddenUserServer).String()] = types.NewJID(pn, types.DefaultUserServer).String()
+		}
+	}
+	return phones, rows.Err()
 }

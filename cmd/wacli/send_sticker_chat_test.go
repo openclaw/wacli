@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,11 +54,15 @@ func TestSendStickerKeepsArchiveAndDeliveryKey(t *testing.T) {
 			if _, err := db.GetMediaDownloadInfo(lid.String(), res.id); err != nil {
 				t.Fatal(err)
 			}
-			rows, err := db.ListChats(lid.String(), 1)
+			var phones map[string]string
+			if !tc.mapped.IsEmpty() {
+				phones = map[string]string{lid.String(): phone.String()}
+			}
+			rows, err := db.ListChatsFiltered(store.ChatListFilter{Query: lid.String(), Limit: 1, LinkedPhones: phones})
 			if err != nil || len(rows) != 1 || !rows[0].Archived || rows[0].MutedUntil != -1 || rows[0].Name != "Test Chat" {
 				t.Fatalf("delivery chat = %+v, err %v", rows, err)
 			}
-			rows, err = db.ListChats("", 10)
+			rows, err = db.ListChatsFiltered(store.ChatListFilter{LinkedPhones: phones})
 			chats := resolveStoredChatsWith(t.Context(), fake, rows)
 			if err != nil || len(chats) != 1 || chats[0].Name != "Test Chat" || !chats[0].Archived {
 				t.Fatalf("chats = %+v, err %v", chats, err)
@@ -74,6 +80,9 @@ func TestSendStickerUsesTheContactNameKeptUnderTheLID(t *testing.T) {
 	fake.mappedChat = phone
 	fake.unnamed = true
 	fake.lidName = "Ana"
+	if err := db.UpsertChat(phone.String(), "dm", "Old Name", time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 
 	res, err := sendSticker(context.Background(), a, lid, minimalStickerWebP(t), sendStickerOptions{})
 	if err != nil || res.storeWarning != nil {
@@ -125,7 +134,7 @@ func TestSendStickerPreservesArchiveWithBothAliases(t *testing.T) {
 			}
 			check := func() {
 				t.Helper()
-				rows, err := db.ListChats("", 10)
+				rows, err := db.ListChatsFiltered(store.ChatListFilter{LinkedPhones: map[string]string{lid.String(): phone.String()}})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -170,4 +179,79 @@ func TestSendStickerKeepsReplyContextOnDeliveryChat(t *testing.T) {
 	if err != nil || len(msgs) != 2 || msgs[0].MsgID != "Q" || msgs[1].QuotedMsgID != "Q" {
 		t.Fatalf("context = %+v, err %v", msgs, err)
 	}
+}
+
+func TestSendStickerDoesNotRewriteArchiveAction(t *testing.T) {
+	phone := types.NewJID("15550000001", types.DefaultUserServer)
+	lid := types.NewJID("20001", types.HiddenUserServer)
+	a, db, _ := newSendFileFixture(t)
+	a.wa.(*fakeSendFileWA).mappedChat = phone
+	now := time.Now()
+	for i, jid := range []types.JID{lid, phone} {
+		if err := db.UpsertChat(jid.String(), "dm", "Test Chat", now.Add(time.Duration(i-2)*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.ApplyChatArchive(phone.String(), true, now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ApplyChatArchive(lid.String(), false, now); err != nil {
+		t.Fatal(err)
+	}
+	res, err := sendSticker(t.Context(), a, lid, minimalStickerWebP(t), sendStickerOptions{})
+	if err != nil || res.storeWarning != nil {
+		t.Fatalf("outcome = %+v, err %v", res, err)
+	}
+	yes := true
+	rows, err := db.ListChatsFiltered(store.ChatListFilter{LinkedPhones: map[string]string{lid.String(): phone.String()}, Archived: &yes})
+	if err != nil || len(rows) != 0 {
+		t.Errorf("archived rows = %+v, err %v", rows, err)
+	}
+	if err := db.MigrateLIDToPN(lid.String(), phone.String()); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := db.GetChat(phone.String()); err != nil || c.Archived {
+		t.Fatalf("merged chat = %+v, err %v", c, err)
+	}
+}
+
+func TestStickerListReflectsLaterPhoneSettings(t *testing.T) {
+	phone := types.NewJID("15550000001", types.DefaultUserServer)
+	lid := types.NewJID("20001", types.HiddenUserServer)
+	a, db, path := newSendFileFixture(t)
+	dir := filepath.Dir(path)
+	writeTestSessionLIDMap(t, filepath.Join(dir, "session.db"), lid.User, phone.User)
+	a.wa.(*fakeSendFileWA).mappedChat = phone
+	now := time.Now()
+	if err := db.UpsertChat(phone.String(), "dm", "Test Chat", now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ApplyChatArchive(phone.String(), true, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetChatMutedUntil(phone.String(), -1); err != nil {
+		t.Fatal(err)
+	}
+	res, err := sendSticker(t.Context(), a, lid, minimalStickerWebP(t), sendStickerOptions{})
+	if err != nil || res.storeWarning != nil {
+		t.Fatalf("outcome = %+v, err %v", res, err)
+	}
+	check := func(want bool, flags ...string) {
+		t.Helper()
+		args := []string{"--store", dir, "--read-only", "--json", "chats", "list", "--query", lid.String(), "--limit", "1"}
+		out, stderr, err := runPresenceDelegateHelper(t, append(args, flags...))
+		if err != nil || strings.Contains(out, phone.String()) != want {
+			t.Fatalf("flags %v: %s %s %v", flags, out, stderr, err)
+		}
+	}
+	check(true, "--archived", "--muted")
+	if err := db.ApplyChatArchive(phone.String(), false, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetChatMutedUntil(phone.String(), 0); err != nil {
+		t.Fatal(err)
+	}
+	check(true, "--no-archived", "--no-muted")
+	check(false, "--archived")
+	check(false, "--muted")
 }

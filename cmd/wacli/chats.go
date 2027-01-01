@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -70,13 +69,18 @@ func newChatsListCmd(flags *rootFlags) *cobra.Command {
 			}
 			defer closeApp(a, lk)
 
+			phones, err := a.LinkedChatPhones(ctx)
+			if err != nil {
+				return err
+			}
 			filter := store.ChatListFilter{
-				Query:    query,
-				Limit:    limit,
-				Archived: boolFilter(archived, noArchived),
-				Pinned:   boolFilter(pinned, noPinned),
-				Muted:    boolFilter(muted, noMuted),
-				Unread:   boolFilter(unread, noUnread),
+				LinkedPhones: phones,
+				Query:        query,
+				Limit:        limit,
+				Archived:     boolFilter(archived, noArchived),
+				Pinned:       boolFilter(pinned, noPinned),
+				Muted:        boolFilter(muted, noMuted),
+				Unread:       boolFilter(unread, noUnread),
 			}
 			chats, err := a.DB().ListChatsFiltered(filter)
 			if err != nil {
@@ -253,25 +257,22 @@ func chatNameRank(name, jid string) int {
 }
 
 func getChatForDisplay(ctx context.Context, a *app.App, rawJID string) (store.Chat, error) {
-	chat, err := a.DB().GetChat(rawJID)
-	if err == nil {
-		return resolveStoredChatForDisplay(ctx, a, chat), nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return store.Chat{}, err
-	}
-
-	chatJIDs := mappedChatJIDs(ctx, a, rawJID)
-	for _, chatJID := range chatJIDs {
-		if chatJID == rawJID {
-			continue
+	keys := mappedChatJIDs(ctx, a, rawJID)
+	var phones map[string]string
+	if len(keys) == 2 {
+		lid, pn := keys[0], keys[1]
+		if strings.HasSuffix(pn, "@lid") {
+			lid, pn = pn, lid
 		}
-		chat, err = a.DB().GetChat(chatJID)
-		if err == nil {
-			return resolveStoredChatForDisplay(ctx, a, chat), nil
-		}
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		phones = map[string]string{lid: pn}
+	}
+	for _, jid := range keys {
+		rows, err := a.DB().ListChatsFiltered(store.ChatListFilter{ExactJID: jid, LinkedPhones: phones, Limit: 1})
+		if err != nil {
 			return store.Chat{}, err
+		}
+		if len(rows) > 0 {
+			return resolveStoredChatForDisplay(ctx, a, rows[0]), nil
 		}
 	}
 	return store.Chat{}, sql.ErrNoRows

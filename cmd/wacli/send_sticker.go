@@ -73,12 +73,7 @@ func sendSticker(ctx context.Context, a sendApp, to types.JID, filePath string, 
 	phone := canonicalOutboundChat(ctx, a.WA(), to)
 	chatName := outboundStickerName(ctx, a, to, phone)
 	var storeErr error
-	if to.Server == types.HiddenUserServer && phone.Server == types.DefaultUserServer {
-		err = a.DB().UpsertLinkedChat(to.String(), phone.String(), chatName, now)
-	} else {
-		err = a.DB().UpsertChat(to.String(), chatKindFromJID(to), chatName, now)
-	}
-	if err != nil {
+	if err := a.DB().UpsertChat(to.String(), chatKindFromJID(to), chatName, now); err != nil {
 		storeErr = fmt.Errorf("chat update: %w", err)
 	}
 	if err := a.DB().UpsertMessage(store.UpsertMessageParams{
@@ -118,16 +113,16 @@ func outboundStickerName(ctx context.Context, a sendApp, wire, phone types.JID) 
 	if name := strings.TrimSpace(a.WA().ResolveChatName(ctx, phone, "")); name != "" && name != phone.String() && name != wire.String() {
 		return name
 	}
+	if phone != wire {
+		if name := strings.TrimSpace(a.WA().ResolveChatName(ctx, wire, "")); name != "" && name != wire.String() && name != phone.String() {
+			return name
+		}
+	}
 	for _, key := range jidStrings([]types.JID{wire, phone}) {
 		if stored, err := a.DB().GetChat(key); err == nil {
 			if name := strings.TrimSpace(stored.Name); name != "" && name != wire.String() && name != phone.String() {
 				return name
 			}
-		}
-	}
-	if phone != wire {
-		if name := strings.TrimSpace(a.WA().ResolveChatName(ctx, wire, "")); name != "" {
-			return name
 		}
 	}
 	return wire.String()
