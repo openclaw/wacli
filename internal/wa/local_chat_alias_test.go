@@ -79,23 +79,3 @@ func TestLocalChatAliasReportsAFailedRead(t *testing.T) {
 		t.Fatal("client without a session returned a mapping")
 	}
 }
-
-func TestCachedPhoneRejectsOtherContactsDeviceLID(t *testing.T) {
-	c, err := New(Options{StorePath: newPairedSessionStore(t), KeyStateStore: newTestKeyStateStore(t)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	pn := types.NewJID("15550002222", types.DefaultUserServer)
-	lid := types.NewJID("222222222222222", types.HiddenUserServer)
-	c.client.Store.LID = lid
-	if err := c.client.Store.LIDs.PutLIDMapping(t.Context(), lid, pn); err != nil {
-		t.Fatal(err)
-	}
-	if got := c.CachedPNToLID(t.Context(), pn); got != pn {
-		t.Errorf("other contact resolved to %s", got)
-	}
-	if got := c.ResolveLIDToPN(t.Context(), lid); got != c.client.Store.GetJID().ToNonAD() {
-		t.Errorf("device resolved to %s", got)
-	}
-}

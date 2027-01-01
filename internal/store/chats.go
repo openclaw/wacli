@@ -85,37 +85,32 @@ func (d *DB) linkedChatState() (string, error) {
 		return "", err
 	}
 	fields := mergedArchiveFields(snapshot)
-	// Incoming messages clear the archive but leave its unpin in force. Read the latest action owner’s
-	// pin, including any later pin, instead of unpinning every archived row.
-	pin := `CASE WHEN dst.archive_action_ms>0 AND dst.archive_action_ms>=src.archive_action_ms THEN dst.pinned
- WHEN src.archive_action_ms>dst.archive_action_ms THEN src.pinned END`
 	if !snapshot {
 		actions, err := d.tableHasColumn("chats", "archive_action_ms")
 		if err != nil {
 			return "", err
 		}
 		if !actions {
-			pin = "NULL"
 			fields = "MAX(src.archived,dst.archived) AS archived"
 			archived = "archived"
 		}
 	}
+	// Only the archive decision is shared. Pins and mutes stay per row: the
+	// store cannot order independent values recorded under the two addresses.
 	return `WITH pairs AS (
- SELECT src.jid AS lid,dst.jid AS phone,dst.muted_until,` + pin + ` AS owner_pin,` + fields + `
+ SELECT src.jid AS lid,dst.jid AS phone,` + fields + `
  FROM json_each(?) AS mapping
  JOIN chats AS src ON src.jid=mapping.key
  JOIN chats AS dst ON dst.jid=mapping.value
 ), flags AS (
- SELECT lid,phone,owner_pin,muted_until,` + archived + ` AS archived FROM pairs
+ SELECT lid,phone,` + archived + ` AS archived FROM pairs
 ), settings AS (
- -- A zero or expired phone deadline cannot date an independent linked mute.
- SELECT lid AS jid,phone,owner_pin,archived,
- CASE WHEN muted_until=-1 OR muted_until>? THEN muted_until END AS muted_until FROM flags
- UNION ALL SELECT phone,phone,owner_pin,archived,muted_until FROM flags
+ SELECT lid AS jid,phone,archived FROM flags
+ UNION ALL SELECT phone,phone,archived FROM flags
 ), displayed AS (
- SELECT c.jid,c.kind,c.name,c.last_message_ts,COALESCE(s.owner_pin,c.pinned) AS pinned,c.unread,c.unread_count,
+ SELECT c.jid,c.kind,c.name,c.last_message_ts,c.pinned,c.unread,c.unread_count,
    COALESCE(s.phone,c.jid) AS conversation,
-   COALESCE(s.archived,c.archived) AS archived,COALESCE(s.muted_until,c.muted_until) AS muted_until
+   COALESCE(s.archived,c.archived) AS archived,c.muted_until
  FROM chats c LEFT JOIN settings s ON c.jid=s.jid
 )`, nil
 }
@@ -140,7 +135,7 @@ func (d *DB) ListChatsFiltered(f ChatListFilter) ([]Chat, error) {
 		}
 		q = state + ", matches AS (SELECT *"
 		source = "displayed"
-		args = append(args, string(encoded), now)
+		args = append(args, string(encoded))
 	}
 	q += " FROM " + source + " WHERE 1=1"
 	if f.ExactJID != "" {
@@ -230,29 +225,12 @@ func (d *DB) SetChatArchived(jid string, archived bool) error {
 	return d.q.SetChatArchived(storeCtx(), storedb.SetChatArchivedParams{Jid: jid, Archived: boolToInt64(archived)})
 }
 
-// SetLinkedChatPinned applies an ordered pin to both existing aliases, even
-// if the latest archive action was recorded before the mapping was known.
-func (d *DB) SetLinkedChatPinned(phone, lid string, pinned bool) error {
-	_, err := d.sql.Exec(`INSERT INTO chats(jid,kind,pinned)
- SELECT ?1,'unknown',?3 UNION ALL SELECT jid,kind,?3 FROM chats WHERE jid=?2
- ON CONFLICT(jid) DO UPDATE SET pinned=excluded.pinned`, phone, lid, pinned)
-	return err
-}
-
 func (d *DB) SetChatPinned(jid string, pinned bool) error {
 	return d.q.SetChatPinned(storeCtx(), storedb.SetChatPinnedParams{Jid: jid, Pinned: boolToInt64(pinned)})
 }
 
 func (d *DB) SetChatMutedUntil(jid string, mutedUntil int64) error {
 	return d.q.SetChatMutedUntil(storeCtx(), storedb.SetChatMutedUntilParams{Jid: jid, MutedUntil: mutedUntil})
-}
-
-// UnmuteLinkedChat clears a known linked mute without creating a second row.
-func (d *DB) UnmuteLinkedChat(phone, lid string) error {
-	_, err := d.sql.Exec(`INSERT INTO chats(jid,kind,muted_until)
- SELECT ?1,'unknown',0 UNION ALL SELECT jid,kind,0 FROM chats WHERE jid=?2
- ON CONFLICT(jid) DO UPDATE SET muted_until=0`, phone, lid)
-	return err
 }
 
 func (d *DB) SetChatUnread(jid string, unread bool) error {

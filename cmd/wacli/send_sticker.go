@@ -121,18 +121,28 @@ func outboundStickerName(ctx context.Context, a sendApp, wire, phone types.JID) 
 		return a.WA().ResolveChatName(ctx, wire, ""), false
 	}
 	masked := ""
+	var contacts []types.ContactInfo
 	for _, jid := range []types.JID{phone, wire} {
 		if info, err := a.WA().GetContact(ctx, jid.ToNonAD()); err == nil && info.Found {
 			if masked == "" {
 				masked = strings.TrimSpace(info.RedactedPhone)
 			}
 			info.RedactedPhone = ""
-			if name := wa.BestContactName(info); name != "" && name != phone.String() && name != wire.String() {
-				return name, true
-			}
+			contacts = append(contacts, info)
 		}
 		if phone == wire {
 			break
+		}
+	}
+	// A saved name under either address beats a profile name under the other.
+	for _, profile := range []bool{false, true} {
+		for _, info := range contacts {
+			if !profile {
+				info.PushName = ""
+			}
+			if name := wa.BestContactName(info); name != "" && name != phone.String() && name != wire.String() {
+				return name, true
+			}
 		}
 	}
 	for _, key := range jidStrings([]types.JID{wire, phone}) {

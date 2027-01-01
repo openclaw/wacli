@@ -249,14 +249,12 @@ func (d *DB) LIDMigrationPurgedMedia(lidJID, pnJID string) ([]MessageLocalMedia,
 
 func migrateLIDChatToPN(tx *sql.Tx, lidJID, pnJID string) error {
 	if _, err := tx.Exec(`
-		-- Carry a lone linked mute into a new row. On conflict, a phone
-		-- zero can represent an explicit unmute from an older client.
-		INSERT INTO chats(jid, kind, name, last_message_ts, muted_until)
+		INSERT INTO chats(jid, kind, name, last_message_ts)
 		SELECT
 			?,
 			CASE WHEN kind = '' OR kind = 'unknown' THEN 'dm' ELSE kind END,
 			name,
-			last_message_ts, muted_until
+			last_message_ts
 		FROM chats
 		WHERE jid = ?
 		ON CONFLICT(jid) DO UPDATE SET

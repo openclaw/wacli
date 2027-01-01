@@ -34,9 +34,6 @@ func TestSendStickerKeepsArchiveAndDeliveryKey(t *testing.T) {
 			if err := db.UpsertChat(tc.stored.String(), "dm", "Test Chat", time.Now().Add(-time.Hour)); err != nil {
 				t.Fatal(err)
 			}
-			if err := db.SetChatMutedUntil(tc.stored.String(), -1); err != nil {
-				t.Fatal(err)
-			}
 			if err := db.SetChatArchived(tc.stored.String(), true); err != nil {
 				t.Fatal(err)
 			}
@@ -59,7 +56,7 @@ func TestSendStickerKeepsArchiveAndDeliveryKey(t *testing.T) {
 				phones = map[string]string{lid.String(): phone.String()}
 			}
 			rows, err := db.ListChatsFiltered(store.ChatListFilter{Query: lid.String(), Limit: 1, LinkedPhones: phones})
-			if err != nil || len(rows) != 1 || !rows[0].Archived || rows[0].MutedUntil != -1 || rows[0].Name != "Test Chat" {
+			if err != nil || len(rows) != 1 || !rows[0].Archived || rows[0].Name != "Test Chat" {
 				t.Fatalf("delivery chat = %+v, err %v", rows, err)
 			}
 			rows, err = db.ListChatsFiltered(store.ChatListFilter{LinkedPhones: phones})
@@ -95,6 +92,26 @@ func TestSendStickerUsesTheContactNameKeptUnderTheLID(t *testing.T) {
 	chats, err := db.ListChats("Ana", 10)
 	if err != nil || len(chats) != 1 || chats[0].JID != phone.String() {
 		t.Fatalf("chats = %+v, err %v", chats, err)
+	}
+}
+
+func TestSendStickerPrefersSavedNameOverProfileName(t *testing.T) {
+	phone := types.NewJID("15550000001", types.DefaultUserServer)
+	lid := types.NewJID("20001", types.HiddenUserServer)
+	a, db, _ := newSendFileFixture(t)
+	fake := a.wa.(*fakeSendFileWA)
+	fake.mappedChat, fake.lidName, fake.phonePush = phone, "Ana Saved", "profile"
+	if err := db.UpsertChat(phone.String(), "dm", "Old Name", time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	res, err := sendSticker(context.Background(), a, lid, minimalStickerWebP(t), sendStickerOptions{})
+	if err != nil || res.storeWarning != nil {
+		t.Fatalf("outcome = %+v, err %v", res, err)
+	}
+	for _, jid := range []types.JID{phone, lid} {
+		if c, err := db.GetChat(jid.String()); err != nil || c.Name != "Ana Saved" {
+			t.Fatalf("%s = %+v, err %v", jid, c, err)
+		}
 	}
 }
 
@@ -219,7 +236,7 @@ func TestSendStickerDoesNotRewriteArchiveAction(t *testing.T) {
 	}
 }
 
-func TestStickerListReflectsLaterPhoneSettings(t *testing.T) {
+func TestStickerListReflectsLaterPhoneArchive(t *testing.T) {
 	phone := types.NewJID("15550000001", types.DefaultUserServer)
 	lid := types.NewJID("20001", types.HiddenUserServer)
 	dir := t.TempDir()
@@ -238,9 +255,6 @@ func TestStickerListReflectsLaterPhoneSettings(t *testing.T) {
 	if err := db.ApplyChatArchive(phone.String(), true, now); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.SetChatMutedUntil(phone.String(), -1); err != nil {
-		t.Fatal(err)
-	}
 	res, err := sendSticker(t.Context(), a, lid, minimalStickerWebP(t), sendStickerOptions{})
 	if err != nil || res.storeWarning != nil {
 		t.Fatalf("outcome = %+v, err %v", res, err)
@@ -253,16 +267,12 @@ func TestStickerListReflectsLaterPhoneSettings(t *testing.T) {
 			t.Fatalf("flags %v: %s %s %v", flags, out, stderr, err)
 		}
 	}
-	check(true, "--archived", "--muted")
+	check(true, "--archived")
 	if err := db.ApplyChatArchive(phone.String(), false, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.SetChatMutedUntil(phone.String(), 0); err != nil {
-		t.Fatal(err)
-	}
-	check(true, "--no-archived", "--no-muted")
+	check(true, "--no-archived")
 	check(false, "--archived")
-	check(false, "--muted")
 }
 
 func TestSendStickerRetainsNumericGroupName(t *testing.T) {
