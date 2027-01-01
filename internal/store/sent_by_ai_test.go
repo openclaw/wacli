@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -54,7 +55,7 @@ func TestSentByAIOnUpgradedStore(t *testing.T) {
 	}
 	defer db.Close()
 	upgraded := trigger(db)
-	if got := strings.Replace(upgraded, "old.sent_by_ai IS NOT new.sent_by_ai OR ", "", 1); got == upgraded || got != older {
+	if got := strings.Replace(upgraded, "(old.sent_by_ai IS NOT new.sent_by_ai AND new.payload_purged_at IS NULL) OR ", "", 1); got == upgraded || got != older {
 		t.Fatalf("the upgrade changed more than sent_by_ai in the trigger:\n%s\nolder store:\n%s", upgraded, older)
 	}
 	journal := func(id string) (n int) {
@@ -104,10 +105,123 @@ func TestSentByAIOnUpgradedStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect(db, pn, "both", "")
+	storedMarkIsNull(t, db, pn, "both")
 	if _, err := db.sql.Exec(`UPDATE messages SET payload_purged_at=1 WHERE msg_id='old'`); err != nil {
 		t.Fatal(err)
 	}
 	expect(db, pn, "old", "")
+	storedMarkIsNull(t, db, pn, "old")
+}
+
+func storedMarkIsNull(t *testing.T, db *DB, chat, id string) {
+	t.Helper()
+	var mark sql.NullString
+	if err := db.sql.QueryRow(`SELECT sent_by_ai FROM messages WHERE chat_jid=? AND msg_id=?`, chat, id).Scan(&mark); err != nil || mark.Valid {
+		t.Fatalf("%s: stored sent_by_ai=%q err=%v, want NULL", id, mark.String, err)
+	}
+}
+
+func TestSentByAIWithOlderWriter(t *testing.T) {
+	const lid, pn, other = "100000000000042@lid", "15550000042@s.whatsapp.net", "15550000099@s.whatsapp.net"
+	db := openTestDB(t)
+	at := time.Unix(1700000000, 0)
+	for _, chat := range []string{lid, pn, other} {
+		if err := db.UpsertChat(chat, "dm", "Shop", at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put := func(chat, id, mark string) {
+		t.Helper()
+		if err := db.UpsertMessage(UpsertMessageParams{ChatJID: chat, MsgID: id, SenderJID: chat, Timestamp: at, Text: "hello", SentByAI: mark}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mark := func(chat, id string) (m sql.NullString) {
+		t.Helper()
+		if err := db.sql.QueryRow(`SELECT sent_by_ai FROM messages WHERE chat_jid=? AND msg_id=?`, chat, id).Scan(&m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	journal := func() (n int) {
+		t.Helper()
+		if err := db.sql.QueryRow(`SELECT count(*) FROM message_changes`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.sql.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	oldPurge := strings.Replace(clearMessagePayloadSQL, "sent_by_ai = NULL,", "", 1) + `,
+		group_author_lid = NULL, payload_purged_at = COALESCE(payload_purged_at, ?) WHERE chat_jid = ? AND msg_id = ?`
+	purge := func(id string) int {
+		t.Helper()
+		if err := db.MarkMessageRevoked(pn, id); err != nil {
+			t.Fatal(err)
+		}
+		before := journal()
+		exec(`INSERT INTO message_payload_purges(chat_jid,msg_id,purged_at,deleted_at,deletion_reason)
+			SELECT chat_jid,msg_id,?,deleted_at,deletion_reason FROM messages WHERE chat_jid=? AND msg_id=?`, at.Unix(), pn, id)
+		exec(oldPurge, at.Unix(), pn, id)
+		return journal() - before
+	}
+	put(pn, "purged", "meta")
+	put(pn, "purged-control", "")
+	if marked, control := purge("purged"), purge("purged-control"); marked != control {
+		t.Errorf("older purge of a marked message changed the journal by %d, unmarked by %d", marked, control)
+	}
+	if m := mark(pn, "purged"); m.Valid {
+		t.Errorf("older purge kept sent_by_ai=%q", m.String)
+	}
+
+	put(pn, "both", "")
+	put(lid, "lid-only", "meta")
+	put(lid, "both", "third_party")
+	put(other, "lid-only", "")
+	put(other, "deleted", "")
+	put(lid, "deleted", "meta")
+	exec(`DELETE FROM messages WHERE chat_jid=? AND msg_id='deleted'`, lid)
+	before := journal()
+	tx, err := db.sql.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO message_changes(recorded_at,operation,chat_jid,msg_id,new_chat_jid,reason,message_ts)
+			SELECT CAST(strftime('%s','now') AS INTEGER),'identity_move',chat_jid,msg_id,?2,'identity_normalization',ts FROM messages WHERE chat_jid=?1 ORDER BY rowid`,
+		`UPDATE change_state SET suppress=1 WHERE id=1`,
+		`INSERT INTO messages(chat_jid,msg_id,sender_jid,ts,from_me,text,original_rowid)
+			SELECT ?2,msg_id,?2,ts,from_me,text,COALESCE(original_rowid,rowid) FROM messages WHERE chat_jid=?1
+			ON CONFLICT(chat_jid,msg_id) DO UPDATE SET original_rowid=min(COALESCE(messages.original_rowid,messages.rowid),excluded.original_rowid)
+			WHERE messages.payload_purged_at IS NULL`,
+		`DELETE FROM messages WHERE chat_jid=?1`,
+		`UPDATE change_state SET suppress=0 WHERE id=1`,
+	} {
+		if _, err := tx.Exec(q, lid, pn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got := journal() - before; got != 2 {
+		t.Errorf("older identity move added %d journal entries, want its 2 moves", got)
+	}
+	for _, tc := range []struct{ chat, id, want string }{
+		{pn, "lid-only", "meta"},
+		{pn, "both", "third_party"},
+		{other, "lid-only", ""},
+		{other, "deleted", ""},
+	} {
+		if m := mark(tc.chat, tc.id); m.String != tc.want {
+			t.Errorf("%s %s: sent_by_ai=%q, want %q", tc.chat, tc.id, m.String, tc.want)
+		}
+	}
 }
 
 func openBeforeSentByAI(t *testing.T, path string) *DB {

@@ -84,6 +84,9 @@ func createMessageChangeTriggers(tx *sql.Tx) error {
 		case "edited_ts", "content_ts", "deleted_at",
 			"poll_retries", "awaiting_original", "original_rowid", "counted_live", "group_author_lid":
 			continue
+		case "sent_by_ai":
+			fields = append(fields, "(old.sent_by_ai IS NOT new.sent_by_ai AND new.payload_purged_at IS NULL)")
+			continue
 		}
 		fields = append(fields, "old."+name+" IS NOT new."+name)
 	}
