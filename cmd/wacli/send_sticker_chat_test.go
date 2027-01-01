@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openclaw/wacli/internal/store"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -31,6 +32,9 @@ func TestSendStickerKeepsArchiveAndDeliveryKey(t *testing.T) {
 			if err := db.UpsertChat(tc.stored.String(), "dm", "Test Chat", time.Now().Add(-time.Hour)); err != nil {
 				t.Fatal(err)
 			}
+			if err := db.SetChatMutedUntil(tc.stored.String(), -1); err != nil {
+				t.Fatal(err)
+			}
 			if err := db.SetChatArchived(tc.stored.String(), true); err != nil {
 				t.Fatal(err)
 			}
@@ -49,7 +53,7 @@ func TestSendStickerKeepsArchiveAndDeliveryKey(t *testing.T) {
 				t.Fatal(err)
 			}
 			rows, err := db.ListChats(lid.String(), 1)
-			if err != nil || len(rows) != 1 || !rows[0].Archived || rows[0].Name != "Test Chat" {
+			if err != nil || len(rows) != 1 || !rows[0].Archived || rows[0].MutedUntil != -1 || rows[0].Name != "Test Chat" {
 				t.Fatalf("delivery chat = %+v, err %v", rows, err)
 			}
 			rows, err = db.ListChats("", 10)
@@ -140,5 +144,30 @@ func TestSendStickerPreservesArchiveWithBothAliases(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// A newer phone row must not move the reply away from its quoted message.
+func TestSendStickerKeepsReplyContextOnDeliveryChat(t *testing.T) {
+	phone := types.NewJID("15550000001", types.DefaultUserServer)
+	lid := types.NewJID("20001", types.HiddenUserServer)
+	a, db, _ := newSendFileFixture(t)
+	a.wa.(*fakeSendFileWA).mappedChat = phone
+	now := time.Now()
+	for i, jid := range []types.JID{lid, phone} {
+		if err := db.UpsertChat(jid.String(), "dm", "Test Chat", now.Add(time.Duration(i-2)*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.UpsertMessage(store.UpsertMessageParams{ChatJID: lid.String(), MsgID: "Q", SenderJID: lid.String(), Text: "original line", Timestamp: now.Add(-2 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := sendSticker(t.Context(), a, lid, minimalStickerWebP(t), sendStickerOptions{replyTo: "Q"})
+	if err != nil || res.storeWarning != nil {
+		t.Fatalf("outcome = %+v, err %v", res, err)
+	}
+	msgs, err := db.MessageContext(lid.String(), res.id, 1, 0)
+	if err != nil || len(msgs) != 2 || msgs[0].MsgID != "Q" || msgs[1].QuotedMsgID != "Q" {
+		t.Fatalf("context = %+v, err %v", msgs, err)
 	}
 }
