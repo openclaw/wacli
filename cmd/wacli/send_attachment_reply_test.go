@@ -24,6 +24,10 @@ type quotingUploadWA struct {
 	uploads int
 }
 
+func (w *quotingUploadWA) GetContact(ctx context.Context, jid types.JID) (types.ContactInfo, error) {
+	return types.ContactInfo{Found: true, FullName: w.ResolveChatName(ctx, jid, "")}, nil
+}
+
 func (w *quotingUploadWA) Upload(_ context.Context, data []byte, _ whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
 	w.uploads++
 	hash := sha256.Sum256(data)
