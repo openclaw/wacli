@@ -811,6 +811,12 @@ func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *ev
 	if !pm.Edited && !pm.HasContent() && pm.ID != "" && !pm.Chat.IsEmpty() && pm.Chat != types.StatusBroadcastJID {
 		chat := canonicalJIDString(a.canonicalStoreJID(ctx, pm.Chat))
 		if existing, err := a.db.GetMessage(chat, pm.ID); err == nil && !existing.IsUnreadPlaceholder() {
+			if pm.SentByAI != "" && existing.SentByAI == "" {
+				if err := a.messageDB(ctx).MarkSentByAI(chat, pm.ID, pm.SentByAI); err != nil {
+					a.emitStoreFailed(pm.ID, pm.Chat.String(), err)
+					return false
+				}
+			}
 			return contentReady
 		}
 	}

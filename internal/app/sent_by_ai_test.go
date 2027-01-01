@@ -1,0 +1,92 @@
+package app
+
+import (
+	"database/sql"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+
+	"github.com/openclaw/wacli/internal/wa"
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
+)
+
+func TestSentByAIFollowsStoredMessage(t *testing.T) {
+	dir := t.TempDir()
+	chat := ackTestChat().String()
+	open := func(marks map[types.MessageID]string) *App {
+		t.Helper()
+		a, err := New(Options{StoreDir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := newFakeWA()
+		f.aiMarks = marks
+		a.wa = f
+		return a
+	}
+	deliver := func(a *App, evt *events.Message) string {
+		t.Helper()
+		webhook := "no webhook"
+		if !a.handleLiveSyncMessage(t.Context(), SyncOptions{}, evt, &atomic.Int64{}, func(string, string) {}, func(pm wa.ParsedMessage) {
+			webhook = a.newSyncWebhookPayload(t.Context(), pm).SentByAI
+		}) {
+			t.Fatalf("%s refused", evt.Info.ID)
+		}
+		return webhook
+	}
+	contentless := func(id string) *events.Message {
+		evt := ackTestMessage(id)
+		evt.Message = &waE2E.Message{}
+		return evt
+	}
+	raw, err := sql.Open("sqlite3", filepath.Join(dir, "wacli.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	column := func(id string) (mark sql.NullString, journal int) {
+		t.Helper()
+		if err := raw.QueryRow(`SELECT sent_by_ai,(SELECT count(*) FROM message_changes WHERE msg_id=?1) FROM messages WHERE msg_id=?1`, id).Scan(&mark, &journal); err != nil {
+			t.Fatal(err)
+		}
+		return mark, journal
+	}
+
+	a := open(map[types.MessageID]string{"marked": "meta", "purged": "meta"})
+	for _, id := range []string{"marked", "purged", "late"} {
+		deliver(a, ackTestMessage(id))
+	}
+	if err := a.db.MarkMessageRevoked(chat, "purged"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.db.PurgeMessage(chat, "purged"); err != nil {
+		t.Fatal(err)
+	}
+	a.Close()
+
+	a = open(map[types.MessageID]string{"purged": "meta", "late": "third_party"})
+	defer a.Close()
+	if got := deliver(a, ackTestMessage("marked")); got != "meta" {
+		t.Errorf("unmarked replay after restart: webhook sent_by_ai=%q, want meta", got)
+	}
+	if got := deliver(a, ackTestMessage("purged")); got != "" {
+		t.Errorf("marked replay of a purged message: webhook sent_by_ai=%q", got)
+	}
+	_, before := column("late")
+	if got := deliver(a, contentless("late")); got != "no webhook" {
+		t.Errorf("contentless replay sent a webhook with sent_by_ai=%q", got)
+	}
+	row, err := a.db.GetMessage(chat, "late")
+	if err != nil || row.SentByAI != "third_party" || row.Text != "hello" {
+		t.Errorf("contentless marked replay left sent_by_ai=%q text=%q err=%v", row.SentByAI, row.Text, err)
+	}
+	if _, after := column("late"); after-before != 1 {
+		t.Errorf("late mark added %d journal entries, want 1", after-before)
+	}
+	deliver(a, contentless("purged"))
+	if mark, _ := column("purged"); mark.Valid {
+		t.Errorf("purged row stores sent_by_ai=%q", mark.String)
+	}
+}

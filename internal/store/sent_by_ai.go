@@ -32,6 +32,11 @@ func migrateSentByAI(d *DB) error {
 	return tx.Commit()
 }
 
+func (d *DB) MarkSentByAI(chat, id, mark string) error {
+	_, err := d.sql.Exec(`UPDATE messages SET sent_by_ai=? WHERE chat_jid=? AND msg_id=? AND sent_by_ai IS NULL AND payload_purged_at IS NULL`, mark, chat, id)
+	return err
+}
+
 func attachSentByAI(db queryRows, messages []Message) error {
 	if len(messages) == 0 {
 		return nil
