@@ -255,16 +255,18 @@ func recordChatArchiveIncoming(tx *sql.Tx, jid, id string, timestamp time.Time, 
 	return reconcileChatArchive(tx, jid)
 }
 
+const incomingClearsArchive = `MAX(archive_action_ms,archive_snapshot_ms) > 0
+ AND archive_incoming_ms > MAX(archive_action_ms,archive_snapshot_ms)
+ AND EXISTS(SELECT 1 FROM chat_archive_setting WHERE id=1 AND enabled=1
+   AND timestamp_ms >= archive_setting_min_ms
+   AND archive_incoming_ms > timestamp_ms)`
+
 func reconcileChatArchive(tx *sql.Tx, jid string) error {
 	query := `UPDATE chats SET archived=0,
  -- A fallback only orders arrivals. A later real archive still
  -- owns its unpin even when the newer message keeps the chat open.
  archive_cleared_ms=CASE WHEN archive_action_ms>0 THEN MAX(archive_cleared_ms,archive_incoming_ms) ELSE archive_cleared_ms END
- WHERE MAX(archive_action_ms,archive_snapshot_ms) > 0
- AND archive_incoming_ms > MAX(archive_action_ms,archive_snapshot_ms)
- AND EXISTS(SELECT 1 FROM chat_archive_setting WHERE id=1 AND enabled=1
-   AND timestamp_ms >= archive_setting_min_ms
-   AND archive_incoming_ms > timestamp_ms)`
+ WHERE ` + incomingClearsArchive
 	var args []any
 	if jid != "" {
 		query += " AND jid=?"
@@ -274,22 +276,36 @@ func reconcileChatArchive(tx *sql.Tx, jid string) error {
 	return err
 }
 
+// Shared by the read-only projection and the durable identity merge.
+// An action supersedes a snapshot, even if the snapshot was taken later.
+func mergedArchiveFields(snapshot bool) string {
+	snapshotMS := "0"
+	if snapshot {
+		snapshotMS = "MAX(src.archive_snapshot_ms,dst.archive_snapshot_ms)"
+	}
+	return `
+ CASE WHEN src.archive_action_ms > dst.archive_action_ms THEN src.archived
+   WHEN dst.archive_action_ms=0 THEN MAX(src.archived,dst.archived) ELSE dst.archived END AS archived,
+ MAX(src.archive_action_ms,dst.archive_action_ms) AS archive_action_ms,
+ CASE WHEN MAX(src.archive_action_ms,dst.archive_action_ms)=0
+   THEN ` + snapshotMS + ` ELSE 0 END AS archive_snapshot_ms,
+ MAX(src.archive_incoming_ms,dst.archive_incoming_ms) AS archive_incoming_ms,
+ MAX(src.archive_setting_min_ms,dst.archive_setting_min_ms) AS archive_setting_min_ms,
+ MAX(src.archive_cleared_ms,dst.archive_cleared_ms) AS archive_cleared_ms`
+}
+
+const archiveAlreadyCleared = `archive_action_ms > 0 AND archive_cleared_ms > archive_action_ms`
+
 func migrateLIDChatArchive(tx *sql.Tx, lid, phone string) error {
 	if _, err := tx.Exec(`UPDATE chats AS dst SET
- archived=CASE WHEN src.archive_action_ms > dst.archive_action_ms THEN src.archived
-   WHEN dst.archive_action_ms=0 THEN MAX(src.archived,dst.archived) ELSE dst.archived END,
- archive_action_ms=MAX(src.archive_action_ms,dst.archive_action_ms),
- archive_snapshot_ms=CASE WHEN MAX(src.archive_action_ms,dst.archive_action_ms)=0
-   THEN MAX(src.archive_snapshot_ms,dst.archive_snapshot_ms) ELSE 0 END,
- archive_incoming_ms=MAX(src.archive_incoming_ms,dst.archive_incoming_ms),
- archive_setting_min_ms=MAX(src.archive_setting_min_ms,dst.archive_setting_min_ms),
+ (archived,archive_action_ms,archive_snapshot_ms,archive_incoming_ms,archive_setting_min_ms,archive_cleared_ms)
+   =(SELECT `+mergedArchiveFields(true)+`),
  read_marker_cleared_ms=MAX(src.read_marker_cleared_ms,dst.read_marker_cleared_ms),
- read_reply_clear_order=MAX(src.read_reply_clear_order,dst.read_reply_clear_order),
- archive_cleared_ms=MAX(src.archive_cleared_ms,dst.archive_cleared_ms)
+ read_reply_clear_order=MAX(src.read_reply_clear_order,dst.read_reply_clear_order)
  FROM chats AS src WHERE src.jid=? AND dst.jid=?`, lid, phone); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE chats SET archived=0 WHERE jid=? AND archive_action_ms > 0 AND archive_cleared_ms > archive_action_ms`, phone); err != nil {
+	if _, err := tx.Exec(`UPDATE chats SET archived=0 WHERE jid=? AND `+archiveAlreadyCleared, phone); err != nil {
 		return err
 	}
 	return reconcileChatArchive(tx, phone)

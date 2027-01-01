@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/openclaw/wacli/internal/store"
@@ -68,10 +69,19 @@ func sendSticker(ctx context.Context, a sendApp, to types.JID, filePath string, 
 
 	now := time.Now().UTC()
 	name := filepath.Base(filePath)
-	chatName := a.WA().ResolveChatName(ctx, to, "")
+	// Keep the exact address returned by send for downloads, replies and context.
+	phone := canonicalOutboundChat(ctx, a.WA(), to)
+	chatName, contact := outboundStickerName(ctx, a, to, phone)
 	var storeErr error
 	if err := a.DB().UpsertChat(to.String(), chatKindFromJID(to), chatName, now); err != nil {
 		storeErr = fmt.Errorf("chat update: %w", err)
+	}
+	// Startup reconciliation keeps a nonempty phone-row name. Refresh only
+	// an existing row, and only from a current contact, never a saved fallback.
+	if contact && to.Server == types.HiddenUserServer && phone.Server == types.DefaultUserServer {
+		if err := a.DB().UpdateExistingChatName(phone.String(), chatName); err != nil {
+			storeErr = errors.Join(storeErr, fmt.Errorf("contact name update: %w", err))
+		}
 	}
 	if err := a.DB().UpsertMessage(store.UpsertMessageParams{
 		ChatJID:         to.String(),
@@ -104,6 +114,48 @@ func sendSticker(ctx context.Context, a sendApp, to types.JID, filePath string, 
 		},
 		storeWarning: storeErr,
 	}, nil
+}
+
+func outboundStickerName(ctx context.Context, a sendApp, wire, phone types.JID) (string, bool) {
+	if wire.Server != types.DefaultUserServer && wire.Server != types.HiddenUserServer {
+		return a.WA().ResolveChatName(ctx, wire, ""), false
+	}
+	masked := ""
+	var contacts []types.ContactInfo
+	for _, jid := range []types.JID{phone, wire} {
+		if info, err := a.WA().GetContact(ctx, jid.ToNonAD()); err == nil && info.Found {
+			if masked == "" {
+				masked = strings.TrimSpace(info.RedactedPhone)
+			}
+			info.RedactedPhone = ""
+			contacts = append(contacts, info)
+		}
+		if phone == wire {
+			break
+		}
+	}
+	// A saved name under either address beats a profile name under the other.
+	for _, profile := range []bool{false, true} {
+		for _, info := range contacts {
+			if !profile {
+				info.PushName = ""
+			}
+			if name := wa.BestContactName(info); name != "" && name != phone.String() && name != wire.String() {
+				return name, true
+			}
+		}
+	}
+	for _, key := range jidStrings([]types.JID{wire, phone}) {
+		if stored, err := a.DB().GetChat(key); err == nil {
+			if name := strings.TrimSpace(stored.Name); name != "" && name != wire.String() && name != phone.String() && name != masked {
+				return name, false
+			}
+		}
+	}
+	if masked != "" {
+		return masked, false
+	}
+	return wire.String(), false
 }
 
 func newStickerMessage(up whatsmeow.UploadResponse, info *waProto.ContextInfo, meta webPStickerMetadata) *waProto.Message {

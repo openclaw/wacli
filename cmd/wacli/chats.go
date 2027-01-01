@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -70,19 +69,24 @@ func newChatsListCmd(flags *rootFlags) *cobra.Command {
 			}
 			defer closeApp(a, lk)
 
+			phones, err := a.LinkedChatPhones(ctx)
+			if err != nil {
+				return err
+			}
 			filter := store.ChatListFilter{
-				Query:    query,
-				Limit:    limit,
-				Archived: boolFilter(archived, noArchived),
-				Pinned:   boolFilter(pinned, noPinned),
-				Muted:    boolFilter(muted, noMuted),
-				Unread:   boolFilter(unread, noUnread),
+				LinkedPhones: phones,
+				Query:        query,
+				Limit:        limit,
+				Archived:     boolFilter(archived, noArchived),
+				Pinned:       boolFilter(pinned, noPinned),
+				Muted:        boolFilter(muted, noMuted),
+				Unread:       boolFilter(unread, noUnread),
 			}
 			chats, err := a.DB().ListChatsFiltered(filter)
 			if err != nil {
 				return err
 			}
-			chats = resolveStoredChats(ctx, a, chats)
+			chats = resolveStoredChats(ctx, a, chats, phones)
 			if flags.asJSON {
 				return out.WriteJSON(os.Stdout, chats)
 			}
@@ -154,18 +158,33 @@ type chatDisplayResolver interface {
 	ResolvePNToLID(context.Context, types.JID) types.JID
 }
 
-func resolveStoredChats(ctx context.Context, a *app.App, chats []store.Chat) []store.Chat {
+// Fold rows with the same identity snapshot that determined the SQL limit.
+type selectedChatResolver struct {
+	chatDisplayResolver
+	phones map[string]string
+}
+
+func (r selectedChatResolver) ResolveLIDToPN(_ context.Context, jid types.JID) types.JID {
+	if raw, ok := r.phones[jid.ToNonAD().String()]; ok {
+		if pn, err := types.ParseJID(raw); err == nil {
+			return pn
+		}
+	}
+	return jid
+}
+
+func resolveStoredChats(ctx context.Context, a *app.App, chats []store.Chat, phones map[string]string) []store.Chat {
 	if len(chats) == 0 || !chatsNeedLIDResolution(chats) {
 		return chats
 	}
 	if _, err := os.Stat(filepath.Join(a.StoreDir(), "session.db")); err != nil {
 		return chats
 	}
-	resolver, err := a.LocalResolver()
+	resolver, err := a.ReadOnlyResolver()
 	if err != nil {
 		return chats
 	}
-	return resolveStoredChatsWith(ctx, resolver, chats)
+	return resolveStoredChatsWith(ctx, selectedChatResolver{resolver, phones}, chats)
 }
 
 func chatsNeedLIDResolution(chats []store.Chat) bool {
@@ -253,32 +272,25 @@ func chatNameRank(name, jid string) int {
 }
 
 func getChatForDisplay(ctx context.Context, a *app.App, rawJID string) (store.Chat, error) {
-	chat, err := a.DB().GetChat(rawJID)
-	if err == nil {
-		return resolveStoredChatForDisplay(ctx, a, chat), nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return store.Chat{}, err
-	}
-
-	chatJIDs := mappedChatJIDs(ctx, a, rawJID)
-	for _, chatJID := range chatJIDs {
-		if chatJID == rawJID {
-			continue
+	keys := mappedChatJIDs(ctx, a, rawJID)
+	var phones map[string]string
+	if len(keys) == 2 {
+		lid, pn := keys[0], keys[1]
+		if strings.HasSuffix(pn, "@lid") {
+			lid, pn = pn, lid
 		}
-		chat, err = a.DB().GetChat(chatJID)
-		if err == nil {
-			return resolveStoredChatForDisplay(ctx, a, chat), nil
-		}
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		phones = map[string]string{lid: pn}
+	}
+	for _, jid := range keys {
+		rows, err := a.DB().ListChatsFiltered(store.ChatListFilter{ExactJID: jid, LinkedPhones: phones, Limit: 1})
+		if err != nil {
 			return store.Chat{}, err
+		}
+		if len(rows) > 0 {
+			return resolveStoredChats(ctx, a, rows, phones)[0], nil
 		}
 	}
 	return store.Chat{}, sql.ErrNoRows
-}
-
-func resolveStoredChatForDisplay(ctx context.Context, a *app.App, chat store.Chat) store.Chat {
-	return resolveStoredChats(ctx, a, []store.Chat{chat})[0]
 }
 
 func mappedChatJIDs(ctx context.Context, a *app.App, rawJID string) []string {
@@ -290,7 +302,7 @@ func mappedChatJIDs(ctx context.Context, a *app.App, rawJID string) []string {
 	if _, err := os.Stat(filepath.Join(a.StoreDir(), "session.db")); err != nil {
 		return jidStrings(jids)
 	}
-	resolver, err := a.LocalResolver()
+	resolver, err := a.ReadOnlyResolver()
 	if err != nil {
 		return jidStrings(jids)
 	}

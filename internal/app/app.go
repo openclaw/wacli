@@ -367,6 +367,13 @@ func (a *App) LocalResolver() (LocalResolver, error) {
 
 // ReadOnlyResolver reads session identities without opening or upgrading a client store.
 func (a *App) ReadOnlyResolver() (LocalResolver, error) {
+	r, err := a.readOnlySession()
+	if err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+func (a *App) readOnlySession() (*readOnlySessionResolver, error) {
 	a.waMu.Lock()
 	defer a.waMu.Unlock()
 	if a.sessionResolver != nil {

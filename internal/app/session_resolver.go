@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -50,57 +51,74 @@ func (r *readOnlySessionResolver) ResolveLIDToPN(ctx context.Context, jid types.
 	if jid.Server != types.HiddenUserServer {
 		return jid
 	}
-	if ownPN := r.resolveOwnIdentity(ctx, jid); !ownPN.IsEmpty() {
+	pairs := r.deviceIdentities(ctx)
+	if ownPN := resolveOwnIdentity(pairs, jid); !ownPN.IsEmpty() {
 		return ownPN
 	}
 	var user string
 	if err := r.db.QueryRowContext(ctx, "SELECT pn FROM whatsmeow_lid_map WHERE lid=?", jid.User).Scan(&user); err != nil {
 		return jid
 	}
-	return types.JID{User: user, Device: jid.Device, Server: types.DefaultUserServer}
+	mapped := types.JID{User: user, Device: jid.Device, Server: types.DefaultUserServer}
+	if !resolveOwnIdentity(pairs, mapped).IsEmpty() {
+		return jid
+	}
+	return mapped
 }
 
 func (r *readOnlySessionResolver) ResolvePNToLID(ctx context.Context, jid types.JID) types.JID {
 	if jid.Server != types.DefaultUserServer {
 		return jid
 	}
-	if ownLID := r.resolveOwnIdentity(ctx, jid); !ownLID.IsEmpty() {
+	pairs := r.deviceIdentities(ctx)
+	if ownLID := resolveOwnIdentity(pairs, jid); !ownLID.IsEmpty() {
 		return ownLID
 	}
 	var user string
 	if err := r.db.QueryRowContext(ctx, "SELECT lid FROM whatsmeow_lid_map WHERE pn=?", jid.User).Scan(&user); err != nil {
 		return jid
 	}
-	return types.JID{User: user, Device: jid.Device, Server: types.HiddenUserServer}
+	mapped := types.JID{User: user, Device: jid.Device, Server: types.HiddenUserServer}
+	if !resolveOwnIdentity(pairs, mapped).IsEmpty() {
+		return jid
+	}
+	return mapped
 }
 
 // The linked device can supply its own identity pair before the LID map does.
-func (r *readOnlySessionResolver) resolveOwnIdentity(ctx context.Context, jid types.JID) types.JID {
-	rows, err := r.db.QueryContext(ctx, "SELECT jid, lid FROM whatsmeow_device")
-	if err != nil {
-		return types.EmptyJID
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var source, target string
-		if err := rows.Scan(&source, &target); err != nil {
-			return types.EmptyJID
+func resolveOwnIdentity(pairs map[types.JID]types.JID, jid types.JID) types.JID {
+	for lid, pn := range pairs {
+		if jid.ToNonAD() == lid {
+			pn.Device = jid.Device
+			return pn
 		}
-		server := types.HiddenUserServer
-		if jid.Server == types.HiddenUserServer {
-			source, target = target, source
-			server = types.DefaultUserServer
-		}
-		from, err := types.ParseJID(strings.TrimSpace(source))
-		if err != nil || from.ToNonAD() != jid.ToNonAD() {
-			continue
-		}
-		to, err := types.ParseJID(strings.TrimSpace(target))
-		if err == nil && to.Server == server {
-			return types.JID{User: to.User, Device: jid.Device, Server: server}
+		if jid.ToNonAD() == pn {
+			lid.Device = jid.Device
+			return lid
 		}
 	}
 	return types.EmptyJID
+}
+
+func (r *readOnlySessionResolver) deviceIdentities(ctx context.Context) map[types.JID]types.JID {
+	rows, err := r.db.QueryContext(ctx, "SELECT jid,lid FROM whatsmeow_device")
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	pairs := make(map[types.JID]types.JID)
+	for rows.Next() {
+		var phone, linked sql.NullString
+		if err := rows.Scan(&phone, &linked); err != nil {
+			return nil
+		}
+		pn, e1 := types.ParseJID(strings.TrimSpace(phone.String))
+		lid, e2 := types.ParseJID(strings.TrimSpace(linked.String))
+		if e1 == nil && e2 == nil && pn.Server == types.DefaultUserServer && lid.Server == types.HiddenUserServer && !pn.IsEmpty() && !lid.IsEmpty() {
+			pairs[lid.ToNonAD()] = pn.ToNonAD()
+		}
+	}
+	return pairs
 }
 
 func (r *readOnlySessionResolver) ResolveChatName(ctx context.Context, chat types.JID, pushName string) string {
@@ -136,4 +154,46 @@ func chatNameFallback(chat types.JID, pushName string) string {
 		return name
 	}
 	return chat.String()
+}
+
+// LinkedChatPhones reads the relevant identity pairs in one session query.
+// As with ResolveLIDToPN, a missing session or map leaves chats unmapped.
+func (a *App) LinkedChatPhones(ctx context.Context) (map[string]string, error) {
+	users, err := a.DB().LinkedChatUsers()
+	if err != nil || len(users) == 0 {
+		return nil, err
+	}
+	r, err := a.readOnlySession()
+	if err != nil {
+		return nil, nil
+	}
+	return r.linkedPhones(ctx, users)
+}
+func (r *readOnlySessionResolver) linkedPhones(ctx context.Context, users []string) (map[string]string, error) {
+	phones := make(map[string]string)
+	owned := make(map[string]bool)
+	for lid, pn := range r.deviceIdentities(ctx) {
+		phones[lid.String()] = pn.String()
+		owned[pn.User] = true
+	}
+	encoded, err := json.Marshal(users)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT lid,pn FROM whatsmeow_lid_map
+ WHERE lid IN (SELECT value FROM json_each(?))`, string(encoded))
+	if err != nil {
+		return phones, ctx.Err()
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var lid, pn string
+		if err := rows.Scan(&lid, &pn); err != nil {
+			return nil, err
+		}
+		if lid != "" && pn != "" && !owned[pn] && phones[types.NewJID(lid, types.HiddenUserServer).String()] == "" {
+			phones[types.NewJID(lid, types.HiddenUserServer).String()] = types.NewJID(pn, types.DefaultUserServer).String()
+		}
+	}
+	return phones, rows.Err()
 }

@@ -11,12 +11,15 @@ import (
 )
 
 type ChatListFilter struct {
-	Query    string
-	Limit    int
-	Archived *bool
-	Pinned   *bool
-	Muted    *bool
-	Unread   *bool
+	// LinkedPhones maps stored linked IDs to verified phone JIDs.
+	LinkedPhones map[string]string
+	ExactJID     string
+	Query        string
+	Limit        int
+	Archived     *bool
+	Pinned       *bool
+	Muted        *bool
+	Unread       *bool
 }
 
 func (d *DB) UpsertChat(jid, kind, name string, lastTS time.Time) error {
@@ -29,6 +32,11 @@ func (d *DB) UpsertChat(jid, kind, name string, lastTS time.Time) error {
 		Name:          nullString(name),
 		LastMessageTs: sqlNullInt64(unix(lastTS)),
 	})
+}
+
+func (d *DB) UpdateExistingChatName(jid, name string) error {
+	_, err := d.sql.Exec("UPDATE chats SET name=? WHERE jid=? AND name IS NOT ?", name, jid, name)
+	return err
 }
 
 func (d *DB) UpsertChatMetadata(jid, kind, name string) error {
@@ -50,12 +58,90 @@ func (d *DB) CountChats() (int64, error) {
 	return d.q.CountChats(storeCtx())
 }
 
+// LinkedChatUsers limits session lookups to linked IDs present in the chat index.
+func (d *DB) LinkedChatUsers() ([]string, error) {
+	rows, err := d.sql.Query("SELECT substr(jid,1,length(jid)-4) FROM chats WHERE jid GLOB '*@lid'")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var users []string
+	for rows.Next() {
+		var user string
+		if err := rows.Scan(&user); err != nil {
+			return nil, err
+		}
+		users = append(users, user)
+	}
+	return users, rows.Err()
+}
+
+// Older read-only mirrors do not run migrations. Treat missing snapshot
+// timestamps as zero and retain the legacy flags on pre-action schemas.
+func (d *DB) linkedChatState() (string, error) {
+	archived := "CASE WHEN (" + archiveAlreadyCleared + ") OR (" + incomingClearsArchive + ") THEN 0 ELSE archived END"
+	snapshot, err := d.tableHasColumn("chats", "archive_snapshot_ms")
+	if err != nil {
+		return "", err
+	}
+	fields := mergedArchiveFields(snapshot)
+	if !snapshot {
+		actions, err := d.tableHasColumn("chats", "archive_action_ms")
+		if err != nil {
+			return "", err
+		}
+		if !actions {
+			fields = "MAX(src.archived,dst.archived) AS archived"
+			archived = "archived"
+		}
+	}
+	// Only the archive decision is shared. Pins and mutes stay per row: the
+	// store cannot order independent values recorded under the two addresses.
+	return `WITH pairs AS (
+ SELECT src.jid AS lid,dst.jid AS phone,` + fields + `
+ FROM json_each(?) AS mapping
+ JOIN chats AS src ON src.jid=mapping.key
+ JOIN chats AS dst ON dst.jid=mapping.value
+), flags AS (
+ SELECT lid,phone,` + archived + ` AS archived FROM pairs
+), settings AS (
+ SELECT lid AS jid,phone,archived FROM flags
+ UNION ALL SELECT phone,phone,archived FROM flags
+), displayed AS (
+ SELECT c.jid,c.kind,c.name,c.last_message_ts,c.pinned,c.unread,c.unread_count,
+   COALESCE(s.phone,c.jid) AS conversation,
+   COALESCE(s.archived,c.archived) AS archived,c.muted_until
+ FROM chats c LEFT JOIN settings s ON c.jid=s.jid
+)`, nil
+}
+
 func (d *DB) ListChatsFiltered(f ChatListFilter) ([]Chat, error) {
 	if f.Limit <= 0 {
 		f.Limit = 50
 	}
-	q := `SELECT jid, kind, COALESCE(name,''), COALESCE(last_message_ts,0), COALESCE(archived,0), COALESCE(pinned,0), COALESCE(muted_until,0), COALESCE(unread,0), COALESCE(unread_count,0) FROM chats WHERE 1=1`
+	now := nowUTC().Unix()
+	source := "chats"
+	const columns = `SELECT jid, kind, COALESCE(name,''), COALESCE(last_message_ts,0), COALESCE(archived,0), COALESCE(pinned,0), COALESCE(muted_until,0), COALESCE(unread,0), COALESCE(unread_count,0)`
+	q := columns
 	var args []any
+	if len(f.LinkedPhones) > 0 {
+		encoded, err := json.Marshal(f.LinkedPhones)
+		if err != nil {
+			return nil, err
+		}
+		state, err := d.linkedChatState()
+		if err != nil {
+			return nil, err
+		}
+		q = state + ", matches AS (SELECT *"
+		source = "displayed"
+		args = append(args, string(encoded))
+	}
+	q += " FROM " + source + " WHERE 1=1"
+	if f.ExactJID != "" {
+		q += " AND jid=?"
+		args = append(args, f.ExactJID)
+	}
 	if strings.TrimSpace(f.Query) != "" {
 		q += ` AND (LOWER(name) LIKE LOWER(?) ESCAPE '\' OR LOWER(jid) LIKE LOWER(?) ESCAPE '\')`
 		needle := likeContains(f.Query)
@@ -70,7 +156,6 @@ func (d *DB) ListChatsFiltered(f ChatListFilter) ([]Chat, error) {
 		args = append(args, boolToInt(*f.Pinned))
 	}
 	if f.Muted != nil {
-		now := nowUTC().Unix()
 		if *f.Muted {
 			q += ` AND (muted_until = -1 OR muted_until > ?)`
 		} else {
@@ -85,7 +170,17 @@ func (d *DB) ListChatsFiltered(f ChatListFilter) ([]Chat, error) {
 			q += ` AND unread = 0`
 		}
 	}
-	q += ` ORDER BY pinned DESC, last_message_ts DESC LIMIT ?`
+	if len(f.LinkedPhones) > 0 {
+		// Return every matching row for the selected conversations so the CLI
+		// can still combine unread counts, names and timestamps.
+		q += `), selected AS (
+ SELECT conversation FROM matches GROUP BY conversation
+ ORDER BY MAX(pinned) DESC,MAX(last_message_ts) DESC,conversation LIMIT ?
+ ) ` + columns + ` FROM matches JOIN selected USING(conversation)
+ ORDER BY pinned DESC,last_message_ts DESC`
+	} else {
+		q += ` ORDER BY pinned DESC,last_message_ts DESC LIMIT ?`
+	}
 	args = append(args, f.Limit)
 
 	return d.queryChats(q, args...)
