@@ -80,6 +80,7 @@ func TestSendStickerUsesTheContactNameKeptUnderTheLID(t *testing.T) {
 	fake.mappedChat = phone
 	fake.unnamed = true
 	fake.lidName = "Ana"
+	fake.phoneName = "+1***4567"
 	if err := db.UpsertChat(phone.String(), "dm", "Old Name", time.Now().Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}

@@ -118,3 +118,12 @@ func TestChatFlagsString(t *testing.T) {
 		t.Fatalf("unexpected filter error: %v", err)
 	}
 }
+
+func TestSelectedDevicePairFoldsWithoutSDKMapping(t *testing.T) {
+	const phone, lid = "15550000000@s.whatsapp.net", "777111@lid"
+	resolver := selectedChatResolver{fakeChatResolver{}, map[string]string{lid: phone}}
+	got := resolveStoredChatsWith(t.Context(), resolver, []store.Chat{{JID: lid, Name: "Me"}, {JID: phone, Name: "Me"}})
+	if len(got) != 1 || got[0].JID != phone {
+		t.Fatalf("self chat=%+v", got)
+	}
+}

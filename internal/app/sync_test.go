@@ -3898,3 +3898,42 @@ func TestMarkChatReadPNGroupKeyKeepsSenderPN(t *testing.T) {
 		t.Fatalf("lastMsgKey = %+v, want participant %s", key, pn)
 	}
 }
+
+type muteLookupProbe struct {
+	*fakeWA
+	profiles atomic.Int32
+}
+
+func (f *muteLookupProbe) ResolvePNToLID(_ context.Context, jid types.JID) types.JID {
+	f.profiles.Add(1)
+	return jid
+}
+
+func TestUnmuteReplayUsesOnlyCachedIdentities(t *testing.T) {
+	a, f := newFakeSyncApp(t)
+	probe := &muteLookupProbe{fakeWA: f}
+	a.wa = probe
+	unknown := types.NewJID("15550000003", types.DefaultUserServer)
+	target := types.NewJID("15550000004", types.DefaultUserServer)
+	if err := a.db.SetChatMutedUntil(unknown.String(), -1); err != nil {
+		t.Fatal(err)
+	}
+	f.appStateFetchEvent = func(name string, full, only bool) any {
+		return &events.Mute{JID: unknown, Action: &waSyncAction.MuteAction{Muted: proto.Bool(false)}}
+	}
+	if err := a.MuteChat(t.Context(), target, true, 0); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := a.db.GetChat(unknown.String())
+	if err != nil || replay.MutedUntil != 0 {
+		t.Fatalf("replay=%+v err=%v", replay, err)
+	}
+	next, err := a.db.GetChat(target.String())
+	if err != nil || !next.Muted() {
+		t.Fatalf("next=%+v err=%v", next, err)
+	}
+	if probe.profiles.Load() != 0 {
+		t.Fatal("unmute attempted a profile lookup")
+	}
+	t.Logf("replayed mute=%d next write muted=%t profile lookups=%d", replay.MutedUntil, next.Muted(), probe.profiles.Load())
+}

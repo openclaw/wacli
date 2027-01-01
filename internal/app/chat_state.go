@@ -120,7 +120,7 @@ func (a *App) persistChatMute(ctx context.Context, chat, original types.JID, unt
 	if until == 0 && chat.Server == types.DefaultUserServer {
 		lid := original
 		if lid.Server != types.HiddenUserServer {
-			lid = a.wa.ResolvePNToLID(ctx, chat)
+			lid = a.wa.CachedPNToLID(ctx, chat)
 		}
 		if !lid.IsEmpty() && lid.Server == types.HiddenUserServer {
 			return a.db.UnmuteLinkedChat(canonicalJIDString(chat), canonicalJIDString(lid))

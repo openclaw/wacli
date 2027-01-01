@@ -34,6 +34,11 @@ func TestLinkedChatSettingsAndLimit(t *testing.T) {
 		t.Errorf("lost linked mute: %+v %v", rows, err)
 	}
 
+	no := false
+	unmuted, err := db.ListChatsFiltered(ChatListFilter{LinkedPhones: f.LinkedPhones, ExactJID: phone, Muted: &no})
+	if err != nil || len(unmuted) != 1 || unmuted[0].MutedUntil != 0 {
+		t.Fatalf("lost legacy phone unmute: %+v, %v", unmuted, err)
+	}
 	if err := db.UnmuteLinkedChat(phone, lid); err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +52,7 @@ func TestLinkedChatSettingsAndLimit(t *testing.T) {
 	if err := db.MigrateLIDToPN(lid, phone); err != nil {
 		t.Fatal(err)
 	}
-	if c, err := db.GetChat(phone); err != nil || c.MutedUntil != -1 {
+	if c, err := db.GetChat(phone); err != nil || c.MutedUntil != 0 {
 		t.Fatalf("merged mute = %+v, %v", c, err)
 	}
 }

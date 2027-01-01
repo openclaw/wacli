@@ -296,14 +296,10 @@ func mergedArchiveFields(snapshot bool) string {
 
 const archiveAlreadyCleared = `archive_action_ms > 0 AND archive_cleared_ms > archive_action_ms`
 
-// A metadata-only phone row has zero here. Explicit unmute clears both rows.
-const mergedMute = `COALESCE(NULLIF(dst.muted_until,0),src.muted_until)`
-
 func migrateLIDChatArchive(tx *sql.Tx, lid, phone string) error {
 	if _, err := tx.Exec(`UPDATE chats AS dst SET
  (archived,archive_action_ms,archive_snapshot_ms,archive_incoming_ms,archive_setting_min_ms,archive_cleared_ms)
    =(SELECT `+mergedArchiveFields(true)+`),
- muted_until=`+mergedMute+`,
  read_marker_cleared_ms=MAX(src.read_marker_cleared_ms,dst.read_marker_cleared_ms),
  read_reply_clear_order=MAX(src.read_reply_clear_order,dst.read_reply_clear_order)
  FROM chats AS src WHERE src.jid=? AND dst.jid=?`, lid, phone); err != nil {

@@ -86,7 +86,7 @@ func newChatsListCmd(flags *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			chats = resolveStoredChats(ctx, a, chats)
+			chats = resolveStoredChats(ctx, a, chats, phones)
 			if flags.asJSON {
 				return out.WriteJSON(os.Stdout, chats)
 			}
@@ -158,18 +158,33 @@ type chatDisplayResolver interface {
 	ResolvePNToLID(context.Context, types.JID) types.JID
 }
 
-func resolveStoredChats(ctx context.Context, a *app.App, chats []store.Chat) []store.Chat {
+// Fold rows with the same identity snapshot that determined the SQL limit.
+type selectedChatResolver struct {
+	chatDisplayResolver
+	phones map[string]string
+}
+
+func (r selectedChatResolver) ResolveLIDToPN(_ context.Context, jid types.JID) types.JID {
+	if raw, ok := r.phones[jid.ToNonAD().String()]; ok {
+		if pn, err := types.ParseJID(raw); err == nil {
+			return pn
+		}
+	}
+	return jid
+}
+
+func resolveStoredChats(ctx context.Context, a *app.App, chats []store.Chat, phones map[string]string) []store.Chat {
 	if len(chats) == 0 || !chatsNeedLIDResolution(chats) {
 		return chats
 	}
 	if _, err := os.Stat(filepath.Join(a.StoreDir(), "session.db")); err != nil {
 		return chats
 	}
-	resolver, err := a.LocalResolver()
+	resolver, err := a.ReadOnlyResolver()
 	if err != nil {
 		return chats
 	}
-	return resolveStoredChatsWith(ctx, resolver, chats)
+	return resolveStoredChatsWith(ctx, selectedChatResolver{resolver, phones}, chats)
 }
 
 func chatsNeedLIDResolution(chats []store.Chat) bool {
@@ -272,14 +287,10 @@ func getChatForDisplay(ctx context.Context, a *app.App, rawJID string) (store.Ch
 			return store.Chat{}, err
 		}
 		if len(rows) > 0 {
-			return resolveStoredChatForDisplay(ctx, a, rows[0]), nil
+			return resolveStoredChats(ctx, a, rows, phones)[0], nil
 		}
 	}
 	return store.Chat{}, sql.ErrNoRows
-}
-
-func resolveStoredChatForDisplay(ctx context.Context, a *app.App, chat store.Chat) store.Chat {
-	return resolveStoredChats(ctx, a, []store.Chat{chat})[0]
 }
 
 func mappedChatJIDs(ctx context.Context, a *app.App, rawJID string) []string {
@@ -291,7 +302,7 @@ func mappedChatJIDs(ctx context.Context, a *app.App, rawJID string) []string {
 	if _, err := os.Stat(filepath.Join(a.StoreDir(), "session.db")); err != nil {
 		return jidStrings(jids)
 	}
-	resolver, err := a.LocalResolver()
+	resolver, err := a.ReadOnlyResolver()
 	if err != nil {
 		return jidStrings(jids)
 	}

@@ -96,14 +96,16 @@ func (d *DB) linkedChatState() (string, error) {
 		}
 	}
 	return `WITH pairs AS (
- SELECT src.jid AS lid,dst.jid AS phone,` + mergedMute + ` AS muted_until,` + fields + `
+ SELECT src.jid AS lid,dst.jid AS phone,dst.muted_until,` + fields + `
  FROM json_each(?) AS mapping
  JOIN chats AS src ON src.jid=mapping.key
  JOIN chats AS dst ON dst.jid=mapping.value
 ), flags AS (
  SELECT lid,phone,muted_until,` + archived + ` AS archived FROM pairs
 ), settings AS (
- SELECT lid AS jid,phone,archived,muted_until FROM flags
+ -- Legacy phone zero may be an explicit unmute. Keep both original
+ -- values in that ambiguous case until reconciliation keeps the phone row.
+ SELECT lid AS jid,phone,archived,NULLIF(muted_until,0) AS muted_until FROM flags
  UNION ALL SELECT phone,phone,archived,muted_until FROM flags
 ), displayed AS (
  SELECT c.jid,c.kind,c.name,c.last_message_ts,c.pinned,c.unread,c.unread_count,
