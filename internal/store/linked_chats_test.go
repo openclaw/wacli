@@ -1,0 +1,71 @@
+package store
+
+import (
+	"testing"
+	"time"
+)
+
+func TestLinkedChatSettingsAndLimit(t *testing.T) {
+	db := openTestDB(t)
+	const lid, phone, group = "777111@lid", "15550000001@s.whatsapp.net", "10@g.us"
+	for i, jid := range []string{group, phone, lid} {
+		if err := db.UpsertChat(jid, "dm", "name", time.Unix(int64(i+1), 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, jid := range []string{group, phone} {
+		if err := db.SetChatArchived(jid, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.SetChatMutedUntil(lid, -1); err != nil {
+		t.Fatal(err)
+	}
+	yes := true
+	f := ChatListFilter{LinkedPhones: map[string]string{lid: phone}, Limit: 2, Archived: &yes}
+	rows, err := db.ListChatsFiltered(f)
+	if err != nil || len(rows) < 2 || rows[len(rows)-1].JID != group {
+		t.Errorf("missing second conversation: %+v %v", rows, err)
+	}
+	f.Query = lid
+	f.Muted = &yes
+	rows, err = db.ListChatsFiltered(f)
+	if err != nil || len(rows) != 1 || rows[0].MutedUntil != -1 {
+		t.Errorf("lost linked mute: %+v %v", rows, err)
+	}
+
+	if err := db.UnmuteLinkedChat(phone, lid); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = db.ListChatsFiltered(f)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("unmute: %v, %v", rows, err)
+	}
+	if err := db.SetChatMutedUntil(lid, -1); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.MigrateLIDToPN(lid, phone); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := db.GetChat(phone); err != nil || c.MutedUntil != -1 {
+		t.Fatalf("merged mute = %+v, %v", c, err)
+	}
+}
+
+func TestLinkedChatsWithoutArchiveSnapshot(t *testing.T) {
+	db := openTestDB(t)
+	if _, err := db.sql.Exec("ALTER TABLE chats DROP COLUMN archive_snapshot_ms"); err != nil {
+		t.Fatal(err)
+	}
+	const lid, phone = "777111@lid", "15550000001@s.whatsapp.net"
+	if err := db.SetChatArchived(phone, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertChat(lid, "dm", "Ana", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.ListChatsFiltered(ChatListFilter{LinkedPhones: map[string]string{lid: phone}, ExactJID: lid})
+	if err != nil || len(rows) != 1 || !rows[0].Archived {
+		t.Fatalf("legacy linked chat: %+v, %v", rows, err)
+	}
+}

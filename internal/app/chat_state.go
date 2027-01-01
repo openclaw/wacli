@@ -116,13 +116,26 @@ func (a *App) PinChat(ctx context.Context, jid types.JID, pin bool) error {
 	}))
 }
 
+func (a *App) persistChatMute(ctx context.Context, chat, original types.JID, until int64) error {
+	if until == 0 && chat.Server == types.DefaultUserServer {
+		lid := original
+		if lid.Server != types.HiddenUserServer {
+			lid = a.wa.ResolvePNToLID(ctx, chat)
+		}
+		if !lid.IsEmpty() && lid.Server == types.HiddenUserServer {
+			return a.db.UnmuteLinkedChat(canonicalJIDString(chat), canonicalJIDString(lid))
+		}
+	}
+	return a.db.SetChatMutedUntil(canonicalJIDString(chat), until)
+}
+
 func (a *App) MuteChat(ctx context.Context, jid types.JID, mute bool, duration time.Duration) error {
 	release, err := a.beginChatStateWrite(ctx, appstate.WAPatchRegularHigh)
 	if err != nil {
 		return err
 	}
 	defer release()
-	chatJID := canonicalJIDString(a.canonicalStoreJID(ctx, jid))
+	chat := a.canonicalStoreJID(ctx, jid)
 	mutedUntil := mutedUntilUnix(mute, duration, nowUTC())
 	pending, err := a.beginLocalAppStateWrite(appstate.WAPatchRegularHigh)
 	if err != nil {
@@ -136,7 +149,7 @@ func (a *App) MuteChat(ctx context.Context, jid types.JID, mute bool, duration t
 		return fmt.Errorf("WhatsApp app state send completed without an apply boundary")
 	}
 	return a.completeLocalAppStateWrite(ctx, &pending, postSendEvents, func() error {
-		return a.db.SetChatMutedUntil(chatJID, mutedUntil)
+		return a.persistChatMute(ctx, chat, jid, mutedUntil)
 	})
 }
 
@@ -1033,7 +1046,7 @@ func (a *App) handleChatStateEvent(ctx context.Context, evt any) error {
 			return nil
 		}
 		chat := a.canonicalStoreJID(ctx, v.JID)
-		if err := a.db.SetChatMutedUntil(canonicalJIDString(chat), mutedUntilFromAction(v.Action)); err != nil {
+		if err := a.persistChatMute(ctx, chat, v.JID, mutedUntilFromAction(v.Action)); err != nil {
 			a.emitChatStateWarning("mute", v.JID, err)
 			return err
 		}

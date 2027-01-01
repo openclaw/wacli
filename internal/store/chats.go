@@ -76,54 +76,61 @@ func (d *DB) LinkedChatUsers() ([]string, error) {
 	return users, rows.Err()
 }
 
-// Project the archive result of migrateLIDChatArchive without rewriting either
-// row. App-state mute changes go to the phone row. A lone LID retains its own
-// settings. Apply the projection before filtering and limiting search results.
-const linkedChatState = `
-WITH pairs AS (
- SELECT src.jid AS lid, dst.jid AS phone, dst.muted_until,
-   ` + mergedArchiveValue + ` AS archived,
-   MAX(src.archive_action_ms,dst.archive_action_ms) AS action_ms,
-   MAX(src.archive_snapshot_ms,dst.archive_snapshot_ms) AS snapshot_ms,
-   MAX(src.archive_cleared_ms,dst.archive_cleared_ms) AS cleared_ms,
-   MAX(src.archive_incoming_ms,dst.archive_incoming_ms) AS incoming_ms,
-   MAX(src.archive_setting_min_ms,dst.archive_setting_min_ms) AS setting_min_ms
+// Older read-only mirrors do not run migrations. Treat missing snapshot
+// timestamps as zero and retain the legacy flags on pre-action schemas.
+func (d *DB) linkedChatState() (string, error) {
+	archived := "CASE WHEN (" + archiveAlreadyCleared + ") OR (" + incomingClearsArchive + ") THEN 0 ELSE archived END"
+	snapshot, err := d.tableHasColumn("chats", "archive_snapshot_ms")
+	if err != nil {
+		return "", err
+	}
+	fields := mergedArchiveFields(snapshot)
+	if !snapshot {
+		actions, err := d.tableHasColumn("chats", "archive_action_ms")
+		if err != nil {
+			return "", err
+		}
+		if !actions {
+			fields = "MAX(src.archived,dst.archived) AS archived"
+			archived = "archived"
+		}
+	}
+	return `WITH pairs AS (
+ SELECT src.jid AS lid,dst.jid AS phone,` + mergedMute + ` AS muted_until,` + fields + `
  FROM json_each(?) AS mapping
  JOIN chats AS src ON src.jid=mapping.key
  JOIN chats AS dst ON dst.jid=mapping.value
-), effective AS (
- SELECT *, CASE WHEN action_ms>0 THEN action_ms ELSE snapshot_ms END AS boundary_ms FROM pairs
 ), flags AS (
- SELECT lid,phone,muted_until,
- CASE WHEN action_ms>0 AND cleared_ms>action_ms THEN 0
-      WHEN boundary_ms>0 AND incoming_ms>boundary_ms AND EXISTS(
-        SELECT 1 FROM chat_archive_setting WHERE id=1 AND enabled=1
-        AND timestamp_ms>=setting_min_ms AND incoming_ms>timestamp_ms) THEN 0
-      ELSE archived END AS archived
- FROM effective
+ SELECT lid,phone,muted_until,` + archived + ` AS archived FROM pairs
 ), settings AS (
- SELECT lid AS jid,archived,muted_until FROM flags
- UNION ALL SELECT phone,archived,muted_until FROM flags
+ SELECT lid AS jid,phone,archived,muted_until FROM flags
+ UNION ALL SELECT phone,phone,archived,muted_until FROM flags
 ), displayed AS (
  SELECT c.jid,c.kind,c.name,c.last_message_ts,c.pinned,c.unread,c.unread_count,
+   COALESCE(s.phone,c.jid) AS conversation,
    COALESCE(s.archived,c.archived) AS archived,COALESCE(s.muted_until,c.muted_until) AS muted_until
  FROM chats c LEFT JOIN settings s ON c.jid=s.jid
-)
-`
+)`, nil
+}
 
 func (d *DB) ListChatsFiltered(f ChatListFilter) ([]Chat, error) {
 	if f.Limit <= 0 {
 		f.Limit = 50
 	}
 	source := "chats"
-	q := `SELECT jid, kind, COALESCE(name,''), COALESCE(last_message_ts,0), COALESCE(archived,0), COALESCE(pinned,0), COALESCE(muted_until,0), COALESCE(unread,0), COALESCE(unread_count,0)`
+	const columns = `SELECT jid, kind, COALESCE(name,''), COALESCE(last_message_ts,0), COALESCE(archived,0), COALESCE(pinned,0), COALESCE(muted_until,0), COALESCE(unread,0), COALESCE(unread_count,0)`
+	q := columns
 	var args []any
 	if len(f.LinkedPhones) > 0 {
 		encoded, err := json.Marshal(f.LinkedPhones)
 		if err != nil {
 			return nil, err
 		}
-		q = linkedChatState + q
+		state, err := d.linkedChatState()
+		if err != nil {
+			return nil, err
+		}
+		q = state + ", matches AS (SELECT *"
 		source = "displayed"
 		args = append(args, string(encoded))
 	}
@@ -161,7 +168,17 @@ func (d *DB) ListChatsFiltered(f ChatListFilter) ([]Chat, error) {
 			q += ` AND unread = 0`
 		}
 	}
-	q += ` ORDER BY pinned DESC, last_message_ts DESC LIMIT ?`
+	if len(f.LinkedPhones) > 0 {
+		// Return every matching row for the selected conversations so the CLI
+		// can still combine unread counts, names and timestamps.
+		q += `), selected AS (
+ SELECT conversation FROM matches GROUP BY conversation
+ ORDER BY MAX(pinned) DESC,MAX(last_message_ts) DESC,conversation LIMIT ?
+ ) ` + columns + ` FROM matches JOIN selected USING(conversation)
+ ORDER BY pinned DESC,last_message_ts DESC`
+	} else {
+		q += ` ORDER BY pinned DESC,last_message_ts DESC LIMIT ?`
+	}
 	args = append(args, f.Limit)
 
 	return d.queryChats(q, args...)
@@ -212,6 +229,14 @@ func (d *DB) SetChatPinned(jid string, pinned bool) error {
 
 func (d *DB) SetChatMutedUntil(jid string, mutedUntil int64) error {
 	return d.q.SetChatMutedUntil(storeCtx(), storedb.SetChatMutedUntilParams{Jid: jid, MutedUntil: mutedUntil})
+}
+
+// UnmuteLinkedChat clears a known linked mute without creating a second row.
+func (d *DB) UnmuteLinkedChat(phone, lid string) error {
+	_, err := d.sql.Exec(`INSERT INTO chats(jid,kind,muted_until)
+ SELECT ?1,'unknown',0 UNION ALL SELECT jid,kind,0 FROM chats WHERE jid=?2
+ ON CONFLICT(jid) DO UPDATE SET muted_until=0`, phone, lid)
+	return err
 }
 
 func (d *DB) SetChatUnread(jid string, unread bool) error {
