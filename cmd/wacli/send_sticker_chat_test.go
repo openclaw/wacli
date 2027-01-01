@@ -264,3 +264,21 @@ func TestStickerListReflectsLaterPhoneSettings(t *testing.T) {
 	check(false, "--archived")
 	check(false, "--muted")
 }
+
+func TestSendStickerRetainsNumericGroupName(t *testing.T) {
+	a, db, _ := newSendFileFixture(t)
+	a.wa.(*fakeSendFileWA).groupName = "2026*"
+	group := types.NewJID("123456", types.GroupServer)
+	if err := db.UpsertChat(group.String(), "group", "Old Name", time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	res, err := sendSticker(t.Context(), a, group, minimalStickerWebP(t), sendStickerOptions{})
+	if err != nil || res.storeWarning != nil {
+		t.Fatalf("%+v %v", res, err)
+	}
+	rows, err := db.ListChats("2026*", 1)
+	if err != nil || len(rows) != 1 || rows[0].Name != "2026*" {
+		t.Fatalf("group search=%+v err=%v", rows, err)
+	}
+	t.Logf("send to %s: search=%q", group, rows[0].Name)
+}

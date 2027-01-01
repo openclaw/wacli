@@ -74,3 +74,45 @@ func TestLinkedChatsWithoutArchiveSnapshot(t *testing.T) {
 		t.Fatalf("legacy linked chat: %+v, %v", rows, err)
 	}
 }
+
+func TestLinkedArchivePinAndExpiredPhoneMute(t *testing.T) {
+	db := openTestDB(t)
+	const phone, lid = "15550000001@s.whatsapp.net", "777111@lid"
+	for _, jid := range []string{lid, phone} {
+		if err := db.UpsertChat(jid, "dm", "Ana", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.SetChatMutedUntil(lid, -1); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetChatMutedUntil(phone, 12345); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetChatPinned(lid, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ApplyChatArchive(phone, true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	yes := true
+	f := ChatListFilter{LinkedPhones: map[string]string{lid: phone}, Archived: &yes, Muted: &yes}
+	rows, err := db.ListChatsFiltered(f)
+	if err != nil || len(rows) != 1 || rows[0].JID != lid {
+		t.Errorf("muted rows=%+v err=%v", rows, err)
+	}
+	f.Muted = nil
+	f.Pinned = &yes
+	rows, err = db.ListChatsFiltered(f)
+	if err != nil || len(rows) != 0 {
+		t.Errorf("stale pin=%+v err=%v", rows, err)
+	}
+	if err := db.SetChatPinned(phone, true); err != nil {
+		t.Fatal(err)
+	}
+	f.Query = lid
+	rows, err = db.ListChatsFiltered(f)
+	if err != nil || len(rows) != 1 || !rows[0].Pinned {
+		t.Errorf("new pin=%+v err=%v", rows, err)
+	}
+}

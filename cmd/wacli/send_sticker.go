@@ -117,14 +117,19 @@ func sendSticker(ctx context.Context, a sendApp, to types.JID, filePath string, 
 }
 
 func outboundStickerName(ctx context.Context, a sendApp, wire, phone types.JID) (string, bool) {
+	if wire.Server != types.DefaultUserServer && wire.Server != types.HiddenUserServer {
+		return a.WA().ResolveChatName(ctx, wire, ""), false
+	}
 	masked := ""
 	for _, jid := range []types.JID{phone, wire} {
-		name := strings.TrimSpace(a.WA().ResolveChatName(ctx, jid, ""))
-		if name != "" && name != phone.String() && name != wire.String() {
-			if !maskedStickerNumber(name) {
+		if info, err := a.WA().GetContact(ctx, jid.ToNonAD()); err == nil && info.Found {
+			if masked == "" {
+				masked = strings.TrimSpace(info.RedactedPhone)
+			}
+			info.RedactedPhone = ""
+			if name := wa.BestContactName(info); name != "" && name != phone.String() && name != wire.String() {
 				return name, true
 			}
-			masked = name
 		}
 		if phone == wire {
 			break
@@ -132,7 +137,7 @@ func outboundStickerName(ctx context.Context, a sendApp, wire, phone types.JID) 
 	}
 	for _, key := range jidStrings([]types.JID{wire, phone}) {
 		if stored, err := a.DB().GetChat(key); err == nil {
-			if name := strings.TrimSpace(stored.Name); name != "" && name != wire.String() && name != phone.String() && !maskedStickerNumber(name) {
+			if name := strings.TrimSpace(stored.Name); name != "" && name != wire.String() && name != phone.String() && name != masked {
 				return name, false
 			}
 		}
@@ -141,10 +146,6 @@ func outboundStickerName(ctx context.Context, a sendApp, wire, phone types.JID) 
 		return masked, false
 	}
 	return wire.String(), false
-}
-
-func maskedStickerNumber(name string) bool {
-	return strings.Contains(name, "*") && strings.Trim(name, "+0123456789*- ()") == ""
 }
 
 func newStickerMessage(up whatsmeow.UploadResponse, info *waProto.ContextInfo, meta webPStickerMetadata) *waProto.Message {

@@ -33,6 +33,7 @@ type fakeSendFileWA struct {
 	sent       *waProto.Message
 	unnamed    bool // no contact name: only the bare address comes back
 	phoneName  string
+	groupName  string
 	lidName    string // contact name kept under the LID only
 }
 
@@ -48,7 +49,17 @@ func (f *fakeSendFileWA) SendProtoMessage(_ context.Context, to types.JID, msg *
 	return f.sentID, nil
 }
 
+func (f *fakeSendFileWA) GetContact(ctx context.Context, jid types.JID) (types.ContactInfo, error) {
+	if f.phoneName != "" && jid.Server == types.DefaultUserServer {
+		return types.ContactInfo{Found: true, RedactedPhone: f.phoneName}, nil
+	}
+	name := f.ResolveChatName(ctx, jid, "")
+	return types.ContactInfo{Found: name != jid.String(), FullName: name}, nil
+}
 func (f *fakeSendFileWA) ResolveChatName(_ context.Context, chat types.JID, _ string) string {
+	if chat.Server == types.GroupServer && f.groupName != "" {
+		return f.groupName
+	}
 	if f.phoneName != "" && chat.Server == types.DefaultUserServer {
 		return f.phoneName
 	}

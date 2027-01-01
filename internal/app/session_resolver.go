@@ -51,33 +51,43 @@ func (r *readOnlySessionResolver) ResolveLIDToPN(ctx context.Context, jid types.
 	if jid.Server != types.HiddenUserServer {
 		return jid
 	}
-	if ownPN := r.resolveOwnIdentity(ctx, jid); !ownPN.IsEmpty() {
+	pairs := r.deviceIdentities(ctx)
+	if ownPN := resolveOwnIdentity(pairs, jid); !ownPN.IsEmpty() {
 		return ownPN
 	}
 	var user string
 	if err := r.db.QueryRowContext(ctx, "SELECT pn FROM whatsmeow_lid_map WHERE lid=?", jid.User).Scan(&user); err != nil {
 		return jid
 	}
-	return types.JID{User: user, Device: jid.Device, Server: types.DefaultUserServer}
+	mapped := types.JID{User: user, Device: jid.Device, Server: types.DefaultUserServer}
+	if !resolveOwnIdentity(pairs, mapped).IsEmpty() {
+		return jid
+	}
+	return mapped
 }
 
 func (r *readOnlySessionResolver) ResolvePNToLID(ctx context.Context, jid types.JID) types.JID {
 	if jid.Server != types.DefaultUserServer {
 		return jid
 	}
-	if ownLID := r.resolveOwnIdentity(ctx, jid); !ownLID.IsEmpty() {
+	pairs := r.deviceIdentities(ctx)
+	if ownLID := resolveOwnIdentity(pairs, jid); !ownLID.IsEmpty() {
 		return ownLID
 	}
 	var user string
 	if err := r.db.QueryRowContext(ctx, "SELECT lid FROM whatsmeow_lid_map WHERE pn=?", jid.User).Scan(&user); err != nil {
 		return jid
 	}
-	return types.JID{User: user, Device: jid.Device, Server: types.HiddenUserServer}
+	mapped := types.JID{User: user, Device: jid.Device, Server: types.HiddenUserServer}
+	if !resolveOwnIdentity(pairs, mapped).IsEmpty() {
+		return jid
+	}
+	return mapped
 }
 
 // The linked device can supply its own identity pair before the LID map does.
-func (r *readOnlySessionResolver) resolveOwnIdentity(ctx context.Context, jid types.JID) types.JID {
-	for lid, pn := range r.deviceIdentities(ctx) {
+func resolveOwnIdentity(pairs map[types.JID]types.JID, jid types.JID) types.JID {
+	for lid, pn := range pairs {
 		if jid.ToNonAD() == lid {
 			pn.Device = jid.Device
 			return pn

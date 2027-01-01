@@ -85,30 +85,35 @@ func (d *DB) linkedChatState() (string, error) {
 		return "", err
 	}
 	fields := mergedArchiveFields(snapshot)
+	// The archive owner already applied the ordered unpin. Read its current
+	// pin, including any later pin, instead of unpinning every archived row.
+	pin := `CASE WHEN dst.archived=1 AND dst.archive_action_ms>0 AND dst.archive_action_ms>=src.archive_action_ms THEN dst.pinned
+ WHEN src.archived=1 AND src.archive_action_ms>dst.archive_action_ms THEN src.pinned END`
 	if !snapshot {
 		actions, err := d.tableHasColumn("chats", "archive_action_ms")
 		if err != nil {
 			return "", err
 		}
 		if !actions {
+			pin = "NULL"
 			fields = "MAX(src.archived,dst.archived) AS archived"
 			archived = "archived"
 		}
 	}
 	return `WITH pairs AS (
- SELECT src.jid AS lid,dst.jid AS phone,dst.muted_until,` + fields + `
+ SELECT src.jid AS lid,dst.jid AS phone,dst.muted_until,` + pin + ` AS owner_pin,` + fields + `
  FROM json_each(?) AS mapping
  JOIN chats AS src ON src.jid=mapping.key
  JOIN chats AS dst ON dst.jid=mapping.value
 ), flags AS (
- SELECT lid,phone,muted_until,` + archived + ` AS archived FROM pairs
+ SELECT lid,phone,owner_pin,muted_until,` + archived + ` AS archived FROM pairs
 ), settings AS (
- -- Legacy phone zero may be an explicit unmute. Keep both original
- -- values in that ambiguous case until reconciliation keeps the phone row.
- SELECT lid AS jid,phone,archived,NULLIF(muted_until,0) AS muted_until FROM flags
- UNION ALL SELECT phone,phone,archived,muted_until FROM flags
+ -- A zero or expired phone deadline cannot date an independent linked mute.
+ SELECT lid AS jid,phone,owner_pin,archived,
+ CASE WHEN muted_until=-1 OR muted_until>? THEN muted_until END AS muted_until FROM flags
+ UNION ALL SELECT phone,phone,owner_pin,archived,muted_until FROM flags
 ), displayed AS (
- SELECT c.jid,c.kind,c.name,c.last_message_ts,c.pinned,c.unread,c.unread_count,
+ SELECT c.jid,c.kind,c.name,c.last_message_ts,COALESCE(s.owner_pin,c.pinned) AS pinned,c.unread,c.unread_count,
    COALESCE(s.phone,c.jid) AS conversation,
    COALESCE(s.archived,c.archived) AS archived,COALESCE(s.muted_until,c.muted_until) AS muted_until
  FROM chats c LEFT JOIN settings s ON c.jid=s.jid
@@ -119,6 +124,7 @@ func (d *DB) ListChatsFiltered(f ChatListFilter) ([]Chat, error) {
 	if f.Limit <= 0 {
 		f.Limit = 50
 	}
+	now := nowUTC().Unix()
 	source := "chats"
 	const columns = `SELECT jid, kind, COALESCE(name,''), COALESCE(last_message_ts,0), COALESCE(archived,0), COALESCE(pinned,0), COALESCE(muted_until,0), COALESCE(unread,0), COALESCE(unread_count,0)`
 	q := columns
@@ -134,7 +140,7 @@ func (d *DB) ListChatsFiltered(f ChatListFilter) ([]Chat, error) {
 		}
 		q = state + ", matches AS (SELECT *"
 		source = "displayed"
-		args = append(args, string(encoded))
+		args = append(args, string(encoded), now)
 	}
 	q += " FROM " + source + " WHERE 1=1"
 	if f.ExactJID != "" {
@@ -155,7 +161,6 @@ func (d *DB) ListChatsFiltered(f ChatListFilter) ([]Chat, error) {
 		args = append(args, boolToInt(*f.Pinned))
 	}
 	if f.Muted != nil {
-		now := nowUTC().Unix()
 		if *f.Muted {
 			q += ` AND (muted_until = -1 OR muted_until > ?)`
 		} else {

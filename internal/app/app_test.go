@@ -145,6 +145,12 @@ func TestReadOnlyLocalResolverMappings(t *testing.T) {
 					writeSessionLIDMap(t, session, lid.User, pn.User)
 				}
 			})
+			if source == "device before map" {
+				stale := types.NewJID("123", types.HiddenUserServer)
+				if got := r.ResolveLIDToPN(t.Context(), stale); got != stale {
+					t.Errorf("stale identity resolved to %s", got)
+				}
+			}
 			phones, err := r.(*readOnlySessionResolver).linkedPhones(t.Context(), []string{lid.User, "123"})
 			if err != nil || phones[lid.String()] != pn.String() || len(phones) != 1 {
 				t.Fatalf("batch = %v, err %v", phones, err)
