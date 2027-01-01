@@ -99,7 +99,8 @@ func (a *App) PinChat(ctx context.Context, jid types.JID, pin bool) error {
 		return err
 	}
 	defer release()
-	chatJID := canonicalJIDString(a.canonicalStoreJID(ctx, jid))
+	chat := a.canonicalStoreJID(ctx, jid)
+	chatJID := canonicalJIDString(chat)
 	pending, err := a.beginLocalAppStateWrite(appstate.WAPatchRegularLow)
 	if err != nil {
 		return err
@@ -112,8 +113,17 @@ func (a *App) PinChat(ctx context.Context, jid types.JID, pin bool) error {
 		return fmt.Errorf("WhatsApp app state send completed without an apply boundary")
 	}
 	return a.completeLocalAppStateWrite(ctx, &pending, postSendEvents, a.localArchiveWrite(archiveOrder{sequence: pending.sequence, pinned: pin, at: nowUTC()}, "pin", chatJID, func() error {
-		return a.db.SetChatPinned(chatJID, pin)
+		return a.persistChatPin(ctx, chat, pin)
 	}))
+}
+
+func (a *App) persistChatPin(ctx context.Context, chat types.JID, pin bool) error {
+	if chat.Server == types.DefaultUserServer {
+		if lid := a.wa.CachedPNToLID(ctx, chat); !lid.IsEmpty() && lid.Server == types.HiddenUserServer {
+			return a.db.SetLinkedChatPinned(canonicalJIDString(chat), canonicalJIDString(lid), pin)
+		}
+	}
+	return a.db.SetChatPinned(canonicalJIDString(chat), pin)
 }
 
 func (a *App) persistChatMute(ctx context.Context, chat, original types.JID, until int64) error {
@@ -1037,7 +1047,7 @@ func (a *App) handleChatStateEvent(ctx context.Context, evt any) error {
 			return nil
 		}
 		chat := a.canonicalStoreJID(ctx, v.JID)
-		if err := a.db.SetChatPinned(canonicalJIDString(chat), v.Action.GetPinned()); err != nil {
+		if err := a.persistChatPin(ctx, chat, v.Action.GetPinned()); err != nil {
 			a.emitChatStateWarning("pin", v.JID, err)
 			return err
 		}

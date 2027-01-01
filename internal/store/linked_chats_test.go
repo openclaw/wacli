@@ -116,3 +116,28 @@ func TestLinkedArchivePinAndExpiredPhoneMute(t *testing.T) {
 		t.Errorf("new pin=%+v err=%v", rows, err)
 	}
 }
+
+func TestLinkedPinDoesNotReturnOnIncoming(t *testing.T) {
+	db := openTestDB(t)
+	const phone, lid = "15550000001@s.whatsapp.net", "777111@lid"
+	now := time.Now()
+	if err := db.SetChatArchiveSetting(true, now.Add(-2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetChatPinned(lid, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ApplyChatArchive(phone, true, now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertMessage(UpsertMessageParams{ChatJID: phone, MsgID: "incoming", Timestamp: now, Text: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ReconcileChatArchiveIncoming(phone, "incoming", now); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.ListChatsFiltered(ChatListFilter{LinkedPhones: map[string]string{lid: phone}, ExactJID: lid})
+	if err != nil || len(rows) != 1 || rows[0].Archived || rows[0].Pinned {
+		t.Fatalf("after incoming: %+v %v", rows, err)
+	}
+}

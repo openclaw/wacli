@@ -85,10 +85,10 @@ func (d *DB) linkedChatState() (string, error) {
 		return "", err
 	}
 	fields := mergedArchiveFields(snapshot)
-	// The archive owner already applied the ordered unpin. Read its current
+	// Incoming messages clear the archive but leave its unpin in force. Read the latest action owner’s
 	// pin, including any later pin, instead of unpinning every archived row.
-	pin := `CASE WHEN dst.archived=1 AND dst.archive_action_ms>0 AND dst.archive_action_ms>=src.archive_action_ms THEN dst.pinned
- WHEN src.archived=1 AND src.archive_action_ms>dst.archive_action_ms THEN src.pinned END`
+	pin := `CASE WHEN dst.archive_action_ms>0 AND dst.archive_action_ms>=src.archive_action_ms THEN dst.pinned
+ WHEN src.archive_action_ms>dst.archive_action_ms THEN src.pinned END`
 	if !snapshot {
 		actions, err := d.tableHasColumn("chats", "archive_action_ms")
 		if err != nil {
@@ -228,6 +228,15 @@ func (d *DB) SetChatArchived(jid string, archived bool) error {
 		return d.q.SetChatArchivedAndUnpin(storeCtx(), storedb.SetChatArchivedAndUnpinParams{Jid: jid, Archived: boolToInt64(archived)})
 	}
 	return d.q.SetChatArchived(storeCtx(), storedb.SetChatArchivedParams{Jid: jid, Archived: boolToInt64(archived)})
+}
+
+// SetLinkedChatPinned applies an ordered pin to both existing aliases, even
+// if the latest archive action was recorded before the mapping was known.
+func (d *DB) SetLinkedChatPinned(phone, lid string, pinned bool) error {
+	_, err := d.sql.Exec(`INSERT INTO chats(jid,kind,pinned)
+ SELECT ?1,'unknown',?3 UNION ALL SELECT jid,kind,?3 FROM chats WHERE jid=?2
+ ON CONFLICT(jid) DO UPDATE SET pinned=excluded.pinned`, phone, lid, pinned)
+	return err
 }
 
 func (d *DB) SetChatPinned(jid string, pinned bool) error {

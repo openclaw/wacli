@@ -41,7 +41,7 @@ func cachedPNToLID(ctx context.Context, cli *whatsmeow.Client, jid types.JID) ty
 		return jid
 	}
 	lid, err := cli.Store.LIDs.GetLIDForPN(ctx, pn)
-	if err == nil && !lid.IsEmpty() {
+	if err == nil && !lid.IsEmpty() && lid.ToNonAD() != cli.Store.GetLID().ToNonAD() {
 		return lid
 	}
 	return jid
@@ -104,8 +104,12 @@ func (c *Client) ResolveLIDToPN(ctx context.Context, jid types.JID) types.JID {
 	if cli == nil || cli.Store == nil || cli.Store.LIDs == nil {
 		return jid
 	}
+	ownPN, ownLID := cli.Store.GetJID().ToNonAD(), cli.Store.GetLID().ToNonAD()
+	if !ownLID.IsEmpty() && !ownPN.IsEmpty() && jid.ToNonAD() == ownLID {
+		return ownPN
+	}
 	pn, err := cli.Store.LIDs.GetPNForLID(ctx, jid.ToNonAD())
-	if err != nil || pn.IsEmpty() {
+	if err != nil || pn.IsEmpty() || (!ownLID.IsEmpty() && pn.ToNonAD() == ownPN) {
 		return jid
 	}
 	return pn

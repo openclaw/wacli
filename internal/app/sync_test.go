@@ -3937,3 +3937,21 @@ func TestUnmuteReplayUsesOnlyCachedIdentities(t *testing.T) {
 	}
 	t.Logf("replayed mute=%d next write muted=%t profile lookups=%d", replay.MutedUntil, next.Muted(), probe.profiles.Load())
 }
+
+func TestLinkedArchiveThenPhonePin(t *testing.T) {
+	a, f := newFakeSyncApp(t)
+	pn := types.NewJID("15550002222", types.DefaultUserServer)
+	lid := types.NewJID("222222222222222", types.HiddenUserServer)
+	if err := a.db.ApplyChatArchive(lid.String(), true, time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	f.lids[lid] = pn
+	if err := a.PinChat(t.Context(), pn, true); err != nil {
+		t.Fatal(err)
+	}
+	yes := true
+	rows, err := a.db.ListChatsFiltered(store.ChatListFilter{LinkedPhones: map[string]string{lid.String(): pn.String()}, Archived: &yes, Pinned: &yes})
+	if err != nil || len(rows) == 0 {
+		t.Fatalf("missing archived pin %v %v", rows, err)
+	}
+}
