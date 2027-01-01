@@ -797,6 +797,9 @@ func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *ev
 	}
 	if pm.SentByAI == "" && !pm.Edited && !pm.Revoked && pm.ID == v.Info.ID {
 		pm.SentByAI = a.wa.SentByAI(v.Info)
+		if pm.SentByAI == "" && opts.scheduled != nil {
+			pm.SentByAI = opts.scheduled.SentByAI
+		}
 	}
 	contentReady := true
 	if v.Message.GetEncCommentMessage() != nil {

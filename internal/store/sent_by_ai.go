@@ -9,6 +9,9 @@ func migrateSentByAI(d *DB) error {
 	if err := d.addMissingColumns("messages", schemaColumn{"sent_by_ai", `ALTER TABLE messages ADD COLUMN sent_by_ai TEXT`}); err != nil {
 		return err
 	}
+	if err := d.addMissingColumns("scheduled_messages", schemaColumn{"sent_by_ai", `ALTER TABLE scheduled_messages ADD COLUMN sent_by_ai TEXT`}); err != nil {
+		return err
+	}
 	tx, err := d.sql.Begin()
 	if err != nil {
 		return err

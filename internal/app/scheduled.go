@@ -77,6 +77,9 @@ func (a *App) receiveScheduled(ctx context.Context, opts SyncOptions, sealed *ev
 		part = a.scheduledIdentity(ctx, sealed.Info.Chat, sealed.Info.Sender)
 		part.History = history
 		part.ID, part.PushName, part.CreatedAt = sealed.Info.ID, sealed.Info.PushName, sealed.Info.Timestamp.Unix()
+		if part.SentByAI = wa.ParseLiveMessage(sealed).SentByAI; part.SentByAI == "" {
+			part.SentByAI = a.wa.SentByAI(sealed.Info)
+		}
 		if part.ID == "" || c.GetRevealKeyID() == "" {
 			return false
 		}
@@ -188,6 +191,7 @@ func (a *App) processScheduled(ctx context.Context, opts SyncOptions, part store
 	history = history || ready.History
 	if history {
 		pm = parsed
+		pm.SentByAI = ready.SentByAI
 		a.validateHDParent(ctx, &pm)
 		options := messageStoreOptions{scheduled: ready, localOnly: opts.standalone, historySync: true, skipOwnReadMark: true}
 		if err := a.storeParsedMessageForSync(ctx, pm, options, limits...); err != nil {

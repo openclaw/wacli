@@ -1034,6 +1034,8 @@ func tableInfoPragma(table string) (string, error) {
 		return `PRAGMA table_info("messages")`, nil
 	case "messages_fts":
 		return `PRAGMA table_info("messages_fts")`, nil
+	case "scheduled_messages":
+		return `PRAGMA table_info("scheduled_messages")`, nil
 	case "status_messages":
 		return `PRAGMA table_info("status_messages")`, nil
 	default:

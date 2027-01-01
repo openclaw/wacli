@@ -10,6 +10,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestSentByAIFollowsStoredMessage(t *testing.T) {
@@ -88,5 +89,51 @@ func TestSentByAIFollowsStoredMessage(t *testing.T) {
 	deliver(a, contentless("purged"))
 	if mark, _ := column("purged"); mark.Valid {
 		t.Errorf("purged row stores sent_by_ai=%q", mark.String)
+	}
+}
+
+func TestScheduledReleaseKeepsAIMark(t *testing.T) {
+	t.Run("live envelope across restart", func(t *testing.T) {
+		dir := t.TempDir()
+		var hooks []syncWebhookEvent
+		sealed, reveal := scheduledFixture(t, "future", "key", "tomorrow")
+		a, handle := scheduledHandler(t, dir, &hooks)
+		a.wa.(*fakeWA).aiMarks = map[types.MessageID]string{"future": "third_party"}
+		if !handle(sealed) {
+			t.Fatal("envelope refused")
+		}
+		a.Close()
+		a, handle = scheduledHandler(t, dir, &hooks)
+		if !handle(reveal) {
+			t.Fatal("reveal refused")
+		}
+		row, err := a.db.GetMessage(ackTestChat().String(), "future")
+		if err != nil || row.Text != "tomorrow" || row.SentByAI != "third_party" {
+			t.Fatalf("released text=%q sent_by_ai=%q err=%v", row.Text, row.SentByAI, err)
+		}
+		if len(hooks) != 1 || a.newSyncWebhookPayload(t.Context(), hooks[0].Message).SentByAI != "third_party" {
+			t.Fatalf("hooks=%+v", hooks)
+		}
+	})
+	for _, keyFirst := range []bool{false, true} {
+		t.Run(map[bool]string{false: "history envelope then key", true: "key then history envelope"}[keyFirst], func(t *testing.T) {
+			var hooks []syncWebhookEvent
+			a, handle := scheduledHandler(t, t.TempDir(), &hooks)
+			sealed, reveal := scheduledFixture(t, "future", "key", "history")
+			history := historySyncWithTextMessages(ackTestChat(), sealed.Info.Timestamp, "future")
+			history.Data.Conversations[0].Messages[0].Message.Message = sealed.Message
+			history.Data.Conversations[0].Messages[0].Message.Is1PBizBotMessage = proto.Bool(true)
+			var first, second any = history, reveal
+			if keyFirst {
+				first, second = second, first
+			}
+			if !handle(first) || !handle(second) {
+				t.Fatal("history refused")
+			}
+			row, err := a.db.GetMessage(ackTestChat().String(), "future")
+			if err != nil || row.Text != "history" || row.SentByAI != "meta" {
+				t.Fatalf("released text=%q sent_by_ai=%q err=%v", row.Text, row.SentByAI, err)
+			}
+		})
 	}
 }
