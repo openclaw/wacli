@@ -118,7 +118,13 @@ func withQuotes(ctx context.Context, a *app.App, db *store.DB, msgs []store.Mess
 			continue
 		}
 		text, who := "", name(m.QuotedSenderJID)
-		if q, err := db.GetMessage(m.ChatJID, m.QuotedMsgID); err == nil {
+		q, err := db.GetMessage(m.ChatJID, m.QuotedMsgID)
+		if isNoRows(err) && a != nil {
+			if alias := storedChatAlias(ctx, a, m.ChatJID); alias != "" {
+				q, err = db.GetMessage(alias, m.QuotedMsgID)
+			}
+		}
+		if err == nil {
 			if text = ownLine(q); text == "(message)" {
 				text = ""
 			}
