@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -79,10 +78,11 @@ func newChatsListCmd(flags *rootFlags) *cobra.Command {
 				Muted:    boolFilter(muted, noMuted),
 				Unread:   boolFilter(unread, noUnread),
 			}
-			chats, err := listStoredChats(ctx, a, filter)
+			chats, err := a.DB().ListChatsFiltered(filter)
 			if err != nil {
 				return err
 			}
+			chats = resolveStoredChats(ctx, a, chats)
 			if flags.asJSON {
 				return out.WriteJSON(os.Stdout, chats)
 			}
@@ -112,52 +112,6 @@ func newChatsListCmd(flags *rootFlags) *cobra.Command {
 	cmd.Flags().BoolVar(&unread, "unread", false, "show only unread chats")
 	cmd.Flags().BoolVar(&noUnread, "no-unread", false, "exclude unread chats")
 	return cmd
-}
-
-// A query may match only the older address. Rank matching conversations
-// by their latest activity before cutting the result to the requested size.
-func listStoredChats(ctx context.Context, a *app.App, f store.ChatListFilter) ([]store.Chat, error) {
-	limit := f.Limit
-	if limit <= 0 {
-		limit = 50
-	}
-	if strings.TrimSpace(f.Query) == "" {
-		rows, err := a.DB().ListChatsFiltered(f)
-		if err != nil {
-			return nil, err
-		}
-		return resolveStoredChats(ctx, a, rows), nil
-	}
-	resolver, err := a.ReadOnlyResolver()
-	if err != nil {
-		return a.DB().ListChatsFiltered(f)
-	}
-	f.Limit = math.MaxInt
-	rows, err := a.DB().ListChatsFiltered(f)
-	if err != nil {
-		return nil, err
-	}
-	for i, c := range rows {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		alias := storedChatAlias(ctx, a, c.JID)
-		if alias == "" {
-			continue
-		}
-		other, err := a.DB().GetChat(alias)
-		if err != nil && !isNoRows(err) {
-			return nil, err
-		}
-		if err == nil && other.LastMessageTS.After(c.LastMessageTS) {
-			rows[i].LastMessageTS = other.LastMessageTS
-		}
-	}
-	rows = resolveStoredChatsWith(ctx, resolver, rows)
-	if len(rows) > limit {
-		rows = rows[:limit]
-	}
-	return rows, nil
 }
 
 func newChatsShowCmd(flags *rootFlags) *cobra.Command {
@@ -325,19 +279,6 @@ func getChatForDisplay(ctx context.Context, a *app.App, rawJID string) (store.Ch
 
 func resolveStoredChatForDisplay(ctx context.Context, a *app.App, chat store.Chat) store.Chat {
 	return resolveStoredChats(ctx, a, []store.Chat{chat})[0]
-}
-
-type sessionAliasReader interface {
-	ReadOnlyResolver() (app.LocalResolver, error)
-}
-
-func storedChatAlias(ctx context.Context, view sessionAliasReader, raw string) string {
-	jid, err := types.ParseJID(raw)
-	if err != nil || (jid.Server != types.HiddenUserServer && jid.Server != types.DefaultUserServer) {
-		return ""
-	}
-	alias, _ := readOnlyChatAlias(view)(ctx, jid)
-	return alias.String()
 }
 
 func mappedChatJIDs(ctx context.Context, a *app.App, rawJID string) []string {

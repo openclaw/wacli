@@ -2,20 +2,15 @@ package main
 
 import (
 	"context"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/openclaw/wacli/internal/app"
-	"github.com/openclaw/wacli/internal/store"
 	"go.mau.fi/whatsmeow/types"
 )
 
-// The lookup before a send answers with the recipient's LID. A second chat
-// under it would hide that the phone number's chat is archived.
-func TestSendStickerKeepsTheRecipientsOneChat(t *testing.T) {
+// The lookup before a send answers with the recipient's LID. The displayed chat
+// must stay archived while the delivery key still identifies the sticker.
+func TestSendStickerKeepsArchiveAndDeliveryKey(t *testing.T) {
 	phone := types.NewJID("15550000001", types.DefaultUserServer)
 	lid := types.NewJID("20001", types.HiddenUserServer)
 	for _, tc := range []struct {
@@ -47,11 +42,19 @@ func TestSendStickerKeepsTheRecipientsOneChat(t *testing.T) {
 			if fake.wireTarget != lid {
 				t.Fatalf("wire target = %s, want %s", fake.wireTarget, lid)
 			}
-			if msg, err := db.GetMessage(tc.stored.String(), res.id); err != nil || msg.MediaType != "sticker" {
+			if msg, err := db.GetMessage(lid.String(), res.id); err != nil || msg.MediaType != "sticker" {
 				t.Fatalf("stored sticker = %+v, err %v", msg, err)
 			}
-			chats, err := db.ListChats("", 10)
-			if err != nil || len(chats) != 1 || chats[0].Name != "Test Chat" || chats[0].JID != tc.stored.String() || !chats[0].Archived {
+			if _, err := db.GetMediaDownloadInfo(lid.String(), res.id); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := db.ListChats(lid.String(), 1)
+			if err != nil || len(rows) != 1 || !rows[0].Archived || rows[0].Name != "Test Chat" {
+				t.Fatalf("delivery chat = %+v, err %v", rows, err)
+			}
+			rows, err = db.ListChats("", 10)
+			chats := resolveStoredChatsWith(t.Context(), fake, rows)
+			if err != nil || len(chats) != 1 || chats[0].Name != "Test Chat" || !chats[0].Archived {
 				t.Fatalf("chats = %+v, err %v", chats, err)
 			}
 		})
@@ -73,7 +76,7 @@ func TestSendStickerUsesTheContactNameKeptUnderTheLID(t *testing.T) {
 		t.Fatalf("outcome = %+v, err %v", res, err)
 	}
 	chats, err := db.ListChats("Ana", 10)
-	if err != nil || len(chats) != 1 || chats[0].JID != phone.String() {
+	if err != nil || len(chats) != 1 || chats[0].JID != lid.String() {
 		t.Fatalf("chats = %+v, err %v", chats, err)
 	}
 }
@@ -133,76 +136,9 @@ func TestSendStickerPreservesArchiveWithBothAliases(t *testing.T) {
 				t.Fatalf("outcome = %+v, err %v", res, err)
 			}
 			check()
-			if _, err := db.GetMessage(tc.first.String(), res.id); err != nil {
+			if _, err := db.GetMessage(lid.String(), res.id); err != nil {
 				t.Fatal(err)
 			}
 		})
-	}
-}
-
-func TestSendStickerAliasReads(t *testing.T) {
-	dir := t.TempDir()
-	phone := types.NewJID("15550000001", types.DefaultUserServer)
-	lid := types.NewJID("20001", types.HiddenUserServer)
-	writeTestSessionLIDMap(t, filepath.Join(dir, "session.db"), lid.User, phone.User)
-	db, err := store.Open(filepath.Join(dir, "wacli.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	now := time.Now()
-	for i, j := range []string{lid.String(), "20002@lid", phone.String()} {
-		if err := db.UpsertChat(j, "dm", "Test Chat", now.Add(time.Duration(i-3)*time.Hour)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := db.UpsertMessage(store.UpsertMessageParams{ChatJID: lid.String(), MsgID: "Q", SenderJID: lid.String(), Text: "original line", Timestamp: now.Add(-3 * time.Hour)}); err != nil {
-		t.Fatal(err)
-	}
-	a := &fakeSendFileApp{db: db, wa: &fakeSendFileWA{sentID: "S", mappedChat: phone}}
-	file := minimalStickerWebP(t)
-	res, err := sendSticker(t.Context(), a, lid, file, sendStickerOptions{replyTo: "Q"})
-	if err != nil || res.storeWarning != nil {
-		t.Fatalf("%+v %v", res, err)
-	}
-	if err := db.MarkMediaDownloaded(phone.String(), res.id, file, now); err != nil {
-		t.Fatal(err)
-	}
-	view, err := app.New(app.Options{StoreDir: dir, ReadOnly: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer view.Close()
-	msg, err := db.GetMessage(phone.String(), res.id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := withQuotes(t.Context(), view, view.DB(), []store.Message{msg})[0].QuotedText; got != "original line" {
-		t.Errorf("quote = %q", got)
-	}
-	target := filepath.Join(dir, "out.webp")
-	result, err := downloadExactMedia(t.Context(), &rootFlags{storeDir: dir, readOnly: true}, lid.String(), res.id, target, false, 1<<20)
-	if err != nil || result.Source != "cache" {
-		t.Errorf("read-only download = %+v %v", result, err)
-	}
-	want, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := os.ReadFile(target); err != nil || string(got) != string(want) {
-		t.Errorf("wrong sticker output: %v", err)
-	}
-	owner, err := app.New(app.Options{StoreDir: dir})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer owner.Close()
-	result, err = executeExactMediaDownload(t.Context(), owner, lid.String(), res.id, false, 1<<20)
-	if err != nil || result.Chat != lid.String() || result.Source != "cache" {
-		t.Errorf("owner download = %+v %v", result, err)
-	}
-	stdout, stderr, err := runPresenceDelegateHelper(t, []string{"--store", dir, "--read-only", "--json", "chats", "list", "--query", "@lid", "--limit", "1"})
-	if err != nil || !strings.Contains(stdout, phone.String()) || !strings.Contains(stdout, msg.Timestamp.UTC().Format(time.RFC3339)) {
-		t.Errorf("chat search = %s %s %v", stdout, stderr, err)
 	}
 }

@@ -59,26 +59,9 @@ type mediaDownloadResult struct {
 	DownloadedAt string `json:"downloaded_at,omitempty"`
 }
 
-func mediaResult(chat string, info store.MediaDownloadInfo, path string, bytes int64, source string) *mediaDownloadResult {
-	return &mediaDownloadResult{Chat: chat, ID: info.MsgID, Path: path, Bytes: bytes,
+func mediaResult(info store.MediaDownloadInfo, path string, bytes int64, source string) *mediaDownloadResult {
+	return &mediaDownloadResult{Chat: info.ChatJID, ID: info.MsgID, Path: path, Bytes: bytes,
 		MediaType: info.MediaType, MIMEType: info.MimeType, Downloaded: true, Source: source}
-}
-
-type mediaIndex interface {
-	sessionAliasReader
-	DB() *store.DB
-}
-
-// Prefer the exact key. A sent sticker can be indexed under the other
-// address of the same conversation. Never search by message ID alone.
-func lookupMedia(ctx context.Context, a mediaIndex, chat, id string) (store.MediaDownloadInfo, error) {
-	info, err := a.DB().GetMediaDownloadInfo(chat, id)
-	if isNoRows(err) {
-		if alias := storedChatAlias(ctx, a, chat); alias != "" {
-			return a.DB().GetMediaDownloadInfo(alias, id)
-		}
-	}
-	return info, err
 }
 
 func downloadExactMedia(ctx context.Context, flags *rootFlags, chat, id, output string, retry bool, maxSize int64) (*mediaDownloadResult, error) {
@@ -90,7 +73,7 @@ func downloadExactMedia(ctx context.Context, flags *rootFlags, chat, id, output 
 	var info store.MediaDownloadInfo
 	var target string
 	if preflightErr == nil {
-		info, preflightErr = lookupMedia(ctx, reader, chat, id)
+		info, preflightErr = reader.DB().GetMediaDownloadInfo(chat, id)
 		if preflightErr == nil {
 			target, preflightErr = reader.ResolveMediaOutputPath(info, output)
 		}
@@ -103,7 +86,7 @@ func downloadExactMedia(ctx context.Context, flags *rootFlags, chat, id, output 
 				return nil, err
 			}
 			if hit {
-				result := mediaResult(chat, info, target, bytes, "cache")
+				result := mediaResult(info, target, bytes, "cache")
 				result.ReadOnly = flags.isReadOnly()
 				return result, nil
 			}
@@ -120,7 +103,7 @@ func downloadExactMedia(ctx context.Context, flags *rootFlags, chat, id, output 
 		if err != nil {
 			return nil, err
 		}
-		result := mediaResult(chat, info, target, bytes, "server")
+		result := mediaResult(info, target, bytes, "server")
 		result.ReadOnly = true
 		return result, nil
 	}
@@ -169,7 +152,7 @@ func downloadExactMedia(ctx context.Context, flags *rootFlags, chat, id, output 
 			return nil, err
 		}
 		defer roReader.Close()
-		info, err = lookupMedia(ctx, roReader, chat, id)
+		info, err = roReader.DB().GetMediaDownloadInfo(chat, id)
 		if err != nil {
 			return nil, err
 		}
@@ -200,7 +183,7 @@ func requireMediaMetadata(info store.MediaDownloadInfo) error {
 // This narrow boundary permits a protocol fake in tests while exercising the
 // real SQLite cache and output behavior used by both direct and owner requests.
 type exactMediaDownloadApp interface {
-	mediaIndex
+	DB() *store.DB
 	WA() app.WAClient
 	ResolveMediaOutputPath(store.MediaDownloadInfo, string) (string, error)
 	RetryMediaMessage(context.Context, string, string, time.Duration, int64) (app.MediaRetryOutcome, error)
@@ -208,7 +191,7 @@ type exactMediaDownloadApp interface {
 
 // maxSize caps the media in bytes; callers resolve it before reaching here.
 func executeExactMediaDownload(ctx context.Context, a exactMediaDownloadApp, chat, id string, retry bool, maxSize int64) (*mediaDownloadResult, error) {
-	info, err := lookupMedia(ctx, a, chat, id)
+	info, err := a.DB().GetMediaDownloadInfo(chat, id)
 	if err != nil {
 		return nil, err
 	}
@@ -223,7 +206,7 @@ func executeExactMediaDownload(ctx context.Context, a exactMediaDownloadApp, cha
 		return nil, err
 	}
 	if hit {
-		return mediaResult(chat, info, target, bytes, "cache"), nil
+		return mediaResult(info, target, bytes, "cache"), nil
 	}
 	if err := requireMediaMetadata(info); err != nil {
 		return nil, err
@@ -237,11 +220,11 @@ func executeExactMediaDownload(ctx context.Context, a exactMediaDownloadApp, cha
 	bytes, err = client.DownloadMediaToFile(ctx, info.DirectPath, info.FileEncSHA256, info.FileSHA256, info.MediaKey, info.FileLength, info.MediaType, "", target, maxSize)
 	source := "server"
 	if err != nil && retry && app.IsExpiredMediaDownload(err) {
-		outcome, recoveryErr := a.RetryMediaMessage(ctx, info.ChatJID, id, 30*time.Second, maxSize)
+		outcome, recoveryErr := a.RetryMediaMessage(ctx, chat, id, 30*time.Second, maxSize)
 		if recoveryErr != nil {
 			return nil, fmt.Errorf("exact media recovery: %w", recoveryErr)
 		}
-		if outcome.ChatJID != info.ChatJID || outcome.MsgID != id {
+		if outcome.ChatJID != chat || outcome.MsgID != id {
 			return nil, fmt.Errorf("mismatched exact media recovery response")
 		}
 		if outcome.Status != "recovered" {
@@ -255,11 +238,11 @@ func executeExactMediaDownload(ctx context.Context, a exactMediaDownloadApp, cha
 	}
 	now := time.Now().UTC()
 	if source == "server" {
-		if err := a.DB().MarkMediaDownloaded(info.ChatJID, id, target, now); err != nil {
+		if err := a.DB().MarkMediaDownloaded(chat, id, target, now); err != nil {
 			return nil, fmt.Errorf("record media download: %w", err)
 		}
 	}
-	result := mediaResult(chat, info, target, bytes, source)
+	result := mediaResult(info, target, bytes, source)
 	result.Recorded = true
 	result.DownloadedAt = now.Format(time.RFC3339Nano)
 	return result, nil

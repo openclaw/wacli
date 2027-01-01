@@ -53,11 +53,22 @@ func (d *DB) CountChats() (int64, error) {
 // Make ties explicit so an indexed alias lookup and the full list agree.
 const chatListOrder = " ORDER BY pinned DESC, last_message_ts DESC, rowid ASC"
 
-// FirstChatAlias returns the row that supplies the displayed chat's flags.
-func (d *DB) FirstChatAlias(phone, lid string) (string, error) {
-	var jid string
-	err := d.sql.QueryRow("SELECT jid FROM chats WHERE jid IN (?, ?)"+chatListOrder+" LIMIT 1", phone, lid).Scan(&jid)
-	return jid, err
+// UpsertLinkedChat keeps the delivery JID usable for exact message reads.
+// Advancing that row can put it first in the merged list. Take archive and
+// mute state from the current first row in the same statement. Pins already
+// sort first and unread counts are summed, so neither should be duplicated.
+func (d *DB) UpsertLinkedChat(lid, phone, name string, ts time.Time) error {
+	_, err := d.sql.Exec(`
+ WITH current AS MATERIALIZED (
+ SELECT archived, muted_until FROM chats WHERE jid IN (?1,?2)`+chatListOrder+` LIMIT 1
+ )
+ INSERT INTO chats(jid, kind, name, last_message_ts, archived, muted_until)
+ VALUES(?1,'dm',?3,?4,COALESCE((SELECT archived FROM current),0),COALESCE((SELECT muted_until FROM current),0))
+ ON CONFLICT(jid) DO UPDATE SET
+ kind=excluded.kind, name=excluded.name,
+ last_message_ts=max(COALESCE(chats.last_message_ts,0),excluded.last_message_ts),
+ archived=excluded.archived, muted_until=excluded.muted_until`, lid, phone, name, unix(ts))
+	return err
 }
 
 func (d *DB) ListChatsFiltered(f ChatListFilter) ([]Chat, error) {

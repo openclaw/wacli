@@ -167,7 +167,7 @@ func bindDelegatedDelete(ctx context.Context, flags *rootFlags, chat, id, sender
 // readOnlyChatAlias reads the session's stored mapping without opening a
 // client. A missed alias can only make the delete refuse, here or when the
 // follow process finds a row the binding did not.
-func readOnlyChatAlias(view sessionAliasReader) chatAliasLookup {
+func readOnlyChatAlias(view *app.App) chatAliasLookup {
 	resolver, err := view.ReadOnlyResolver()
 	if err != nil {
 		return func(context.Context, types.JID) (types.JID, error) { return types.EmptyJID, nil }

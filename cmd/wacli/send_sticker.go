@@ -69,14 +69,20 @@ func sendSticker(ctx context.Context, a sendApp, to types.JID, filePath string, 
 
 	now := time.Now().UTC()
 	name := filepath.Base(filePath)
-	// Keep the wire destination. History has one chat per person.
-	chat, chatName := outboundStickerChat(ctx, a, to)
+	// Keep the exact address returned by send for downloads, replies and context.
+	phone := canonicalOutboundChat(ctx, a.WA(), to)
+	chatName := outboundStickerName(ctx, a, to, phone)
 	var storeErr error
-	if err := a.DB().UpsertChat(chat.String(), chatKindFromJID(chat), chatName, now); err != nil {
+	if to.Server == types.HiddenUserServer && phone.Server == types.DefaultUserServer {
+		err = a.DB().UpsertLinkedChat(to.String(), phone.String(), chatName, now)
+	} else {
+		err = a.DB().UpsertChat(to.String(), chatKindFromJID(to), chatName, now)
+	}
+	if err != nil {
 		storeErr = fmt.Errorf("chat update: %w", err)
 	}
 	if err := a.DB().UpsertMessage(store.UpsertMessageParams{
-		ChatJID:         chat.String(),
+		ChatJID:         to.String(),
 		ChatName:        chatName,
 		MsgID:           id,
 		SenderJID:       "",
@@ -108,35 +114,23 @@ func sendSticker(ctx context.Context, a sendApp, to types.JID, filePath string, 
 	}, nil
 }
 
-// outboundStickerChat picks the chat that records a sent sticker, and its name.
-func outboundStickerChat(ctx context.Context, a sendApp, to types.JID) (types.JID, string) {
-	wire := to.ToNonAD()
-	phone := canonicalOutboundChat(ctx, a.WA(), to)
-	chat := phone
-	if phone != wire {
-		// Sync may have learned the mapping after startup. Advance the row
-		// that already supplies the archive flag, even if both rows exist.
-		if first, err := a.DB().FirstChatAlias(phone.String(), wire.String()); err == nil && first == wire.String() {
-			chat = wire
-		}
+func outboundStickerName(ctx context.Context, a sendApp, wire, phone types.JID) string {
+	if name := strings.TrimSpace(a.WA().ResolveChatName(ctx, phone, "")); name != "" && name != phone.String() && name != wire.String() {
+		return name
 	}
-
-	if name := a.WA().ResolveChatName(ctx, phone, ""); name != phone.String() {
-		return chat, name
-	}
-	// Keep the name stored earlier. A bare address is not a name.
-	if stored, err := a.DB().GetChat(chat.String()); err == nil {
-		if name := strings.TrimSpace(stored.Name); name != "" && name != chat.String() && name != phone.String() {
-			return chat, name
+	for _, key := range jidStrings([]types.JID{wire, phone}) {
+		if stored, err := a.DB().GetChat(key); err == nil {
+			if name := strings.TrimSpace(stored.Name); name != "" && name != wire.String() && name != phone.String() {
+				return name
+			}
 		}
 	}
 	if phone != wire {
-		// A contact can be named under the LID only.
-		if name := a.WA().ResolveChatName(ctx, wire, ""); name != wire.String() {
-			return chat, name
+		if name := strings.TrimSpace(a.WA().ResolveChatName(ctx, wire, "")); name != "" {
+			return name
 		}
 	}
-	return chat, chat.String()
+	return wire.String()
 }
 
 func newStickerMessage(up whatsmeow.UploadResponse, info *waProto.ContextInfo, meta webPStickerMetadata) *waProto.Message {
