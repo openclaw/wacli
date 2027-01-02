@@ -814,7 +814,7 @@ func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *ev
 	if !pm.Edited && !pm.HasContent() && pm.ID != "" && !pm.Chat.IsEmpty() && pm.Chat != types.StatusBroadcastJID {
 		chat := canonicalJIDString(a.canonicalStoreJID(ctx, pm.Chat))
 		if existing, err := a.db.GetMessage(chat, pm.ID); err == nil && !existing.IsUnreadPlaceholder() {
-			if pm.SentByAI != "" && existing.SentByAI == "" {
+			if pm.SentByAI != "" && existing.SentByAI == "" && existing.PayloadPurgedAt == nil {
 				if err := a.markSentByAIForSync(ctx, chat, pm, limits...); err != nil {
 					if !errors.Is(err, errSyncStorageLimitReached) && ctx.Err() == nil {
 						a.emitStoreFailed(pm.ID, pm.Chat.String(), err)

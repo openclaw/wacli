@@ -117,6 +117,37 @@ func TestLateAIMarkRespectsDatabaseSizeLimit(t *testing.T) {
 	}
 }
 
+func TestLateAIMarkOnPurgedMessageIgnoresDatabaseSizeLimit(t *testing.T) {
+	a := newTestApp(t)
+	f := newFakeWA()
+	a.wa = f
+	evt := ackTestMessage("purged")
+	if !a.handleLiveSyncMessage(t.Context(), SyncOptions{}, evt, &atomic.Int64{}, func(string, string) {}, nil) {
+		t.Fatal("first delivery refused")
+	}
+	chat := ackTestChat().String()
+	if err := a.db.MarkMessageRevoked(chat, "purged"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.db.PurgeMessage(chat, "purged"); err != nil {
+		t.Fatal(err)
+	}
+	f.aiMarks = map[types.MessageID]string{"purged": "meta"}
+	evt.Message = &waE2E.Message{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	limits := &syncStorageLimits{app: a, opts: SyncOptions{MaxDBSizeBytes: 1}, cancel: cancel}
+	if !a.handleLiveSyncMessage(ctx, SyncOptions{}, evt, &atomic.Int64{}, func(string, string) {}, nil, limits) {
+		t.Error("repeat of a purged message was not acknowledged")
+	}
+	if err := limits.Err(); err != nil {
+		t.Errorf("repeat of a purged message stopped sync: %v", err)
+	}
+	if row, err := a.db.GetMessage(chat, "purged"); err != nil || row.SentByAI != "" {
+		t.Errorf("purged message sent_by_ai=%q err=%v", row.SentByAI, err)
+	}
+}
+
 func TestScheduledReleaseKeepsAIMark(t *testing.T) {
 	t.Run("live envelope across restart", func(t *testing.T) {
 		dir := t.TempDir()

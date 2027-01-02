@@ -58,7 +58,7 @@ func reconcileScheduled(tx *sql.Tx, p ScheduledPart) error {
 			history=CASE WHEN excluded.envelope IS NULL THEN history WHEN envelope IS NULL THEN excluded.history
 				ELSE min(history,excluded.history) END,
 			push_name=CASE WHEN excluded.msg_id='' THEN push_name ELSE excluded.push_name END,
-			sent_by_ai=CASE WHEN excluded.msg_id='' THEN sent_by_ai ELSE coalesce(excluded.sent_by_ai,sent_by_ai) END,
+			sent_by_ai=CASE WHEN excluded.state='pending' AND envelope IS NOT NULL THEN sent_by_ai ELSE excluded.sent_by_ai END,
 			envelope=CASE WHEN excluded.state='pending' THEN coalesce(envelope,excluded.envelope) ELSE excluded.envelope END,
 			reveal_key=CASE WHEN excluded.state='pending' THEN coalesce(reveal_key,excluded.reveal_key) ELSE excluded.reveal_key END,
 			scheduled_at=CASE WHEN reveal_key IS NULL THEN excluded.scheduled_at ELSE scheduled_at END,

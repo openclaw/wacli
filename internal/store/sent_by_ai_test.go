@@ -416,6 +416,44 @@ func TestSentByAIScheduledAliasWithOlderWriter(t *testing.T) {
 	}
 }
 
+func TestSentByAIScheduledAliasFollowsTheKeptEnvelope(t *testing.T) {
+	const lid, pn = "100000000000042@lid", "15550000042@s.whatsapp.net"
+	at := time.Unix(1700000000, 0)
+	for _, tc := range []struct{ name, pnEnvelope, pnMark, lidMark, want string }{
+		{"phone-number envelope kept without a mark", "sealed-pn", "", "meta", ""},
+		{"phone-number envelope kept with its mark", "sealed-pn", "meta", "", "meta"},
+		{"only the linked-ID envelope", "", "", "meta", "meta"},
+		{"same envelope, marked once", "sealed-lid", "", "meta", "meta"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openTestDB(t)
+			if err := db.UpsertChat(pn, "dm", "Shop", at); err != nil {
+				t.Fatal(err)
+			}
+			part := ScheduledPart{KeyID: "key", ID: "msg", CreatedAt: at.Unix()}
+			stage := func(chat, envelope, mark string) {
+				t.Helper()
+				p := part
+				p.Chat, p.Sender, p.Envelope, p.SentByAI = chat, chat, []byte(envelope), mark
+				if ready, err := db.StageScheduled(p); err != nil || ready != nil {
+					t.Fatalf("stage: ready=%v err=%v", ready, err)
+				}
+			}
+			if tc.pnEnvelope != "" {
+				stage(pn, tc.pnEnvelope, tc.pnMark)
+			}
+			stage(lid, "sealed-lid", tc.lidMark)
+			ready, err := db.StageScheduled(ScheduledPart{Chat: pn, Sender: pn, Alias: lid, KeyID: "key", RevealKey: make([]byte, 32), ScheduledAt: at.Unix() + 60})
+			if err != nil || ready == nil {
+				t.Fatalf("reveal: ready=%+v err=%v", ready, err)
+			}
+			if ready.SentByAI != tc.want {
+				t.Errorf("released sent_by_ai=%q, want %q", ready.SentByAI, tc.want)
+			}
+		})
+	}
+}
+
 func openBeforeSentByAI(t *testing.T, path string) *DB {
 	t.Helper()
 	schema, migrations := coreSchemaSQL, schemaMigrations
