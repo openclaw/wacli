@@ -20,7 +20,7 @@ func migrateSentByAI(d *DB) error {
 	if err := createMessageChangeTriggers(tx); err != nil {
 		return err
 	}
-	// Older writers purge and move messages with their own column lists.
+	// Older writers purge, move and retire rows with their own column lists.
 	if _, err := tx.Exec(`CREATE TRIGGER IF NOT EXISTS sent_by_ai_purge AFTER UPDATE OF payload_purged_at ON messages
 		WHEN new.payload_purged_at IS NOT NULL AND new.sent_by_ai IS NOT NULL
 		BEGIN UPDATE messages SET sent_by_ai=NULL WHERE rowid=new.rowid; END;
@@ -35,7 +35,11 @@ func migrateSentByAI(d *DB) error {
 		BEGIN UPDATE messages SET sent_by_ai=new.sent_by_ai
 			WHERE new.state='released' AND chat_jid=new.chat_jid AND msg_id=new.msg_id AND sender_jid=new.sender_jid
 			AND from_me=0 AND sent_by_ai IS NULL AND payload_purged_at IS NULL;
-		UPDATE scheduled_messages SET sent_by_ai=NULL WHERE rowid=new.rowid; END;`); err != nil {
+		UPDATE scheduled_messages SET sent_by_ai=NULL WHERE rowid=new.rowid; END;
+	CREATE TRIGGER IF NOT EXISTS sent_by_ai_scheduled_alias AFTER DELETE ON scheduled_messages
+		WHEN old.sent_by_ai IS NOT NULL AND old.envelope IS NOT NULL
+		BEGIN UPDATE scheduled_messages SET sent_by_ai=old.sent_by_ai
+			WHERE key_id=old.key_id AND msg_id=old.msg_id AND envelope=old.envelope AND sent_by_ai IS NULL; END;`); err != nil {
 		return err
 	}
 	return tx.Commit()

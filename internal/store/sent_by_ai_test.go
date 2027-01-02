@@ -320,6 +320,102 @@ func TestSentByAIScheduledWithOlderWriter(t *testing.T) {
 	}
 }
 
+// reconcileScheduled as 0.31.0 runs it, without the AI mark column.
+const olderReconcileScheduled = `INSERT INTO scheduled_messages
+		(chat_jid,sender_jid,key_id,msg_id,created_at,push_name,envelope,reveal_key,scheduled_at,history,envelope_at,key_at,cipher_hash,cancel_event,state)
+		SELECT ?,?,key_id,msg_id,created_at,push_name,envelope,reveal_key,scheduled_at,history,envelope_at,key_at,cipher_hash,cancel_event,state
+		FROM scheduled_messages WHERE chat_jid IN (?,?) AND sender_jid IN (?,?) AND NOT (chat_jid=? AND sender_jid=?)
+		ON CONFLICT(chat_jid,sender_jid,key_id) DO UPDATE SET
+			msg_id=CASE WHEN excluded.msg_id='' THEN msg_id ELSE excluded.msg_id END,
+			created_at=max(created_at,excluded.created_at),
+			envelope_at=coalesce(envelope_at,excluded.envelope_at),
+			key_at=coalesce(key_at,excluded.key_at),
+			history=CASE WHEN excluded.envelope IS NULL THEN history WHEN envelope IS NULL THEN excluded.history
+				ELSE min(history,excluded.history) END,
+			push_name=CASE WHEN excluded.msg_id='' THEN push_name ELSE excluded.push_name END,
+			envelope=CASE WHEN excluded.state='pending' THEN coalesce(envelope,excluded.envelope) ELSE excluded.envelope END,
+			reveal_key=CASE WHEN excluded.state='pending' THEN coalesce(reveal_key,excluded.reveal_key) ELSE excluded.reveal_key END,
+			scheduled_at=CASE WHEN reveal_key IS NULL THEN excluded.scheduled_at ELSE scheduled_at END,
+			cipher_hash=coalesce(excluded.cipher_hash,cipher_hash),
+			cancel_event=CASE WHEN excluded.created_at>=created_at THEN excluded.cancel_event ELSE cancel_event END,
+			state=CASE WHEN excluded.state='pending' THEN state ELSE excluded.state END
+		WHERE state='pending' OR (state='canceled' AND excluded.state='canceled')
+			OR (excluded.state='released' AND excluded.envelope IS NULL);
+	DELETE FROM scheduled_messages WHERE chat_jid IN (?,?) AND sender_jid IN (?,?) AND NOT (chat_jid=? AND sender_jid=?)`
+
+func TestSentByAIScheduledAliasWithOlderWriter(t *testing.T) {
+	const lid, pn = "100000000000042@lid", "15550000042@s.whatsapp.net"
+	db := openTestDB(t)
+	at := time.Unix(1700000000, 0)
+	for _, chat := range []string{lid, pn} {
+		if err := db.UpsertChat(chat, "dm", "Shop", at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stage := func(chat, id, key, envelope, mark string) {
+		t.Helper()
+		part := ScheduledPart{Chat: chat, Sender: chat, KeyID: key, ID: id, CreatedAt: at.Unix(), Envelope: []byte(envelope), SentByAI: mark}
+		if ready, err := db.StageScheduled(part); err != nil || ready != nil {
+			t.Fatalf("stage %s: ready=%v err=%v", id, ready, err)
+		}
+	}
+	mark := func(chat, key string) string {
+		t.Helper()
+		var m sql.NullString
+		if err := db.sql.QueryRow(`SELECT sent_by_ai FROM scheduled_messages WHERE chat_jid=? AND key_id=?`, chat, key).Scan(&m); err != nil {
+			t.Fatal(err)
+		}
+		return m.String
+	}
+	stage(lid, "moved", "key:moved", "sealed-moved", "meta")
+	stage(lid, "kept", "key:kept", "sealed-lid", "meta")
+	stage(pn, "kept", "key:kept", "sealed-pn", "")
+	stage(pn, "done", "key:done", "sealed-done", "")
+	if _, err := db.sql.Exec(retireScheduled+`WHERE chat_jid=? AND key_id='key:done'`, "canceled", pn); err != nil {
+		t.Fatal(err)
+	}
+	stage(lid, "done", "key:done", "sealed-done", "meta")
+
+	// 0.31.0 learns the phone number when the reveal arrives, moves the
+	// parked envelope and releases it in the same run.
+	if _, err := db.sql.Exec(olderReconcileScheduled, pn, pn, lid, pn, lid, pn, pn, pn, lid, pn, lid, pn, pn, pn); err != nil {
+		t.Fatal(err)
+	}
+	if got := mark(pn, "key:moved"); got != "meta" {
+		t.Errorf("moved schedule sent_by_ai=%q, want meta", got)
+	}
+	if got := mark(pn, "key:kept"); got != "" {
+		t.Errorf("schedule with another envelope got sent_by_ai=%q", got)
+	}
+	if got := mark(pn, "key:done"); got != "" {
+		t.Errorf("retired schedule got sent_by_ai=%q", got)
+	}
+	ready, err := db.StageScheduled(ScheduledPart{Chat: pn, Sender: pn, KeyID: "key:moved", RevealKey: make([]byte, 32), ScheduledAt: at.Unix() + 60})
+	if err != nil || ready == nil {
+		t.Fatalf("reveal: ready=%+v err=%v", ready, err)
+	}
+	ready.SentByAI = ""
+	if err := db.UpsertMessage(UpsertMessageParams{ChatJID: pn, MsgID: "moved", SenderJID: pn, Timestamp: time.Unix(ready.ScheduledAt, 0), Text: "hello", Scheduled: ready}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.sql.Exec(strings.Replace(retireScheduled, " sent_by_ai=NULL,", "", 1)+`WHERE chat_jid=? AND key_id=? AND state='released'`, "released", pn, ready.KeyID); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := db.GetMessage(pn, "moved"); err != nil || m.SentByAI != "meta" {
+		t.Errorf("released after the move: sent_by_ai=%q err=%v, want meta", m.SentByAI, err)
+	}
+
+	const a, b = "15550000043@s.whatsapp.net", "15550000044@s.whatsapp.net"
+	stage(a, "twin", "key:twin", "sealed-twin", "meta")
+	stage(b, "other-id", "key:twin", "sealed-twin", "")
+	if _, err := db.sql.Exec(`DELETE FROM scheduled_messages WHERE chat_jid=?`, a); err != nil {
+		t.Fatal(err)
+	}
+	if got := mark(b, "key:twin"); got != "" {
+		t.Errorf("schedule with another message id got sent_by_ai=%q", got)
+	}
+}
+
 func openBeforeSentByAI(t *testing.T, path string) *DB {
 	t.Helper()
 	schema, migrations := coreSchemaSQL, schemaMigrations
