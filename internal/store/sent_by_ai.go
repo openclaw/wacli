@@ -29,7 +29,7 @@ func migrateSentByAI(d *DB) error {
 		BEGIN UPDATE messages SET sent_by_ai=old.sent_by_ai
 			WHERE msg_id=old.msg_id AND sent_by_ai IS NULL AND payload_purged_at IS NULL
 			AND chat_jid=(SELECT new_chat_jid FROM message_changes WHERE operation='identity_move'
-				AND chat_jid=old.chat_jid AND msg_id=old.msg_id ORDER BY sequence DESC LIMIT 1); END;`); err != nil {
+				AND chat_jid=old.chat_jid ORDER BY sequence DESC LIMIT 1); END;`); err != nil {
 		return err
 	}
 	return tx.Commit()

@@ -187,10 +187,29 @@ func TestSentByAIWithOlderWriter(t *testing.T) {
 	put(lid, "deleted", "meta")
 	exec(`DELETE FROM messages WHERE chat_jid=? AND msg_id='deleted'`, lid)
 	before := journal()
+	olderIdentityMove(t, db, lid, pn)
+	if got := journal() - before; got != 2 {
+		t.Errorf("older identity move added %d journal entries, want its 2 moves", got)
+	}
+	for _, tc := range []struct{ chat, id, want string }{
+		{pn, "lid-only", "meta"},
+		{pn, "both", "third_party"},
+		{other, "lid-only", ""},
+		{other, "deleted", ""},
+	} {
+		if m := mark(tc.chat, tc.id); m.String != tc.want {
+			t.Errorf("%s %s: sent_by_ai=%q, want %q", tc.chat, tc.id, m.String, tc.want)
+		}
+	}
+}
+
+func olderIdentityMove(t *testing.T, db *DB, lid, pn string) {
+	t.Helper()
 	tx, err := db.sql.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer tx.Rollback()
 	for _, q := range []string{
 		`INSERT INTO message_changes(recorded_at,operation,chat_jid,msg_id,new_chat_jid,reason,message_ts)
 			SELECT CAST(strftime('%s','now') AS INTEGER),'identity_move',chat_jid,msg_id,?2,'identity_normalization',ts FROM messages WHERE chat_jid=?1 ORDER BY rowid`,
@@ -209,17 +228,38 @@ func TestSentByAIWithOlderWriter(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	if got := journal() - before; got != 2 {
-		t.Errorf("older identity move added %d journal entries, want its 2 moves", got)
+}
+
+func TestSentByAIMoveBeyondJournalCap(t *testing.T) {
+	const lid, pn = "100000000000042@lid", "15550000042@s.whatsapp.net"
+	db := openTestDB(t)
+	at := time.Unix(1700000000, 0)
+	for _, chat := range []string{lid, pn} {
+		if err := db.UpsertChat(chat, "dm", "Shop", at); err != nil {
+			t.Fatal(err)
+		}
 	}
-	for _, tc := range []struct{ chat, id, want string }{
-		{pn, "lid-only", "meta"},
-		{pn, "both", "third_party"},
-		{other, "lid-only", ""},
-		{other, "deleted", ""},
-	} {
-		if m := mark(tc.chat, tc.id); m.String != tc.want {
-			t.Errorf("%s %s: sent_by_ai=%q, want %q", tc.chat, tc.id, m.String, tc.want)
+	if _, err := db.sql.Exec(`DROP TRIGGER changes_added; CREATE TRIGGER changes_added AFTER INSERT ON message_changes BEGIN
+ UPDATE change_state SET retained_count=retained_count+1 WHERE id=1;` + strings.ReplaceAll(changeCleanupSQL, "100000", "2") + `END`); err != nil {
+		t.Fatal(err)
+	}
+	put := func(chat, id, mark string) {
+		t.Helper()
+		if err := db.UpsertMessage(UpsertMessageParams{ChatJID: chat, MsgID: id, SenderJID: chat, Timestamp: at, Text: "hello", SentByAI: mark}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(pn, "both", "")
+	put(lid, "lid-only", "meta")
+	put(lid, "both", "third_party")
+	for _, id := range []string{"a", "b", "c"} {
+		put(lid, id, "")
+	}
+	olderIdentityMove(t, db, lid, pn)
+	for _, tc := range []struct{ id, want string }{{"lid-only", "meta"}, {"both", "third_party"}} {
+		var m sql.NullString
+		if err := db.sql.QueryRow(`SELECT sent_by_ai FROM messages WHERE chat_jid=? AND msg_id=?`, pn, tc.id).Scan(&m); err != nil || m.String != tc.want {
+			t.Errorf("%s after a move longer than the journal: sent_by_ai=%q err=%v, want %q", tc.id, m.String, err, tc.want)
 		}
 	}
 }
