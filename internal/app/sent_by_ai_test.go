@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"database/sql"
 	"path/filepath"
 	"sync/atomic"
@@ -89,6 +90,30 @@ func TestSentByAIFollowsStoredMessage(t *testing.T) {
 	deliver(a, contentless("purged"))
 	if mark, _ := column("purged"); mark.Valid {
 		t.Errorf("purged row stores sent_by_ai=%q", mark.String)
+	}
+}
+
+func TestLateAIMarkRespectsDatabaseSizeLimit(t *testing.T) {
+	a := newTestApp(t)
+	f := newFakeWA()
+	a.wa = f
+	evt := ackTestMessage("late")
+	if !a.handleLiveSyncMessage(t.Context(), SyncOptions{}, evt, &atomic.Int64{}, func(string, string) {}, nil) {
+		t.Fatal("first delivery refused")
+	}
+	f.aiMarks = map[types.MessageID]string{"late": "meta"}
+	evt.Message = &waE2E.Message{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	limits := &syncStorageLimits{app: a, opts: SyncOptions{MaxDBSizeBytes: 1}, cancel: cancel}
+	if a.handleLiveSyncMessage(ctx, SyncOptions{}, evt, &atomic.Int64{}, func(string, string) {}, nil, limits) {
+		t.Error("over-limit mark update was acknowledged")
+	}
+	if limits.Err() == nil {
+		t.Error("over-limit mark update did not stop sync")
+	}
+	if row, err := a.db.GetMessage(ackTestChat().String(), "late"); err != nil || row.SentByAI != "" {
+		t.Errorf("over-limit mark update stored sent_by_ai=%q err=%v", row.SentByAI, err)
 	}
 }
 

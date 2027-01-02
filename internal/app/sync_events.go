@@ -815,8 +815,10 @@ func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *ev
 		chat := canonicalJIDString(a.canonicalStoreJID(ctx, pm.Chat))
 		if existing, err := a.db.GetMessage(chat, pm.ID); err == nil && !existing.IsUnreadPlaceholder() {
 			if pm.SentByAI != "" && existing.SentByAI == "" {
-				if err := a.messageDB(ctx).MarkSentByAI(chat, pm.ID, pm.SentByAI); err != nil {
-					a.emitStoreFailed(pm.ID, pm.Chat.String(), err)
+				if err := a.markSentByAIForSync(ctx, chat, pm, limits...); err != nil {
+					if !errors.Is(err, errSyncStorageLimitReached) && ctx.Err() == nil {
+						a.emitStoreFailed(pm.ID, pm.Chat.String(), err)
+					}
 					return false
 				}
 			}
@@ -1270,6 +1272,16 @@ func (a *App) storeParsedMessageForSync(ctx context.Context, pm wa.ParsedMessage
 		return limits[0].StoreParsedMessage(ctx, pm, options)
 	}
 	return a.storeParsedMessage(ctx, pm, options)
+}
+
+func (a *App) markSentByAIForSync(ctx context.Context, chat string, pm wa.ParsedMessage, limits ...*syncStorageLimits) error {
+	mark := func() error { return a.messageDB(ctx).MarkSentByAI(chat, pm.ID, pm.SentByAI) }
+	if len(limits) > 0 && limits[0] != nil {
+		before := limits[0].opts
+		before.MaxMessages = 0
+		return limits[0].write(before, mark)
+	}
+	return mark()
 }
 
 func (a *App) decryptEncryptedReaction(ctx context.Context, pm *wa.ParsedMessage, msg *events.Message) bool {
