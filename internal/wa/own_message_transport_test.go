@@ -117,8 +117,9 @@ func TestHousekeepingReceiptRealTransport(t *testing.T) {
 }
 
 type transportFixture struct {
-	static *keys.KeyPair
-	cert   []byte
+	static     *keys.KeyPair
+	cert       []byte
+	allowRetry bool
 }
 
 func newTransportFixture(t *testing.T) transportFixture {
@@ -129,7 +130,7 @@ func newTransportFixture(t *testing.T) transportFixture {
 	whatsmeow.WACertPubKey = *root.Pub
 	t.Cleanup(func() { whatsmeow.WACertPubKey = previous })
 	static := keys.NewKeyPair()
-	return transportFixture{static, ownTransportCertificate(t, root, static)}
+	return transportFixture{static: static, cert: ownTransportCertificate(t, root, static)}
 }
 
 type transportSender func(id string, chat types.JID, at time.Time, notify, text string) waBinary.Node
@@ -158,7 +159,7 @@ func (s transportSync) deliver(t *testing.T, ctx context.Context, id string, nod
 	}
 }
 
-func (fixture transportFixture) sync(t *testing.T, dir string, run func(context.Context, transportSync) error) {
+func (fixture transportFixture) sync(t *testing.T, dir string, run func(context.Context, transportSync) error, configure ...func(*app.SyncOptions)) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -200,7 +201,7 @@ func (fixture transportFixture) sync(t *testing.T, dir string, run func(context.
 				return
 			}
 			if node.Tag == "receipt" {
-				if kind := fmt.Sprint(node.Attrs["type"]); kind != "inactive" && kind != "sender" {
+				if kind := fmt.Sprint(node.Attrs["type"]); kind != "inactive" && kind != "sender" && (kind != "retry" || !fixture.allowRetry) {
 					t.Errorf("unexpected receipt type %s: automatic acknowledgement must stay local", kind)
 				}
 				if err := peer.write(ctx, waBinary.Node{Tag: "ack", Attrs: waBinary.Attrs{"id": node.Attrs["id"], "class": "receipt", "type": node.Attrs["type"], "from": node.Attrs["to"]}}); err != nil {
@@ -239,7 +240,7 @@ func (fixture transportFixture) sync(t *testing.T, dir string, run func(context.
 			t.Error("SDK did not drain disconnect")
 		}
 	}()
-	_, err = a.Sync(ctx, app.SyncOptions{
+	opts := app.SyncOptions{
 		Mode:         app.SyncModeOnce,
 		IdleExit:     20 * time.Millisecond,
 		PresenceMode: app.SyncPresenceModeQuiet,
@@ -253,8 +254,11 @@ func (fixture transportFixture) sync(t *testing.T, dir string, run func(context.
 			defer cli.RemoveEventHandler(observer)
 			return run(ctx, transportSync{a, cli.Store, peer, seen, receipts})
 		},
-	})
-	if err != nil {
+	}
+	for _, apply := range configure {
+		apply(&opts)
+	}
+	if _, err := a.Sync(ctx, opts); err != nil {
 		t.Fatal(err)
 	}
 }

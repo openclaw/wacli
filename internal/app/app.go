@@ -102,6 +102,7 @@ type WAClient interface {
 	SendPresence(ctx context.Context, presence types.Presence) error
 	SubscribePresence(ctx context.Context, jid types.JID) error
 	ParseWebMessage(chatJID types.JID, webMsg *waWeb.WebMessageInfo) (*events.Message, error)
+	SentByAI(info types.MessageInfo) string
 	DecryptReaction(ctx context.Context, reaction *events.Message) (*waProto.ReactionMessage, error)
 	SendHistorySyncReceipt(ctx context.Context, id types.MessageID) error
 	DownloadHistorySync(ctx context.Context, notif *waE2E.HistorySyncNotification) (*waHistorySync.HistorySync, error)

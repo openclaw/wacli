@@ -24,13 +24,13 @@ func migrateScheduledMessages(d *DB) error {
 
 // ScheduledPart carries either an encrypted envelope or the server's release.
 type ScheduledPart struct {
-	History                                  bool
-	Chat, Sender, Alias, KeyID, ID, PushName string
-	CreatedAt, ScheduledAt                   int64
-	Envelope, RevealKey                      []byte
+	History                                            bool
+	Chat, Sender, Alias, KeyID, ID, PushName, SentByAI string
+	CreatedAt, ScheduledAt                             int64
+	Envelope, RevealKey                                []byte
 }
 
-const retireScheduled = `UPDATE scheduled_messages SET envelope=NULL, reveal_key=NULL, push_name='', state=? `
+const retireScheduled = `UPDATE scheduled_messages SET envelope=NULL, reveal_key=NULL, push_name='', sent_by_ai=NULL, state=? `
 
 // A phone mapping can first become available between the two deliveries.
 // Move the parked identity before matching either a release or a cancellation.
@@ -47,8 +47,8 @@ func reconcileScheduled(tx *sql.Tx, p ScheduledPart) error {
 	// If both forms have a row, keep a terminal decision over any pending
 	// payload. Otherwise combine the envelope and key without losing either.
 	if _, err := tx.Exec(`INSERT INTO scheduled_messages
-		(chat_jid,sender_jid,key_id,msg_id,created_at,push_name,envelope,reveal_key,scheduled_at,history,envelope_at,key_at,cipher_hash,cancel_event,state)
-		SELECT ?,?,key_id,msg_id,created_at,push_name,envelope,reveal_key,scheduled_at,history,envelope_at,key_at,cipher_hash,cancel_event,state
+		(chat_jid,sender_jid,key_id,msg_id,created_at,push_name,sent_by_ai,envelope,reveal_key,scheduled_at,history,envelope_at,key_at,cipher_hash,cancel_event,state)
+		SELECT ?,?,key_id,msg_id,created_at,push_name,sent_by_ai,envelope,reveal_key,scheduled_at,history,envelope_at,key_at,cipher_hash,cancel_event,state
 		FROM scheduled_messages WHERE `+aliases+`
 		ON CONFLICT(chat_jid,sender_jid,key_id) DO UPDATE SET
 			msg_id=CASE WHEN excluded.msg_id='' THEN msg_id ELSE excluded.msg_id END,
@@ -58,6 +58,7 @@ func reconcileScheduled(tx *sql.Tx, p ScheduledPart) error {
 			history=CASE WHEN excluded.envelope IS NULL THEN history WHEN envelope IS NULL THEN excluded.history
 				ELSE min(history,excluded.history) END,
 			push_name=CASE WHEN excluded.msg_id='' THEN push_name ELSE excluded.push_name END,
+			sent_by_ai=CASE WHEN excluded.state='pending' AND envelope IS NOT NULL THEN sent_by_ai ELSE excluded.sent_by_ai END,
 			envelope=CASE WHEN excluded.state='pending' THEN coalesce(envelope,excluded.envelope) ELSE excluded.envelope END,
 			reveal_key=CASE WHEN excluded.state='pending' THEN coalesce(reveal_key,excluded.reveal_key) ELSE excluded.reveal_key END,
 			scheduled_at=CASE WHEN reveal_key IS NULL THEN excluded.scheduled_at ELSE scheduled_at END,
@@ -94,8 +95,8 @@ func (d *DB) StageScheduled(p ScheduledPart) (*ScheduledPart, error) {
 			keyAt = sql.NullInt64{Int64: time.Now().UnixNano(), Valid: true}
 		}
 		if _, err := tx.Exec(`INSERT INTO scheduled_messages
-		(chat_jid,sender_jid,key_id,msg_id,created_at,push_name,envelope,reveal_key,scheduled_at,history,envelope_at,key_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+		(chat_jid,sender_jid,key_id,msg_id,created_at,push_name,sent_by_ai,envelope,reveal_key,scheduled_at,history,envelope_at,key_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(chat_jid,sender_jid,key_id) DO UPDATE SET
 			msg_id=CASE WHEN excluded.envelope IS NULL THEN msg_id ELSE excluded.msg_id END,
 			created_at=max(created_at,excluded.created_at),
@@ -104,19 +105,20 @@ func (d *DB) StageScheduled(p ScheduledPart) (*ScheduledPart, error) {
 			history=CASE WHEN excluded.envelope IS NULL THEN history WHEN envelope IS NULL THEN excluded.history
 				ELSE min(history,excluded.history) END,
 			push_name=CASE WHEN excluded.envelope IS NULL THEN push_name ELSE excluded.push_name END,
+			sent_by_ai=CASE WHEN excluded.envelope IS NULL THEN sent_by_ai ELSE coalesce(excluded.sent_by_ai,sent_by_ai) END,
 			envelope=coalesce(excluded.envelope,envelope),
 			reveal_key=coalesce(excluded.reveal_key,reveal_key),
 			scheduled_at=CASE WHEN excluded.reveal_key IS NULL THEN scheduled_at ELSE excluded.scheduled_at END
 		WHERE state='pending' AND (msg_id='' OR excluded.msg_id='' OR msg_id=excluded.msg_id)`,
-			p.Chat, p.Sender, p.KeyID, p.ID, p.CreatedAt, p.PushName, p.Envelope, p.RevealKey, p.ScheduledAt, p.History, envelopeAt, keyAt); err != nil {
+			p.Chat, p.Sender, p.KeyID, p.ID, p.CreatedAt, p.PushName, nullString(p.SentByAI), p.Envelope, p.RevealKey, p.ScheduledAt, p.History, envelopeAt, keyAt); err != nil {
 			return nil, err
 		}
 	}
 
 	var retry bool
-	err = tx.QueryRow(`SELECT msg_id,created_at,push_name,envelope,reveal_key,scheduled_at,(history AND coalesce(envelope_at>=key_at,0)),state='released'
+	err = tx.QueryRow(`SELECT msg_id,created_at,push_name,coalesce(sent_by_ai,''),envelope,reveal_key,scheduled_at,(history AND coalesce(envelope_at>=key_at,0)),state='released'
 		FROM scheduled_messages WHERE chat_jid=? AND sender_jid=? AND key_id=? AND (state='pending' OR (state='released' AND envelope IS NOT NULL))`,
-		p.Chat, p.Sender, p.KeyID).Scan(&p.ID, &p.CreatedAt, &p.PushName, &p.Envelope, &p.RevealKey, &p.ScheduledAt, &p.History, &retry)
+		p.Chat, p.Sender, p.KeyID).Scan(&p.ID, &p.CreatedAt, &p.PushName, &p.SentByAI, &p.Envelope, &p.RevealKey, &p.ScheduledAt, &p.History, &retry)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, tx.Commit()
 	}

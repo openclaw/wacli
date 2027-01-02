@@ -35,6 +35,7 @@ type Client struct {
 	healthGeneration    atomic.Uint64
 	phoneRecovery       atomic.Pointer[phoneRecoveryWait]
 	healthProbeInFlight atomic.Bool
+	aiMarks             aiMarks
 	opts                Options
 
 	mu              sync.Mutex

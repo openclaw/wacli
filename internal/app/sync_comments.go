@@ -50,6 +50,7 @@ func (a *App) decryptComment(ctx context.Context, pm *wa.ParsedMessage, evt *eve
 	}
 	decoded.SenderJID, decoded.FromMe = pm.SenderJID, pm.FromMe
 	decoded.StarredKnown, decoded.Starred = pm.StarredKnown, pm.Starred
+	decoded.SentByAI = pm.SentByAI
 	*pm = decoded
 	return true
 }

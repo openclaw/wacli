@@ -60,6 +60,7 @@ type fakeWA struct {
 	groups          map[types.JID]*types.GroupInfo
 	news            map[types.JID]*types.NewsletterMetadata
 	lids            map[types.JID]types.JID
+	aiMarks         map[types.MessageID]string
 
 	groupInfoCalls int
 	groupInfoErr   error
@@ -847,6 +848,12 @@ func (f *fakeWA) SubscribePresence(ctx context.Context, jid types.JID) error {
 	return nil
 }
 
+func (f *fakeWA) SentByAI(info types.MessageInfo) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.aiMarks[info.ID]
+}
+
 func (f *fakeWA) DecryptReaction(ctx context.Context, reaction *events.Message) (*waProto.ReactionMessage, error) {
 	if f.decryptReactionPanic != "" {
 		panic(f.decryptReactionPanic)
@@ -915,7 +922,8 @@ func (f *fakeWA) ParseWebMessage(chatJID types.JID, webMsg *waWeb.WebMessageInfo
 			ID:        webMsg.GetKey().GetID(),
 			Timestamp: time.Unix(int64(webMsg.GetMessageTimestamp()), 0).UTC(),
 		},
-		RawMessage: webMsg.GetMessage(),
+		RawMessage:   webMsg.GetMessage(),
+		SourceWebMsg: webMsg,
 	}
 	evt.UnwrapRaw()
 	return evt, nil

@@ -718,9 +718,10 @@ func testBacklogHistory(t *testing.T, peer bool) {
 	own := cli.Store.ID.ToNonAD()
 	send := newTransportPayloadSender(t, t.Context(), cli.Store, own)
 	nested := &waWeb.WebMessageInfo{
-		Key:              &waCommon.MessageKey{RemoteJID: proto.String(replayChat.String()), ID: proto.String("nested")},
-		MessageTimestamp: proto.Uint64(uint64(time.Now().Unix())),
-		Message:          &waE2E.Message{Conversation: proto.String("from history")},
+		Key:               &waCommon.MessageKey{RemoteJID: proto.String(replayChat.String()), ID: proto.String("nested")},
+		MessageTimestamp:  proto.Uint64(uint64(time.Now().Unix())),
+		Message:           &waE2E.Message{Conversation: proto.String("from history")},
+		Is1PBizBotMessage: proto.Bool(true),
 	}
 	raw, err := proto.Marshal(&waHistorySync.HistorySync{
 		SyncType:      waHistorySync.HistorySync_RECENT.Enum(),
@@ -820,6 +821,10 @@ func testBacklogHistory(t *testing.T, peer bool) {
 			attempt.check(t, 2)
 			if attempt.history != 1 || len(s.pending) != 0 {
 				t.Fatalf("history receipts=%d pending=%d", attempt.history, len(s.pending))
+			}
+			var mark string
+			if err := db.QueryRow(`SELECT COALESCE(sent_by_ai,'') FROM messages WHERE msg_id='nested'`).Scan(&mark); err != nil || mark != "meta" {
+				t.Fatalf("history sent_by_ai=%q err=%v", mark, err)
 			}
 		}
 	}

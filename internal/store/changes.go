@@ -50,8 +50,23 @@ func migrateChanges(d *DB) error {
  UPDATE change_state SET retained_count=retained_count+1 WHERE id=1;` + changeCleanupSQL + `END;`); err != nil {
 		return err
 	}
-	// All durable message columns are meaningful except internal edit ordering and
-	// repeat tombstone recording times. Compare actual stored values, not inputs.
+	if err = createMessageChangeTriggers(tx); err != nil {
+		return err
+	}
+	// Purge invalidates replay if removing a retained reference makes it incomplete.
+	if _, err = tx.Exec(`DROP TRIGGER IF EXISTS changes_payload_purge;
+ CREATE TRIGGER changes_payload_purge AFTER INSERT ON message_payload_purges BEGIN
+ DELETE FROM message_changes WHERE chat_jid=new.chat_jid AND msg_id=new.msg_id;
+ END`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func createMessageChangeTriggers(tx *sql.Tx) error {
+	// All durable message columns are meaningful except internal ordering, delivery
+	// bookkeeping and repeat tombstone recording times. Compare actual stored
+	// values, not inputs.
 	rows, err := tx.Query(`PRAGMA table_info(messages)`)
 	if err != nil {
 		return err
@@ -65,7 +80,12 @@ func migrateChanges(d *DB) error {
 			rows.Close()
 			return err
 		}
-		if name == "edited_ts" || name == "content_ts" || name == "deleted_at" {
+		switch name {
+		case "edited_ts", "content_ts", "deleted_at",
+			"poll_retries", "awaiting_original", "original_rowid", "counted_live", "group_author_lid":
+			continue
+		case "sent_by_ai":
+			fields = append(fields, "(old.sent_by_ai IS NOT new.sent_by_ai AND new.payload_purged_at IS NULL)")
 			continue
 		}
 		fields = append(fields, "old."+name+" IS NOT new."+name)
@@ -111,14 +131,7 @@ func migrateChanges(d *DB) error {
 			return err
 		}
 	}
-	// Purge invalidates replay if removing a retained reference makes it incomplete.
-	if _, err = tx.Exec(`DROP TRIGGER IF EXISTS changes_payload_purge;
- CREATE TRIGGER changes_payload_purge AFTER INSERT ON message_payload_purges BEGIN
- DELETE FROM message_changes WHERE chat_jid=new.chat_jid AND msg_id=new.msg_id;
- END`); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return nil
 }
 func (d *DB) cleanupChanges() error {
 	exists, err := d.tableExists("change_state")

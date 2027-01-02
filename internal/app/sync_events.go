@@ -795,6 +795,12 @@ func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *ev
 	if pm.Housekeeping {
 		return a.handleHousekeeping(ctx, pm, limits...)
 	}
+	if pm.SentByAI == "" && !pm.Edited && !pm.Revoked && pm.ID == v.Info.ID {
+		pm.SentByAI = a.wa.SentByAI(v.Info)
+		if pm.SentByAI == "" && opts.scheduled != nil {
+			pm.SentByAI = opts.scheduled.SentByAI
+		}
+	}
 	contentReady := true
 	if v.Message.GetEncCommentMessage() != nil {
 		contentReady = a.decryptComment(ctx, &pm, v)
@@ -808,6 +814,14 @@ func (a *App) handleLiveSyncMessage(ctx context.Context, opts SyncOptions, v *ev
 	if !pm.Edited && !pm.HasContent() && pm.ID != "" && !pm.Chat.IsEmpty() && pm.Chat != types.StatusBroadcastJID {
 		chat := canonicalJIDString(a.canonicalStoreJID(ctx, pm.Chat))
 		if existing, err := a.db.GetMessage(chat, pm.ID); err == nil && !existing.IsUnreadPlaceholder() {
+			if pm.SentByAI != "" && existing.SentByAI == "" && existing.PayloadPurgedAt == nil {
+				if err := a.markSentByAIForSync(ctx, chat, pm, limits...); err != nil {
+					if !errors.Is(err, errSyncStorageLimitReached) && ctx.Err() == nil {
+						a.emitStoreFailed(pm.ID, pm.Chat.String(), err)
+					}
+					return false
+				}
+			}
 			return contentReady
 		}
 	}
@@ -1258,6 +1272,16 @@ func (a *App) storeParsedMessageForSync(ctx context.Context, pm wa.ParsedMessage
 		return limits[0].StoreParsedMessage(ctx, pm, options)
 	}
 	return a.storeParsedMessage(ctx, pm, options)
+}
+
+func (a *App) markSentByAIForSync(ctx context.Context, chat string, pm wa.ParsedMessage, limits ...*syncStorageLimits) error {
+	mark := func() error { return a.messageDB(ctx).MarkSentByAI(chat, pm.ID, pm.SentByAI) }
+	if len(limits) > 0 && limits[0] != nil {
+		before := limits[0].opts
+		before.MaxMessages = 0
+		return limits[0].write(before, mark)
+	}
+	return mark()
 }
 
 func (a *App) decryptEncryptedReaction(ctx context.Context, pm *wa.ParsedMessage, msg *events.Message) bool {

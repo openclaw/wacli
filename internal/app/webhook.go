@@ -210,9 +210,19 @@ func (a *App) newSyncWebhookPayload(ctx context.Context, pm wa.ParsedMessage) sy
 	// A replay may omit the HD wrapper. Publish only the link the archive
 	// resolves against a matching standard copy, including on redelivery.
 	pm.ParentMsgID, pm.AssociationType = "", ""
-	if a.db != nil && pm.Media != nil && (pm.Media.Type == "image" || pm.Media.Type == "video" || pm.Media.Type == "gif") {
-		if row, err := a.db.GetMessage(canonicalJIDString(pm.Chat), pm.ID); err == nil && row.MediaType == pm.Media.Type && row.FromMe == pm.FromMe {
-			pm.ParentMsgID, pm.AssociationType = row.ParentMsgID, row.AssociationType
+	hd := pm.Media != nil && (pm.Media.Type == "image" || pm.Media.Type == "video" || pm.Media.Type == "gif")
+	ordinary := !pm.Edited && !pm.Revoked
+	if ordinary {
+		pm.SentByAI = ""
+	}
+	if a.db != nil && (hd || ordinary) {
+		if row, err := a.db.GetMessage(canonicalJIDString(pm.Chat), pm.ID); err == nil && row.FromMe == pm.FromMe {
+			if hd && row.MediaType == pm.Media.Type {
+				pm.ParentMsgID, pm.AssociationType = row.ParentMsgID, row.AssociationType
+			}
+			if ordinary {
+				pm.SentByAI = row.SentByAI
+			}
 		}
 	}
 	payload := syncWebhookPayload{ParsedMessage: pm}

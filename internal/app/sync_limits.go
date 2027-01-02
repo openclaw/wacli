@@ -41,12 +41,16 @@ func (l *syncStorageLimits) StoreParsedMessage(ctx context.Context, pm wa.Parsed
 			before.MaxMessages = 0
 		}
 	}
+	return l.write(before, func() error { return l.app.storeParsedMessage(ctx, pm, options) })
+}
+
+func (l *syncStorageLimits) write(before SyncOptions, store func() error) error {
 	if err := l.app.checkSyncStorageLimits(before); err != nil {
 		l.setErr(err)
 		l.stopIfLimited()
 		return err
 	}
-	if err := l.app.storeParsedMessage(ctx, pm, options); err != nil {
+	if err := store(); err != nil {
 		l.persistenceFailed.Store(true)
 		return err
 	}

@@ -49,7 +49,8 @@ func TestEncryptedAnnouncementComment(t *testing.T) {
 		if id == "history" {
 			hist := historySyncOf(chat, &waWeb.WebMessageInfo{
 				Key:         &waCommon.MessageKey{RemoteJID: proto.String(chat.String()), ID: proto.String(id), Participant: proto.String(sender.String())},
-				Participant: proto.String(sender.String()), MessageTimestamp: proto.Uint64(1700000000), Message: envelope})
+				Participant: proto.String(sender.String()), MessageTimestamp: proto.Uint64(1700000000), Message: envelope,
+				Is1PBizBotMessage: proto.Bool(true)})
 			a.handleHistorySync(ctx, SyncOptions{}, hist, &count, &last, func(string, string) {})
 		} else {
 			evt := &events.Message{Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: chat, Sender: sender, IsGroup: true}, ID: id, Timestamp: time.Unix(1700000000, 0)}, Message: envelope}
@@ -77,6 +78,9 @@ func TestEncryptedAnnouncementComment(t *testing.T) {
 		default:
 			if row.Text != "synthetic reply" || row.QuotedMsgID != "root" || row.QuotedSenderJID != author.String() || row.Diagnostic != nil || row.FromMe {
 				t.Errorf("%s stored text %q, parent %q, author %q, diagnostic %+v", id, row.Text, row.QuotedMsgID, row.QuotedSenderJID, row.Diagnostic)
+			}
+			if marked := row.SentByAI == "meta"; marked != (id == "history") {
+				t.Errorf("%s sent_by_ai=%q", id, row.SentByAI)
 			}
 		}
 	}
