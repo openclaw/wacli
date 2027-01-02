@@ -264,6 +264,62 @@ func TestSentByAIMoveBeyondJournalCap(t *testing.T) {
 	}
 }
 
+func TestSentByAIScheduledWithOlderWriter(t *testing.T) {
+	const chat = "15550000042@s.whatsapp.net"
+	db := openTestDB(t)
+	at := time.Unix(1700000000, 0)
+	if err := db.UpsertChat(chat, "dm", "Shop", at); err != nil {
+		t.Fatal(err)
+	}
+	stage := func(id, key string) *ScheduledPart {
+		t.Helper()
+		part := ScheduledPart{Chat: chat, Sender: chat, KeyID: key, ID: id, CreatedAt: at.Unix(), Envelope: []byte("sealed"), SentByAI: "meta"}
+		if ready, err := db.StageScheduled(part); err != nil || ready != nil {
+			t.Fatalf("stage %s: ready=%v err=%v", id, ready, err)
+		}
+		part = ScheduledPart{Chat: chat, Sender: chat, KeyID: key, RevealKey: make([]byte, 32), ScheduledAt: at.Unix() + 60}
+		ready, err := db.StageScheduled(part)
+		if err != nil || ready == nil || ready.SentByAI != "meta" {
+			t.Fatalf("reveal %s: ready=%+v err=%v", id, ready, err)
+		}
+		return ready
+	}
+	pending := func(key string) (m sql.NullString) {
+		t.Helper()
+		if err := db.sql.QueryRow(`SELECT sent_by_ai FROM scheduled_messages WHERE key_id=?`, key).Scan(&m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	oldRetire := strings.Replace(retireScheduled, " sent_by_ai=NULL,", "", 1)
+
+	ready := stage("released", "key:released")
+	ready.SentByAI = ""
+	if err := db.UpsertMessage(UpsertMessageParams{ChatJID: chat, MsgID: "released", SenderJID: chat, Timestamp: time.Unix(ready.ScheduledAt, 0), Text: "hello", Scheduled: ready}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.sql.Exec(oldRetire+`WHERE chat_jid=? AND sender_jid=? AND key_id=? AND state='released'`, "released", chat, chat, ready.KeyID); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := db.GetMessage(chat, "released"); err != nil || m.SentByAI != "meta" {
+		t.Errorf("older release: message sent_by_ai=%q err=%v, want meta", m.SentByAI, err)
+	}
+	if m := pending(ready.KeyID); m.Valid {
+		t.Errorf("older release left sent_by_ai=%q on the retired schedule", m.String)
+	}
+
+	canceled := stage("canceled", "key:canceled")
+	if _, err := db.sql.Exec(oldRetire+`WHERE chat_jid=? AND sender_jid=? AND key_id=?`, "canceled", chat, chat, canceled.KeyID); err != nil {
+		t.Fatal(err)
+	}
+	if m := pending(canceled.KeyID); m.Valid {
+		t.Errorf("older cancellation left sent_by_ai=%q on the retired schedule", m.String)
+	}
+	if _, err := db.GetMessage(chat, "canceled"); err == nil {
+		t.Error("older cancellation created a message")
+	}
+}
+
 func openBeforeSentByAI(t *testing.T, path string) *DB {
 	t.Helper()
 	schema, migrations := coreSchemaSQL, schemaMigrations
